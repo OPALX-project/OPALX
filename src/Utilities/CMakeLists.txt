@@ -1,4 +1,5 @@
 set (_SRCS
+    BeamBeamWindowAnimation.cpp
     ExpressionRandom.cpp
     ComplexErrorFun.cpp
     ConvergenceError.cpp
@@ -18,6 +19,7 @@ set (_SRCS
     )
 
 set (HDRS
+    BeamBeamWindowAnimation.h
     ArithmeticError.h
     SingularMatrixError.h
     CLRangeError.h
