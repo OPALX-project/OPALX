@@ -7,6 +7,7 @@
 
 #include "AbstractObjects/OpalData.h"
 #include "Interpolation/CIC.h"
+#include "Moments/BeamMoments.h"
 #include "PartBunch/BunchStateHandler.h"
 #include "Structure/DataSink.h"
 #include "Structure/H5BeamBeamDiagnosticsWriter.h"
@@ -227,6 +228,8 @@ namespace opalx::spacecharge {
         const auto origin  = fieldStorage_m->mesh().getOrigin();
         const auto spacing = fieldStorage_m->mesh().getMeshSpacing();
         if (Options::enableHDF5 && !Options::asciidump) {
+            const auto moments =
+                    opalx::moments::compute(*primary_m, opalx::moments::Moment::MeanPosition);
             H5BeamBeamDiagnosticsWriter::StepMetadata metadata;
             metadata.globalStep          = static_cast<long long>(diagnosticStep_m);
             metadata.time                = diagnosticTime_m;
@@ -238,7 +241,7 @@ namespace opalx::spacecharge {
                 metadata.shape[d]   = static_cast<h5_int64_t>(fieldStorage_m->layoutExtents()[d]);
                 metadata.origin[d]  = origin[d];
                 metadata.spacing[d] = spacing[d];
-                metadata.particleMeanR[d] = primary_m->getMeanR()[d];
+                metadata.particleMeanR[d] = moments.meanR()[d];
             }
             metadata.particleMeanR[2] += metadata.pathLengthS;
             metadata.particleMeanS = metadata.particleMeanR[2];
@@ -442,11 +445,7 @@ namespace opalx::spacecharge {
 
             leaveSolveFrame(context.stepState().frames, *primary_m);
         }
-        if (fixedDomain) {
-            // Retain the beam-frame layout for reuse and refresh the restored primary moments.
-            primary_m->markMomentsDirty();
-            primary_m->updateMoments();
-        } else {
+        if (!fixedDomain) {
             result.redistributions += domainUpdater_m.updateForSolve(
                     DomainCoordinateFrame::Reference, context, plan.activeDirichletPlane, nullptr,
                     *fieldStorage_m, *poissonSolver_m);

@@ -80,8 +80,6 @@ namespace opalx::spacecharge {
             Kokkos::deep_copy(primary.R.getView(), positions);
             Kokkos::deep_copy(primary.P.getView(), momenta);
             Kokkos::deep_copy(primary.dt.getView(), timeSteps);
-            primary.markMomentsDirty();
-            primary.updateMoments();
 
             CartesianPIC3DConfig config;
             config.backend                      = PoissonSolverType::Open;
@@ -237,7 +235,6 @@ namespace opalx::spacecharge {
             Kokkos::deep_copy(primary.R.getView(), r);
             Kokkos::deep_copy(primary.P.getView(), p);
             Kokkos::deep_copy(primary.dt.getView(), dt);
-            primary.markMomentsDirty();
             CartesianPIC3DConfig config;
             config.backend            = PoissonSolverType::Open;
             config.grid.meshSize      = domainConfig.meshSize;
@@ -507,13 +504,11 @@ namespace opalx::spacecharge {
                 p(i)  = Vector_t<double, 3>(0.0, 0.0, gamma * beta);
                 dt(i) = 1.0e-12;
             }
-            phase("before primary upload/moments");
+            phase("before primary upload");
             Kokkos::deep_copy(primary.R.getView(), r);
             Kokkos::deep_copy(primary.P.getView(), p);
             Kokkos::deep_copy(primary.dt.getView(), dt);
-            primary.markMomentsDirty();
-            primary.updateMoments();
-            phase("after primary upload/moments");
+            phase("after primary upload");
 
             CartesianPIC3DConfig config;
             config.backend                      = PoissonSolverType::Open;

@@ -7,6 +7,7 @@
 
 #include "AbsBeamline/BeamBeam.h"
 #include "Algorithms/OrbitThreader.h"
+#include "Moments/BeamMoments.h"
 #include "SpaceCharge/BeamBeamFieldServices.h"
 #include "SpaceCharge/SpaceChargeSolver.h"
 #include "Utilities/BeamBeamWindowAnimation.h"
@@ -23,6 +24,8 @@
 #include <utility>
 
 extern Inform* gmsg;
+
+using opalx::moments::Moment;
 
 BeamBeamInteraction::BeamBeamInteraction(const BeamBeam& element)
     : element_m(element),
@@ -76,17 +79,14 @@ bool BeamBeamInteraction::computeSelfFields(ElementInteractionContext& context) 
     const auto source = bunch.getParticleContainer();
     // Bounds are needed in solve axes, but solver calls own R/P/E/B frame conversion.
     context.referenceToBeamCSTrafo->transformBunchTo(source->R.getView(), source->getLocalNum());
-    source->markMomentsDirty();
     try {
         checkInRegion(context, fields);
     } catch (...) {
         context.beamToReferenceCSTrafo->transformBunchTo(
                 source->R.getView(), source->getLocalNum());
-        source->markMomentsDirty();
         throw;
     }
     context.beamToReferenceCSTrafo->transformBunchTo(source->R.getView(), source->getLocalNum());
-    source->markMomentsDirty();
     if (state_m.state != BEAMBEAM::WindowState::Active) {
         referenceToBeamCSTrafo_m.reset();
         // Once discovered, the placed element owns the complete self-field policy.
@@ -103,9 +103,9 @@ void BeamBeamInteraction::checkInRegion(ElementInteractionContext& context, Fiel
     }
 
     PartBunch_t& bunch = context.bunch;
-    Vector_t<double, 3> rmin(0.0), rmax(0.0);
-    bunch.calcBeamParameters();
-    bunch.get_bounds(rmin, rmax);
+    const auto bounds  = opalx::moments::compute(*bunch.getParticleContainer(), Moment::Bounds);
+    const auto rmin    = bounds.minR();
+    const auto rmax    = bounds.maxR();
 
     auto source                          = bunch.getParticleContainer();
     const double bunchS                  = source->get_sPos();
@@ -309,11 +309,10 @@ std::optional<double> BeamBeamInteraction::performWindowEntryTransition(
     // Establish a primary-only diagnostic domain in solve axes. Retaining a fixed domain
     // avoids migrating reference-frame witnesses through the source-frame mesh.
     context.referenceToBeamCSTrafo->transformBunchTo(source->R.getView(), source->getLocalNum());
-    source->computeMinMaxR();
-    auto lower = source->getMinR();
-    auto upper = source->getMaxR();
+    const auto bounds = opalx::moments::compute(*source, Moment::Bounds);
+    auto lower        = bounds.minR();
+    auto upper        = bounds.maxR();
     context.beamToReferenceCSTrafo->transformBunchTo(source->R.getView(), source->getLocalNum());
-    source->markMomentsDirty();
     const double padding = fields.configuration().grid.boundingBoxIncreasePercent / 100.0;
     std::array<double, 3> low{}, high{};
     for (unsigned d = 0; d < 3; ++d) {
@@ -435,7 +434,6 @@ void BeamBeamInteraction::transformWitnessPositionsToSourceFrame(
             witnessToBeamCSTrafo.transformBunchFrom(
                     container->R.getView(), container->getLocalNum());
         }
-        container->markMomentsDirty();
     }
     Kokkos::fence();
 }
@@ -453,26 +451,30 @@ void BeamBeamInteraction::updateWindowMesh(
     // affect this envelope; they remain excluded from charge deposition.
     const auto source = bunch.getParticleContainer();
     referenceToBeamCSTrafo.transformBunchTo(source->R.getView(), source->getLocalNum());
-    source->markMomentsDirty();
     transformWitnessPositionsToSourceFrame(referenceToBeamCSTrafo, bunch, true);
     try {
         Vector_t<double, 3> lower(0.0), upper(0.0);
-        bool first         = true;
-        const auto include = [&](const auto& container) {
+        bool first = true;
+        // Keep each requested bounds snapshot for diagnostics as well as the
+        // envelope: no stale cached moments or duplicate diagnostic reductions.
+        std::vector<std::optional<opalx::moments::BeamMoments>> boundsByContainer(
+                bunch.getNumParticleContainers());
+        const auto include = [&](std::size_t index) {
+            const auto& container = bunch.getParticleContainer(index);
             if (!container || container->getTotalNum() == 0) return;
-            container->computeMinMaxR();
-            const auto minR = container->getMinR();
-            const auto maxR = container->getMaxR();
+            boundsByContainer[index] = opalx::moments::compute(*container, Moment::Bounds);
+            const auto minR          = boundsByContainer[index]->minR();
+            const auto maxR          = boundsByContainer[index]->maxR();
             for (unsigned d = 0; d < 3; ++d) {
                 lower[d] = first ? minR[d] : std::min(lower[d], minR[d]);
                 upper[d] = first ? maxR[d] : std::max(upper[d], maxR[d]);
             }
             first = false;
         };
-        include(source);
+        include(0);
         for (const auto index : geometry.config.witnessContainers) {
             if (index > 0 && index < bunch.getNumParticleContainers()) {
-                include(bunch.getParticleContainer(index));
+                include(index);
             }
         }
         const double padding = fields.configuration().grid.boundingBoxIncreasePercent / 100.0;
@@ -487,12 +489,11 @@ void BeamBeamInteraction::updateWindowMesh(
         std::ostringstream containerBounds;
         const auto& containers = bunch.getParticleContainers();
         for (std::size_t index = 0; index < containers.size(); ++index) {
-            const auto& container = containers[index];
-            if (!container || container->getTotalNum() == 0) {
+            if (!boundsByContainer[index].has_value()) {
                 continue;
             }
-            containerBounds << " c" << index << "=(" << container->getMinR() << ", "
-                            << container->getMaxR() << ")";
+            containerBounds << " c" << index << "=(" << boundsByContainer[index]->minR() << ", "
+                            << boundsByContainer[index]->maxR() << ")";
         }
 
         const auto source = bunch.getParticleContainer(0);
@@ -541,12 +542,10 @@ void BeamBeamInteraction::updateWindowMesh(
     } catch (...) {
         transformWitnessPositionsToSourceFrame(referenceToBeamCSTrafo, bunch, false);
         referenceToBeamCSTrafo.transformBunchFrom(source->R.getView(), source->getLocalNum());
-        source->markMomentsDirty();
         throw;
     }
     transformWitnessPositionsToSourceFrame(referenceToBeamCSTrafo, bunch, false);
     referenceToBeamCSTrafo.transformBunchFrom(source->R.getView(), source->getLocalNum());
-    source->markMomentsDirty();
 }
 
 void BeamBeamInteraction::computeWindowSelfFields(
@@ -580,7 +579,6 @@ void BeamBeamInteraction::computeWindowSelfFields(
                 << "BBRIGID: suppressed source collective kick; mesh retained for witnesses."
                 << endl;
     }
-    bunch.calcBeamParameters();
     IpplTimings::stopTimer(windowTimer_m);
 }
 
@@ -626,10 +624,10 @@ void BeamBeamInteraction::gatherFieldsToWitnessContainers(
         if (index == 0 || index >= nContainers) continue;
         auto witness = bunch.getParticleContainer(index);
         if (!witness || witness->getTotalNum() == 0) continue;
-        witness->computeMinMaxR();
+        const auto bounds = opalx::moments::compute(*witness, Moment::Bounds);
         for (unsigned d = 0; d < 2; ++d) {
-            enlarge |= witness->getMinR()[d] < fields.domain().lower()[d]
-                       || witness->getMaxR()[d] > fields.domain().upper()[d];
+            enlarge |= bounds.minR()[d] < fields.domain().lower()[d]
+                       || bounds.maxR()[d] > fields.domain().upper()[d];
         }
     }
     transformWitnessPositionsToSourceFrame(*referenceToBeamCSTrafo_m, bunch, false);
@@ -697,7 +695,6 @@ void BeamBeamInteraction::gatherFieldsToWitnessContainers(
         // registered witness attributes together and leaves the solved source mesh unchanged.
         container->updateLayout(fields.domain().layout(), fields.domain().mesh());
         container->update();
-        container->markMomentsDirty();
 
         fields.gatherFields(*container);
         Kokkos::fence();

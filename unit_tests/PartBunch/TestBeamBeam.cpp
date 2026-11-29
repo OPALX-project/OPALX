@@ -129,7 +129,6 @@ namespace {
         Kokkos::deep_copy(pc->R.getView(), R_host);
         Kokkos::deep_copy(pc->P.getView(), P_host);
         Kokkos::fence();
-        pc->markMomentsDirty();
     }
 
     // Exercise the same domain updater used by the Cartesian solver without a field solve:
@@ -526,7 +525,6 @@ namespace {
         const Vector3d physicalRMax(0.5, 0.6, 0.7);
         setParticlePositions(bunch, {physicalRMin, physicalRMax});
         updateFieldDomain(bunch);
-        bunch->calcBeamParameters();
 
         const Vector3d savedLower   = domain.lower();
         const Vector3d savedUpper   = domain.upper();
@@ -534,20 +532,24 @@ namespace {
         const Vector3d savedOrigin  = domain.origin();
         setFixedDomain(bunch, Vector3d(-1.0), Vector3d(1.0));
         updateFieldDomain(bunch);
-        bunch->calcBeamParameters();
 
         Vector3d fixedPhysicalRMin(0.0), fixedPhysicalRMax(0.0);
-        bunch->get_bounds(fixedPhysicalRMin, fixedPhysicalRMax);
+        const auto fixedMoments = opalx::moments::compute(
+                *bunch->getParticleContainer(), opalx::moments::Moment::Bounds);
+        fixedPhysicalRMin = fixedMoments.minR();
+        fixedPhysicalRMax = fixedMoments.maxR();
         expectVectorNear(fixedPhysicalRMin, physicalRMin, 1.0e-14);
         expectVectorNear(fixedPhysicalRMax, physicalRMax, 1.0e-14);
 
         bunch->getBunchStateHandler()->clearFixedCartesianDomain();
         updateFieldDomain(bunch);
-        bunch->calcBeamParameters();
 
         Vector3d restoredPhysicalRMin(0.0);
         Vector3d restoredPhysicalRMax(0.0);
-        bunch->get_bounds(restoredPhysicalRMin, restoredPhysicalRMax);
+        const auto restoredMoments = opalx::moments::compute(
+                *bunch->getParticleContainer(), opalx::moments::Moment::Bounds);
+        restoredPhysicalRMin = restoredMoments.minR();
+        restoredPhysicalRMax = restoredMoments.maxR();
 
         expectVectorNear(domain.lower(), savedLower, 1.0e-14);
         expectVectorNear(domain.upper(), savedUpper, 1.0e-14);
@@ -583,8 +585,6 @@ namespace {
             positions(i)[1] *= 2.0;
         }
         Kokkos::deep_copy(pc->R.getView(), positions);
-        pc->markMomentsDirty();
-        bunch->updateAllParticleMoments();
         expectVectorNear(domain.lower(), frozenRMin, 1.0e-14);
         expectVectorNear(domain.upper(), frozenRMax, 1.0e-14);
 
