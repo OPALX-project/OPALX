@@ -52,6 +52,7 @@ namespace device_external {
      * sin(a)*X-cos(a)*z>=0. Reject only when every transformed corner violates a
      * half-plane. The 64 epsilon scale margin broadens candidates only; native
      * device field kernels retain radial/vertical bounds and half-open seams.
+     * Full-annulus maps (SYM=1) are retained without angular pruning.
      * Invalid bounds/geometry conservatively retain the candidate.
      */
     bool cyclotronSectorMayIntersect(

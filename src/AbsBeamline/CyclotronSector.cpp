@@ -7,14 +7,13 @@
 void CyclotronSector::configure(
         std::shared_ptr<const CyclotronSectorFieldMap> input, int symmetry, double low, double high,
         double factor, const std::vector<CyclotronTrimCoil>& models) {
-    if (!input || symmetry < 2) {
-        throw OpalException("CyclotronSector::configure", "A map and SYM >= 2 are required.");
+    if (!input || symmetry < 1) {
+        throw OpalException("CyclotronSector::configure", "A map and SYM >= 1 are required.");
     }
     map   = std::move(input);
-    angle = 2 * std::acos(-1.0) / symmetry;
-    if (symmetry < 2 || std::abs(map->thetaMin) > 1e-12
-        || std::abs(map->nt * map->dtheta - angle) > 1e-8 || !(low < high)
-        || !std::isfinite(low + high + factor))
+    angle = Physics::two_pi / symmetry;
+    if (std::abs(map->thetaMin) > 1e-12 || std::abs(map->nt * map->dtheta - angle) > 1e-8
+        || !(low < high) || !std::isfinite(low + high + factor))
         throw OpalException("CyclotronSector::configure", "Invalid sector bounds or map symmetry.");
     radius = map->rmin + 0.5 * (map->nr - 1) * map->dr;
     vmin   = low;
@@ -37,13 +36,15 @@ void CyclotronSector::initialise(PartBunch_t* bunch) {
 }
 bool CyclotronSector::isInside(const Vector_t<double, 3>& p) const {
     if (!map) return false;
-    const double r = std::hypot(p[0] + radius, p[2]), theta = std::atan2(p[2], p[0] + radius);
+    const double r     = std::hypot(p[0] + radius, p[2]);
+    const double theta = cyclotron_field::mapAzimuth(std::atan2(p[2], p[0] + radius), angle);
     return r >= map->rmin && r <= map->rmin + (map->nr - 1) * map->dr && theta >= 0 && theta < angle
            && p[1] >= vmin && p[1] <= vmax;
 }
 Kokkos::Array<int, 2> CyclotronSector::interpolationCell(const Vector_t<double, 3>& p) const {
     const double x = p[0] + radius, z = p[2];
-    const double r = Kokkos::sqrt(x * x + z * z), theta = Kokkos::atan2(z, x);
+    const double r     = Kokkos::sqrt(x * x + z * z);
+    const double theta = cyclotron_field::mapAzimuth(Kokkos::atan2(z, x), angle);
     return CyclotronSectorFieldMap::interpolationCell(
             (r - map->rmin) / map->dr, theta / map->dtheta, map->nr, map->nt);
 }
