@@ -278,6 +278,43 @@ TEST_F(SpaceChargeMapTest, EveryChartPairHasInverseAndPreservesCovariance) {
         }
 }
 
+TEST_F(SpaceChargeMapTest, CorrelatedCovarianceTransportPreservesSymmetryWithoutRelaxingChecks) {
+    const SpaceChargeCoordinates coordinates(reference(false, false));
+    const auto& chart = coordinates.chart(Chart::CommonTimeCanonical);
+    // Undo an exactly specified shear of two coordinates with a small independent
+    // residual variance. Direct M*Sigma*M^T suffers cancellation and computes the
+    // two off-diagonal entries along different arithmetic paths. The Gram transport
+    // must preserve symmetry even when those errors exceed the input symmetry budget.
+    for (double shear : {123.456789, -1234.56789, 9876.54321}) {
+        auto input  = identity();
+        input[0][1] = input[1][0]     = shear;
+        input[1][1]                   = std::fma(shear, shear, 1e-4);
+        const double residualVariance = std::fma(-shear, shear, input[1][1]);
+        ASSERT_GT(residualVariance, 0);
+        tps::VpsMap<double> polynomial(6, 6);
+        for (unsigned i = 0; i < 6; ++i) {
+            polynomial[i]        = tps::Tps<double>(1, 6);
+            polynomial[i][i + 1] = 1;
+        }
+        polynomial[1][1] = -shear;
+        const tps::Map<double> map(tps::MapContext(chart, chart, 1, {"unshear"}), polynomial);
+        const auto output = transportSpaceChargeCovariance(map, input);
+        for (unsigned i = 0; i < 6; ++i)
+            for (unsigned j = 0; j < 6; ++j)
+                EXPECT_DOUBLE_EQ(output[i][j], output[j][i]);
+        EXPECT_NEAR(output[0][0], 1, 1e-14);
+        // The stored covariance itself resolves the small variance only to
+        // O(epsilon*shear^2); do not demand recovery of information already rounded.
+        EXPECT_NEAR(
+                output[1][1], residualVariance,
+                16 * std::numeric_limits<double>::epsilon() * input[1][1]);
+        EXPECT_NEAR(output[0][1], 0, 16 * std::numeric_limits<double>::epsilon() * std::abs(shear));
+        auto asymmetric = input;
+        asymmetric[0][1] += 1e-8 * std::abs(shear);
+        EXPECT_THROW((void)transportSpaceChargeCovariance(map, asymmetric), OpalException);
+    }
+}
+
 TEST_F(SpaceChargeMapTest, FullMagneticCanonicalGaugeAndExactMetadataCompatibility) {
     auto ref = reference(false, true);
     const SpaceChargeCoordinates coordinates(ref);

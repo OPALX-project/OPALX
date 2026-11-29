@@ -65,7 +65,7 @@ namespace opalx::maps {
             finite(result);
             return result;
         }
-        Matrix validatedCovariance(const Matrix& covariance) {
+        Matrix validatedCovariance(const Matrix& covariance, Matrix* factor = nullptr) {
             Matrix result{};
             Kokkos::Array<double, 36> correlation{};
             for (unsigned i = 0; i < 6; ++i)
@@ -88,11 +88,31 @@ namespace opalx::maps {
             }
             require(LAPACKE_dpotrf(LAPACK_ROW_MAJOR, 'L', 6, correlation.data(), 6) == 0,
                     "Covariance is not numerically positive definite.");
+            if (factor) {
+                *factor = {};
+                for (unsigned i = 0; i < 6; ++i)
+                    for (unsigned j = 0; j <= i; ++j)
+                        (*factor)[i][j] = std::sqrt(covariance[i][i]) * correlation[6 * i + j];
+            }
             return result;
         }
         Matrix transportCovariance(const HostMatrix& transform, const Matrix& covariance) {
-            const auto input = validatedCovariance(covariance);
-            return validatedCovariance(stored(transform * host(input) * transform.transpose()));
+            Matrix factor{};
+            validatedCovariance(covariance, &factor);
+            // Sigma=L*L^T: a Gram product avoids subtracting large gauge/arrival-time
+            // correlations in two independent dense products. Construct each symmetric
+            // pair once; input symmetry and output SPD checks remain unchanged.
+            const auto transported = transform * host(factor);
+            Matrix result{};
+            for (unsigned i = 0; i < 6; ++i) {
+                for (unsigned j = i; j < 6; ++j) {
+                    double value = 0;
+                    for (unsigned k = 0; k < 6; ++k)
+                        value = std::fma(transported(i, k), transported(j, k), value);
+                    result[i][j] = result[j][i] = value;
+                }
+            }
+            return validatedCovariance(result);
         }
         tps::Map<double> linearMap(
                 const Matrix& matrix, const tps::PhaseSpaceChart& input,

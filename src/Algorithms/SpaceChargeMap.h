@@ -17,6 +17,10 @@ namespace opalx::maps {
      * Returns J*Sigma*J^T with equilibrated SPD checks. Input covariance is in the map's input
      * chart; output is in its output chart. Reject nonlinear/order-zero maps, affine offsets,
      * nonfinite Jacobians and numerically non-SPD covariances. Active Kokkos/serialized host use.
+     * Uses the equilibrated Cholesky factor Sigma=L*L^T and the symmetric Gram product
+     * (J*L)*(J*L)^T to avoid asymmetric cancellation in strongly correlated charts. Input
+     * symmetry and output positive-definiteness checks are retained; unresolved input
+     * emittances cannot be recovered by this transport.
      */
     SpaceChargeMatrix transportSpaceChargeCovariance(
             const tps::Map<double>& map, const SpaceChargeMatrix& covariance);
@@ -87,6 +91,7 @@ namespace opalx::maps {
                 SpaceChargeChart from, SpaceChargeChart to, const std::string& occurrenceId) const;
         /** @brief Sigma_to=T*Sigma_from*T^T, validated symmetric/SPD in both charts.
          * Diagonal equilibration precedes Cholesky; no mixed-unit eigenvalue floor.
+         * Transport uses the covariance factor and a symmetric Gram product.
          * Asymmetry <=64*epsilon*sqrt(Sigma_ii)*sqrt(Sigma_jj) is averaged.
          * @throws OpalException Invalid/non-SPD covariance or nonfinite numerical result.
          */
@@ -134,6 +139,13 @@ namespace opalx::maps {
      * The centroid stays on the reference, reference fields are external only, and the reference
      * velocity/boost and RMS density are frozen during this kick. UniformEllipsoid is its
      * internal linear field; GaussianRms is the RMS linear closure, not its nonlinear field.
+     * For an aligned long bunch with laboratory RMS length sigma_z and negligible spatial
+     * longitudinal correlations, the transverse coasting-KV RMS limit has equivalent current
+     * I=3*abs(Q)*beta*c/(5*sqrt(5)*sigma_z) for UniformEllipsoid, or
+     * I=abs(Q)*beta*c/(2*sqrt(pi)*sigma_z) for GaussianRms. These are RMS-force normalizations,
+     * not the central line/peak currents. Keep Q fixed during a pass; finite-length and evolving
+     * longitudinal correlations remain part of the 3D model. No coasting approximation is
+     * applied by this function. TestDbaKvSpaceCharge checks the limit and NS convergence.
      * Error diagnostics propagate quadrature estimates only; no relativistic E/B cancellation
      * is used to compute H. Existing LorentzBoost supplies an independent regression oracle.
      * No external half-transports, NS scheduling, overlaps, particle pusher or matching iteration
