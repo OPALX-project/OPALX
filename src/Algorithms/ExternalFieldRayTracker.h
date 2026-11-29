@@ -67,7 +67,12 @@ class ElementBase;
  *
  * advance() resolves field-support transitions independently for each ray. A trial
  * is accepted only when support sets at the start, every field-evaluation stage,
- * diagnostic midpoint and end agree. Otherwise it is bisected, advancing the first
+ * diagnostic midpoint and end agree. For RK methods, bilinear cyclotron-map
+ * interpolation cells must also agree: their field values are continuous at grid
+ * edges but their derivatives need not be. Unresolved cell crossings otherwise
+ * contaminate finite-difference maps even with tiny single-ray energy drift.
+ * This does not change interpolation, fields, containment or Boris stepping.
+ * A crossing trial is bisected, advancing the first
  * half before recomputing the second. Transition-containing substeps terminate at
  * \f[
  * c|h|\leq\max(10^{-12}c|\Delta t|,
@@ -138,7 +143,7 @@ public:
     /// One numerical step with an explicit field evaluator (also supplies path-log data).
     Step step(const State& initial, double dt, const FieldEvaluator& fields) const;
 
-    /// Advance through support events; optionally record accepted substeps in time order.
+    /// Advance through support events and RK interpolation cells; optionally record substeps.
     State advance(const State& initial, double dt, std::vector<Step>* accepted = nullptr) const;
 
     /**

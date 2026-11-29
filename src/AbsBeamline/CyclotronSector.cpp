@@ -41,6 +41,12 @@ bool CyclotronSector::isInside(const Vector_t<double, 3>& p) const {
     return r >= map->rmin && r <= map->rmin + (map->nr - 1) * map->dr && theta >= 0 && theta < angle
            && p[1] >= vmin && p[1] <= vmax;
 }
+Kokkos::Array<int, 2> CyclotronSector::interpolationCell(const Vector_t<double, 3>& p) const {
+    const double x = p[0] + radius, z = p[2];
+    const double r = Kokkos::sqrt(x * x + z * z), theta = Kokkos::atan2(z, x);
+    return CyclotronSectorFieldMap::interpolationCell(
+            (r - map->rmin) / map->dr, theta / map->dtheta, map->nr, map->nt);
+}
 BoundingBox CyclotronSector::getBoundingBoxInLabCoords() const {
     // Conservative box of the entire annulus; valid for arbitrary Mode-A rotations.
     std::vector<Vector_t<double, 3>> corners;

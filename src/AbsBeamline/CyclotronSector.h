@@ -118,6 +118,12 @@ public:
     }
     /// True if an element-local position [m] lies within the annular field support.
     bool isInside(const Vector_t<double, 3>& r) const override;
+    /** @brief Cell of the bilinear field interpolation at an element-local supported point.
+     * Host ray integration uses these indices to resolve derivative breaks inside a sector.
+     * This does not change containment or field values. Requires a configured map and a
+     * supported finite point, as in scalar field evaluation.
+     */
+    Kokkos::Array<int, 2> interpolationCell(const Vector_t<double, 3>& r) const;
     /// Nominal body and field support coincide for this hard-edge sector.
     bool isInsideBody(const Vector_t<double, 3>& r) const override { return isInside(r); }
     /// Conservative lab-frame box of the complete annulus, used for orbit threading.

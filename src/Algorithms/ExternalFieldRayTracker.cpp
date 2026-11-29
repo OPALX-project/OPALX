@@ -2,6 +2,7 @@
 #include "Algorithms/ExternalFieldRayTracker.h"
 #include <algorithm>
 #include <cmath>
+#include "AbsBeamline/CyclotronSector.h"
 #include "Algorithms/CompensatedSum.h"
 #include "Algorithms/OrbitThreaderDiagnostics.h"
 #include "Algorithms/PartData.h"
@@ -342,18 +343,40 @@ ExternalFieldRayTracker::State ExternalFieldRayTracker::advanceRecursive(
         count(&Work::membershipReuses);
     }
     const auto& initialSet = *initialElements;
-    bool crossedSupport    = false;
+    bool crossedSupport = false, crossedInterpolation = false;
+    const auto differentCell = [&](const State& ray) {
+        if (integrationMethod_m == IntegrationMethod::BORIS) return false;
+        for (const auto& element : initialSet) {
+            if (const auto* sector = dynamic_cast<const CyclotronSector*>(element.get())) {
+                const auto a = sector->interpolationCell(
+                        beamline_m.transformToLocalCS(element, initial.position));
+                const auto b = sector->interpolationCell(
+                        beamline_m.transformToLocalCS(element, ray.position));
+                if (a[0] != b[0] || a[1] != b[1]) return true;
+            }
+        }
+        return false;
+    };
     const auto trial = step(initial, dt, [&](const State& ray, auto& electric, auto& magnetic) {
         const auto stageSet = beamline_m.getElements(ray.position);
         crossedSupport      = crossedSupport || stageSet != initialSet;
+        // Bilinear maps are smooth only within a grid cell. Resolve derivative breaks
+        // with existing event subdivision so FD rays do not accumulate different
+        // unresolved quadrature errors inside one element. Particle Boris is unchanged.
+        if (!resolved && !crossedSupport && !crossedInterpolation)
+            crossedInterpolation = differentCell(ray);
         return evaluateFields(ray, stageSet, electric, magnetic);
     });
-    // Preserve the original query's short circuit. Only this trial's accepted
-    // endpoint can become a sibling's start; a rejected trial follows another path.
+    // Preserve the original lookup short circuit and accepted-endpoint cache.
+    // RK4's last stage is not its true endpoint; check the endpoint cell as well.
     std::optional<ElementSet> endElements;
-    if (!resolved && !crossedSupport) endElements = beamline_m.getElements(trial.end.position);
-    if (!resolved && (crossedSupport || initialSet != *endElements)) {
-        count(&Work::supportSplits);
+    if (!resolved && !crossedSupport && !crossedInterpolation) {
+        endElements    = beamline_m.getElements(trial.end.position);
+        crossedSupport = initialSet != *endElements;
+        if (!crossedSupport) crossedInterpolation = differentCell(trial.end);
+    }
+    if (!resolved && (crossedSupport || crossedInterpolation)) {
+        count(crossedSupport ? &Work::supportSplits : &Work::interpolationSplits);
         return split(initialElements);
     }
     if (trial.hitMaterial) {
