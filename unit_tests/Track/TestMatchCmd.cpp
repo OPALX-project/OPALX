@@ -1,7 +1,9 @@
+#include <sys/stat.h>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <vector>
+#include "../TemporaryDirectory.h"
 #include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
 #include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
@@ -12,6 +14,7 @@
 #include "Ippl.h"
 #include "Lines/Ring.h"
 #include "OpalConfigure/Configure.h"
+#include "OpalParser/FileStream.h"
 #include "OpalParser/SimpleStatement.h"
 #include "OpalParser/StringStream.h"
 #include "Physics/Physics.h"
@@ -29,6 +32,32 @@ namespace {
     std::string read(const std::filesystem::path& path) {
         std::ifstream input(path);
         return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    }
+    // Share filesystem setup errors before entering collective command execution.
+    template <class Action>
+    void onRoot(Action action) {
+        int rank = 0;
+        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+        std::string error;
+        if (rank == 0) {
+            try {
+                action();
+            } catch (const std::exception& exception) {
+                error = exception.what();
+            }
+        }
+        int size = static_cast<int>(error.size());
+        MPI_Bcast(&size, 1, MPI_INT, 0, MPI_COMM_WORLD);
+        error.resize(size);
+        MPI_Bcast(error.data(), size, MPI_CHAR, 0, MPI_COMM_WORLD);
+        if (!error.empty()) throw std::runtime_error(error);
+    }
+    void write(const std::filesystem::path& path, const std::string& text) {
+        std::ofstream output;
+        output.exceptions(std::ios::failbit | std::ios::badbit);
+        output.open(path);
+        output << text;
+        output.close();
     }
     class MatchCommandTest : public ::testing::Test {
     protected:
@@ -59,7 +88,7 @@ namespace {
         NativeRing* ring;
         CofCmd* cof;
         MatchCmd* match;
-        NativeKvCommands() {
+        explicit NativeKvCommands(bool solveCof = true) {
             // Native six-cell DBA fixture; no input files, parser runs or field-map files.
             // Similarity: L,R -> a*(L,R), B -> B/a, gradient -> gradient/a^2,
             // eps_n -> a*eps_n at fixed momentum/current. Then x -> a*x, px is
@@ -135,7 +164,7 @@ namespace {
             Attributes::setRealArray(
                     *cof->findAttribute("SCALES"),
                     {scale, 490.23677597553325, scale, 490.23677597553325});
-            cof->execute();
+            if (solveCof) cof->execute();
             match = dynamic_cast<MatchCmd*>(data->find("MATCH"))->clone("KV_MATCH");
             data->define(match);
             Attributes::setString(*match->findAttribute("ORBIT"), "KV_ORBIT");
@@ -234,6 +263,43 @@ TEST_F(MatchCommandTest, AtomicReplacementAndFailureKeepPreviousFile) {
         EXPECT_EQ(entry.path().filename(), "old.json");
 }
 
+TEST_F(MatchCommandTest, CofOutputProtectsInputAliasesBeforeTracking) {
+    namespace fs = std::filesystem;
+    opalx::test::TemporaryDirectory directory;
+    const auto path = directory.create("cof-input-protection", MPI_COMM_WORLD);
+    const auto main = path / "main.in", called = path / "called.in";
+    const auto symbolic = path / "symbolic.in", hard = path / "hard.in";
+    onRoot([&] {
+        write(main, "main input\n");
+        write(called, "completed CALL input\n");
+        fs::create_symlink(called, symbolic);
+        fs::create_hard_link(called, hard);
+    });
+    auto* data = OpalData::getInstance();
+    data->storeInputFn(main.string());
+    {
+        // Opening and closing a CALL file must leave it in the input history.
+        FileStream stream(called.string());
+    }
+    EXPECT_EQ(data->getInputFiles(), (std::vector<std::string>{fs::canonical(called).string()}));
+    const NativeKvCommands commands(false);
+    for (const auto& output : {main, path / "." / "main.in", called, symbolic, hard}) {
+        Attributes::setString(*commands.cof->findAttribute("OUTPUT"), output.string());
+        try {
+            commands.cof->execute();
+            ADD_FAILURE() << "COF accepted an input alias: " << output;
+        } catch (const OpalException& error) {
+            EXPECT_NE(
+                    std::string(error.what()).find("COF OUTPUT resolves to an input file"),
+                    std::string::npos);
+        }
+        EXPECT_THROW(CofCmd::findOptics("KV_ORBIT"), OpalException);
+        EXPECT_EQ(read(main), "main input\n");
+        EXPECT_EQ(read(called), "completed CALL input\n");
+    }
+    MPI_Barrier(MPI_COMM_WORLD);
+}
+
 TEST_F(MatchCommandTest, MomentsAllowsForwardNamesAndOverwritesAllCorrelationInputs) {
     auto* model = dynamic_cast<Distribution*>(OpalData::getInstance()->find("DISTRIBUTION"));
     ASSERT_NE(model, nullptr);
@@ -301,7 +367,25 @@ TEST_F(MatchCommandTest, MomentsSourceRejectsDelayedEmissionOffsetsAndImagePlane
 
 TEST_F(MatchCommandTest, CoastingKvPreservesRetainedCofSnapshot) {
     try {
-        const NativeKvCommands commands;
+        opalx::test::TemporaryDirectory directory;
+        const auto path   = directory.create("cof-replace-output", MPI_COMM_WORLD);
+        const auto output = path / "orbit.json";
+        onRoot([&] {
+            write(output, "previous result\n");
+            std::filesystem::permissions(
+                    output, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write
+                                    | std::filesystem::perms::group_read);
+        });
+        struct stat previous{};
+        ASSERT_EQ(::stat(output.c_str(), &previous), 0);
+        const NativeKvCommands commands(false);
+        Attributes::setString(*commands.cof->findAttribute("OUTPUT"), output.string());
+        ASSERT_NO_THROW(commands.cof->execute());
+        struct stat replaced{};
+        ASSERT_EQ(::stat(output.c_str(), &replaced), 0);
+        EXPECT_EQ(replaced.st_mode & 0777, previous.st_mode & 0777);
+        EXPECT_EQ(replaced.st_gid, previous.st_gid);
+        EXPECT_EQ(read(output), CofCmd::findOptics("KV_ORBIT").launch.json);
         auto* beam  = commands.beam;
         auto* ring  = commands.ring;
         auto* match = commands.match;
@@ -329,6 +413,7 @@ TEST_F(MatchCommandTest, CoastingKvPreservesRetainedCofSnapshot) {
         const auto second = MatchCmd::findResult("KV_MATCH");
         EXPECT_EQ(first.transverse.covariance, second.transverse.covariance);
         EXPECT_EQ(first.kv->matrix, second.kv->matrix);
+        MPI_Barrier(MPI_COMM_WORLD);
     } catch (const OpalException& error) {
         FAIL() << error.where() << ": " << error.what();
     }
@@ -336,7 +421,23 @@ TEST_F(MatchCommandTest, CoastingKvPreservesRetainedCofSnapshot) {
 
 TEST_F(MatchCommandTest, CoastingKvFailedRerunsInvalidateResults) {
     try {
-        const NativeKvCommands commands;
+        opalx::test::TemporaryDirectory directory;
+        const auto path   = directory.create("cof-new-output", MPI_COMM_WORLD);
+        const auto output = path / "orbit.json", probe = path / "normal-create";
+        // Observe normal creation permissions without changing the process umask.
+        onRoot([&] {
+            write(probe, "probe");
+        });
+        const NativeKvCommands commands(false);
+        Attributes::setString(*commands.cof->findAttribute("OUTPUT"), output.string());
+        ASSERT_NO_THROW(commands.cof->execute());
+        struct stat created{}, normal{};
+        ASSERT_EQ(::stat(output.c_str(), &created), 0);
+        ASSERT_EQ(::stat(probe.c_str(), &normal), 0);
+        EXPECT_EQ(created.st_mode & 0777, normal.st_mode & 0777);
+        EXPECT_EQ(created.st_gid, normal.st_gid);
+        const auto json = CofCmd::findOptics("KV_ORBIT").launch.json;
+        EXPECT_EQ(read(output), json);
         auto* match = commands.match;
         auto* cof   = commands.cof;
         ASSERT_NO_THROW(match->execute());
@@ -354,6 +455,8 @@ TEST_F(MatchCommandTest, CoastingKvFailedRerunsInvalidateResults) {
         EXPECT_THROW(cof->execute(), OpalException);
         EXPECT_THROW(CofCmd::findOptics("KV_ORBIT"), OpalException);
         EXPECT_THROW(match->execute(), OpalException);
+        EXPECT_EQ(read(output), json);
+        MPI_Barrier(MPI_COMM_WORLD);
     } catch (const OpalException& error) {
         FAIL() << error.where() << ": " << error.what();
     }
