@@ -1,16 +1,9 @@
 #ifndef OPAL_RESULT_JSON_H
 #define OPAL_RESULT_JSON_H
-#include <unistd.h>
-#include <cerrno>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <locale>
-#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -108,42 +101,18 @@ namespace opalx::report {
         }
         std::string str() const { return out.str() + '\n'; }
     };
-    // Keep the previous result intact until a complete replacement is closed.
-    // A unique sibling file also avoids collisions between independent runs.
-    inline void writeResult(
-            const std::string& command, const std::string& output, const std::string& json) {
-        const auto require = [&](bool ok, const std::string& message) {
-            if (!ok) throw OpalException(command, message);
-        };
-        std::string temporary = output + ".tmp.XXXXXX";
-        const int fd          = ::mkstemp(temporary.data());
-        if (fd < 0)
-            throw OpalException(
-                    command,
-                    "Cannot create temporary OUTPUT for " + output + ": " + std::strerror(errno));
-        struct Cleanup {
-            const std::string& path;
-            ~Cleanup() {
-                std::error_code ignored;
-                std::filesystem::remove(path, ignored);
-            }
-        } cleanup{temporary};
-        struct FileCloser {
-            void operator()(FILE* value) const noexcept { (void)std::fclose(value); }
-        };
-        std::unique_ptr<FILE, FileCloser> file(::fdopen(fd, "w"));
-        if (!file) {
-            const std::string message = std::strerror(errno);
-            ::close(fd);
-            throw OpalException(
-                    command, "Cannot open temporary OUTPUT for " + output + ": " + message);
-        }
-        require(std::fwrite(json.data(), 1, json.size(), file.get()) == json.size(),
-                "Error writing OUTPUT: " + output);
-        require(std::fclose(file.release()) == 0, "Error closing OUTPUT: " + output);
-        std::error_code error;
-        std::filesystem::rename(temporary, output, error);
-        require(!error, "Cannot replace OUTPUT " + output + ": " + error.message());
-    }
+    /** Reject OUTPUT aliases of the main deck or any opened disk input, including
+     * completed CALL files. Canonical paths and filesystem identity cover spelling,
+     * symbolic links and hard links. Call before numerical work for an early error.
+     */
+    void validateResultOutput(const std::string& command, const std::string& output);
+
+    /** Publish complete optics JSON atomically using a short exclusive sibling.
+     * Applies the creation umask for new files and preserves existing mode/group.
+     * Protects registered inputs before writing and immediately before publication.
+     * The caller owns its JSON schema; command only identifies diagnostics.
+     */
+    void writeResult(
+            const std::string& command, const std::string& output, const std::string& json);
 }  // namespace opalx::report
 #endif

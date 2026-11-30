@@ -1,5 +1,6 @@
 set (_SRCS
     ExpressionRandom.cpp
+    ResultJson.cpp
     ComplexErrorFun.cpp
     ConvergenceError.cpp
     GeneralOpalException.cpp

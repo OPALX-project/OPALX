@@ -239,16 +239,31 @@ TEST_F(MatchCommandTest, AtomicReplacementAndFailureKeepPreviousFile) {
             std::filesystem::remove_all(path, ignored);
         }
     } cleanup{directory};
+    const auto probe = directory / "creation-mode";
+    write(probe, "probe");
+    struct stat normal{}, published{};
+    ASSERT_EQ(::stat(probe.c_str(), &normal), 0);
     opalx::report::writeResult("TEST", target.string(), "old");
+    ASSERT_EQ(::stat(target.c_str(), &published), 0);
+    EXPECT_EQ(published.st_mode & 0777, normal.st_mode & 0777);
+    EXPECT_EQ(published.st_gid, normal.st_gid);
+    std::filesystem::permissions(
+            target, std::filesystem::perms::owner_read | std::filesystem::perms::group_read);
     opalx::report::writeResult("TEST", target.string(), "new");
     EXPECT_EQ(read(target), "new");
+    ASSERT_EQ(::stat(target.c_str(), &published), 0);
+    EXPECT_EQ(published.st_mode & 0777, 0440);
+    EXPECT_EQ(published.st_gid, normal.st_gid);
     EXPECT_THROW(
             opalx::report::writeResult("TEST", (target / "impossible").string(), "lost"),
             OpalException);
     EXPECT_EQ(read(target), "new");
     EXPECT_THROW(opalx::report::writeResult("TEST", directory.string(), "lost"), OpalException);
+    const auto longName = directory / std::string(250, 'x');
+    EXPECT_NO_THROW(opalx::report::writeResult("MATCH", longName.string(), "long name"));
+    EXPECT_EQ(read(longName), "long name");
     for (const auto& entry : std::filesystem::directory_iterator(directory))
-        EXPECT_EQ(entry.path().filename(), "old.json");
+        EXPECT_TRUE(entry.path() == target || entry.path() == probe || entry.path() == longName);
 }
 
 TEST_F(MatchCommandTest, CofOutputProtectsInputAliasesBeforeTracking) {
@@ -285,6 +300,43 @@ TEST_F(MatchCommandTest, CofOutputProtectsInputAliasesBeforeTracking) {
         EXPECT_EQ(read(main), "main input\n");
         EXPECT_EQ(read(called), "completed CALL input\n");
     }
+    MPI_Barrier(MPI_COMM_WORLD);
+}
+
+TEST_F(MatchCommandTest, MatchOutputProtectsMainAndCompletedCallInputAliases) {
+    namespace fs = std::filesystem;
+    const NativeKvCommands commands;
+    opalx::test::TemporaryDirectory directory;
+    const auto path = directory.create("match-input-protection", MPI_COMM_WORLD);
+    const auto main = path / "main.in", called = path / "called.in";
+    const auto symbolic = path / "symbolic.in", hard = path / "hard.in";
+    onRoot([&] {
+        write(main, "main input\n");
+        write(called, "completed CALL input\n");
+        fs::create_symlink(called, symbolic);
+        fs::create_hard_link(called, hard);
+    });
+    OpalData::getInstance()->storeInputFn(main.string());
+    {
+        FileStream stream(called.string());
+    }
+    for (const auto& output : {main, path / "." / "main.in", called, symbolic, hard}) {
+        Attributes::setString(*commands.match->findAttribute("OUTPUT"), output.string());
+        try {
+            commands.match->execute();
+            ADD_FAILURE() << "MATCH accepted an input alias: " << output;
+        } catch (const OpalException& error) {
+            EXPECT_NE(
+                    std::string(error.what()).find("MATCH OUTPUT resolves to an input file"),
+                    std::string::npos);
+        }
+        EXPECT_THROW(MatchCmd::findResult("KV_MATCH"), OpalException);
+        EXPECT_EQ(read(main), "main input\n");
+        EXPECT_EQ(read(called), "completed CALL input\n");
+    }
+    // The writer also enforces the guard independently of the command's early check.
+    EXPECT_THROW(opalx::report::writeResult("MATCH", hard.string(), "lost"), OpalException);
+    EXPECT_EQ(read(called), "completed CALL input\n");
     MPI_Barrier(MPI_COMM_WORLD);
 }
 
@@ -377,8 +429,14 @@ TEST_F(MatchCommandTest, CoastingKvPreservesRetainedCofSnapshot) {
         auto* beam  = commands.beam;
         auto* ring  = commands.ring;
         auto* match = commands.match;
+        Attributes::setString(*match->findAttribute("OUTPUT"), output.string());
         ASSERT_NO_THROW(executeCommand(*match));
         const auto first = MatchCmd::findResult("KV_MATCH");
+        struct stat matched{};
+        ASSERT_EQ(::stat(output.c_str(), &matched), 0);
+        EXPECT_EQ(matched.st_mode & 0777, previous.st_mode & 0777);
+        EXPECT_EQ(matched.st_gid, previous.st_gid);
+        EXPECT_EQ(read(output), first.json);
         ASSERT_TRUE(first.kv);
         EXPECT_GT(first.kv->iterations, 1u);
         EXPECT_LE(first.transverse.periodicResidual, 1e-8);

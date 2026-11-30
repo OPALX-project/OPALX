@@ -238,6 +238,7 @@ void MatchCmd::execute() {
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     std::string error;
     if (rank == 0) try {
+            if (!output.empty()) opalx::report::validateResultOutput("MATCH", output);
             if (kv) {
                 // Preserve COF energy/chart acceptance before constructing a coasting plan.
                 (void)MatchedCovariance::compute(candidate.source, eps);
