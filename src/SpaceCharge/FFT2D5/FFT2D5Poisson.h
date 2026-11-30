@@ -44,11 +44,13 @@ namespace opalx::spacecharge::fft2d5_detail {
      * IPPL prints timers with collectives; rank-dependent registration can deadlock printing. */
     inline void registerTimers() {
         for (const char* name :
-             {"2D5 Initialize",  "2D5 Warmup",   "2D5 Plan",     "2D5 Green Init",
-              "2D5 First Solve", "2D5 Solve",    "2D5 Geometry", "2D5 Migration",
-              "2D5 Scatter",     "2D5 Rho Halo", "2D5 Poisson",  "2D5 Line density",
-              "2D5 E Halo",      "2D5 Gather",   "2D5 Pack",     "2D5 FFT Rho",
-              "2D5 Convolution", "2D5 FFT Back", "2D5 Extract",  "2D5 Field"})
+             {"2D5 Initialize",     "2D5 Warmup",   "2D5 Plan",      "2D5 Green Init",
+              "2D5 First Solve",    "2D5 Solve",    "2D5 Geometry",  "2D5 Migration",
+              "2D5 Scatter",        "2D5 Rho Halo", "2D5 Poisson",   "2D5 Line density",
+              "2D5 E Halo",         "2D5 Gather",   "2D5 Pack",      "2D5 FFT Rho",
+              "2D5 Convolution",    "2D5 FFT Back", "2D5 Extract",   "2D5 Field",
+              "2D5 Path Transform", "2D5 Segments", "2D5 Hierarchy", "2D5 Project First",
+              "2D5 Project Post"})
             IpplTimings::getTimer(name);
     }
 

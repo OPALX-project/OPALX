@@ -598,10 +598,9 @@ namespace opalx::spacecharge {
          * second nearest-segment search during gather. It is called by doRunSolver after
          * solve() has put the reference path and every active particle container into the
          * same Cartesian solve frame, and before coverage checking or charge deposition.
-         * Two ordered preparation kernels precede the projection kernel for each active
-         * container: independent segments/leaves, then one team for prefix and hierarchy. Geometry
-         * must be complete before particles search it; no global inter-block barrier is assumed
-         * inside a kernel.
+         * Independent segments/leaves precede an ordered host prefix pass and one device
+         * kernel per bounds-tree level. Geometry must be complete before particles search it;
+         * no global inter-block barrier is assumed inside a kernel.
          *
          * For path points R_i, segment i stores six doubles:
          * - columns 0..2: d_i = R_(i+1) - R_i;
@@ -609,9 +608,10 @@ namespace opalx::spacecharge {
          * - column 4: l_i = |d_i|;
          * - column 5: S_i = sum_(j<i) l_j, the arc length at the segment start.
          * The squared length, rather than its reciprocal, retains the original division
-         * in the closest-point calculation. One team thread
-         * accumulates S_i in increasing segment order from the stored lengths; zero-length segments
-         * contribute zero length and remain excluded from the nearest-segment search.
+         * in the closest-point calculation. Reusable contiguous device/host buffers carry the
+         * stored lengths to an increasing-index host sum and the prefixes back to the device.
+         * This preserves the original floating-point addition order, without a parallel scan.
+         * Zero-length segments contribute zero and remain excluded from the nearest search.
          *
          * For each non-invalid particle x, the unchanged segment projection is:
          * @f[
@@ -620,8 +620,8 @@ namespace opalx::spacecharge {
          * @f]
          * A balanced implicit binary hierarchy encloses contiguous segments in
          * axis-aligned endpoint boxes. Its power-of-two leaves retain segment indices;
-         * padded leaves are empty. Team threads merge one level at a time, with a team
-         * barrier between levels. No inter-block barrier or parallel prefix scan is used.
+         * padded leaves are empty. Independent nodes merge in parallel, one kernel per level
+         * on the same execution-space instance, so parent kernels follow their children.
          * Rebuild all boxes each solve, so frame
          * or path changes cannot leave stale bounds. Search nearer boxes first, using
          * the previous segment only as an initial upper bound (or segment zero for a
@@ -704,8 +704,10 @@ namespace opalx::spacecharge {
         /** @internal @brief Compute independent segment data and endpoint boxes in one kernel.
          * @param leaves Complete heap leaf count; padded leaves receive empty boxes. */
         void buildPathSegments(size_t leaves);
-        /** @internal @brief Preserve ordered arc lengths and merge bounds level by level.
-         * @param leaves Complete heap leaf count; preceding segment kernel shares the stream. */
+        /** @internal @brief Sum stored lengths in order on the host, then merge device levels.
+         * @param leaves Complete heap leaf count; completed segments supply lengths and leaves.
+         * Two scalar-array transfers retain exact prefix addition order; device levels use one
+         * ordered execution-space instance, followed by the caller's completed-work fence. */
         void buildPathHierarchy(size_t leaves);
         /** @internal @brief Refresh projections for one active container without moving particles.
          * @param container Container index. @param leaves Heap leaf count.
@@ -849,6 +851,8 @@ namespace opalx::spacecharge {
         ReferenceView_t solveReferencePath_m;
         SegmentGeometryView_t segmentGeometry_m;
         SegmentGeometryView_t segmentBounds_m;
+        Kokkos::View<T*> segmentPrefix_m;
+        Kokkos::View<T*, Kokkos::HostSpace> hostSegmentPrefix_m;
         std::vector<VectorView_t> projectedPositions_m;
         std::vector<SegmentIndexView_t> projectedSegments_m;
         std::unique_ptr<FFT2D5FieldStorage> fieldStorage_m;
