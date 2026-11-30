@@ -16,6 +16,7 @@ set (_SRCS
     MatchedDistributionCovariance.cpp
     SpaceChargeMap.cpp
     SpaceChargeTransport.cpp
+    TransverseKvMatcher.cpp
     LinearMapEigenAnalysis.cpp
     TpsClosedOrbitMap.cpp
     TpsLinearMapAlgebra.cpp
@@ -68,6 +69,7 @@ set (HDRS
     MatchedDistributionCovariance.h
     SpaceChargeMap.h
     SpaceChargeTransport.h
+    TransverseKvMatcher.h
     TrackReferenceStep.h
     PartData.h
     PolynomialTimeDependence.h

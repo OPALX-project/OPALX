@@ -21,6 +21,7 @@
 #include "Algorithms/DefaultVisitor.h"
 #include "Algorithms/PartData.h"
 #include "Algorithms/SpaceChargeTransport.h"
+#include "Algorithms/TransverseKvMatcher.h"
 #include "BeamlineCore/DriftRep.h"
 #include "BeamlineCore/MultipoleRep.h"
 #include "BeamlineCore/SBendRep.h"
@@ -106,6 +107,9 @@ namespace {
                 const double epsilon = plane == 0 ? ex : ey;
                 result[2 * plane]    = std::sqrt(epsilon * m[1] / std::sin(mu));
             }
+        } else if (current == 100) {
+            result[0] = 0.00017890858496532897;
+            result[2] = 0.00015871655748729154;
         } else {
             // Independent periodic Newton/RK4 reference, 1000 A. The palindromic
             // B-D-Q-D-B cell has zero envelope slopes at its symmetry plane.
@@ -272,12 +276,17 @@ namespace {
             result.external.integrationMethod = ExternalFieldRayTracker::IntegrationMethod::DOP853;
             return result;
         }
-        LinearTransferMapBuilder::Result source() {
+        LinearTransferMapBuilder::Result source(bool swapPlanes = false) {
             const auto external = settings(1).external;
             ExternalFieldRayTracker tracker(lattice, species, external.integrationMethod);
             ExternalFieldRayTracker::State ray;
             ray.momentum = {0, 0, u0};
             auto frame   = LinearTransferMapBuilder::initialFrame(lattice, ray.momentum);
+            if (swapPlanes) {
+                const auto horizontal = frame.xAxis;
+                frame.xAxis           = frame.yAxis;
+                frame.yAxis           = -horizontal;
+            }
             std::vector<LinearTransferMapBuilder::ReferenceSample> samples;
             const auto append = [&]() {
                 frame            = LinearTransferMapBuilder::transportFrame(frame, ray.momentum);
@@ -522,4 +531,283 @@ TEST_F(DbaKvTest, ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport) {
     } catch (const OpalException& error) {
         FAIL() << stage << ": " << error.where() << ": " << error.what();
     }
+}
+
+namespace {
+    using KvMatrix = TransverseKvMatcher::Matrix;
+    KvMatrix canonicalReference(const KvState& state) {
+        KvMatrix result{};
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            const unsigned i = 2 * plane;
+            const double eps = plane == 0 ? ex : ey;
+            result[i][i]     = state[i] * state[i];
+            result[i][i + 1] = result[i + 1][i] = u0 * state[i] * state[i + 1];
+            result[i + 1][i + 1] =
+                    u0 * u0 * (state[i + 1] * state[i + 1] + eps * eps / (state[i] * state[i]));
+        }
+        return result;
+    }
+    double kvDifference(const KvMatrix& actual, const KvMatrix& expected) {
+        double error = 0;
+        for (unsigned i = 0; i < 4; ++i)
+            for (unsigned j = 0; j < 4; ++j)
+                error = std::hypot(
+                        error, (actual[i][j] - expected[i][j])
+                                       / std::sqrt(expected[i][i] * expected[j][j]));
+        return error / 2;
+    }
+    void checkActions(const KvMatrix& covariance, const std::array<double, 2>& eps) {
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            const unsigned i         = 2 * plane;
+            const double determinant = std::fma(
+                    covariance[i][i], covariance[i + 1][i + 1],
+                    -covariance[i][i + 1] * covariance[i][i + 1]);
+            EXPECT_GT(determinant, 0);
+            EXPECT_NEAR(std::sqrt(determinant) / eps[plane], 1, 1e-10);
+        }
+    }
+}  // namespace
+
+TEST_F(DbaKvTest, OuterIterationRecoversZeroCurrentAndConvergesToIndependentKvWithNs) {
+    try {
+        DbaCell cell;
+        const auto source = cell.source();
+        const std::array<double, 2> eps{2e-6, 7e-6};
+        const auto reference = canonicalReference(initialKv(1000));
+        double previous      = 0;
+        for (std::size_t ns : {2u, 4u, 8u, 16u, 32u}) {
+            const auto plan = buildSpaceChargeTransportPlan(
+                    cell.lattice, cell.species, *source.pass, rayDt, cell.settings(ns), "outer-kv");
+            const TransverseKvMatcher matcher(plan, "DBA cell local x/y symmetry");
+            const auto zero = matcher.match(0, eps);
+            ASSERT_EQ(zero.status, TransverseKvMatcher::Status::Converged) << zero.message;
+            ASSERT_TRUE(zero.solution);
+            EXPECT_LT(
+                    kvDifference(zero.solution->covariance, canonicalReference(initialKv(0))),
+                    1e-7);
+            EXPECT_EQ(zero.transportEvaluations, 2u);  // Initial evaluation and fresh verification.
+            const auto result = matcher.match(1000, eps);
+            ASSERT_EQ(result.status, TransverseKvMatcher::Status::Converged) << result.message;
+            ASSERT_TRUE(result.solution);
+            EXPECT_GT(result.iterations.size(), 1u);
+            const auto& solution = *result.solution;
+            checkActions(solution.covariance, eps);
+            const auto fresh = matcher.transport(solution.covariance, 1000);
+            EXPECT_LT(kvDifference(fresh.covariance, solution.covariance), 1e-8);
+            EXPECT_LE(solution.periodicResidual, 1e-8);
+            EXPECT_LE(solution.updateResidual, 1e-8);
+            const double error = kvDifference(solution.covariance, reference);
+            std::cout << std::setprecision(17) << "KV_OUTER NS=" << ns
+                      << " iterations=" << result.iterations.size()
+                      << " residual=" << solution.periodicResidual
+                      << " update=" << solution.updateResidual << " covariance_error=" << error
+                      << " Qx=" << 6 * solution.planePhases[0]
+                      << " Qy=" << 6 * solution.planePhases[1] << '\n';
+            if (previous > 0) {
+                EXPECT_GT(previous / error, 3.5);
+                EXPECT_LT(previous / error, 4.5);
+            }
+            previous = error;
+            if (ns == 32) {
+                EXPECT_LT(error, 2e-5);
+                EXPECT_NEAR(6 * solution.planePhases[0], .6637920064424928, 3e-6);
+                EXPECT_NEAR(6 * solution.planePhases[1], 1.651228326093787, 3e-6);
+            }
+            const auto matrix = solution.polynomial.jacobian(std::array<double, 4>{});
+            std::array<double, 36> values{}, minimum{}, maximum{};
+            for (unsigned i = 0; i < 4; ++i)
+                for (unsigned j = 0; j < 4; ++j) {
+                    values[4 * i + j]      = solution.covariance[i][j];
+                    values[16 + 4 * i + j] = matrix(i, j);
+                }
+            values[32] = solution.planePhases[0];
+            values[33] = solution.planePhases[1];
+            values[34] = solution.periodicResidual;
+            values[35] = double(result.iterations.size());
+            MPI_Allreduce(values.data(), minimum.data(), 36, MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
+            MPI_Allreduce(values.data(), maximum.data(), 36, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+            EXPECT_EQ(minimum, maximum);
+        }
+    } catch (const OpalException& error) {
+        FAIL() << error.where() << ": " << error.what();
+    }
+}
+
+TEST_F(DbaKvTest, OuterIterationPreservesActionsAndAgreesForDifferentSeedsAndDamping) {
+    try {
+        DbaCell cell;
+        const auto source = cell.source();
+        const auto plan   = buildSpaceChargeTransportPlan(
+                cell.lattice, cell.species, *source.pass, rayDt, cell.settings(8), "seeds");
+        const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
+        const std::array<double, 2> eps{2e-6, 7e-6};
+        const auto baseline = matcher.match(1000, eps);
+        ASSERT_TRUE(baseline.solution) << baseline.message;
+        auto seed = canonicalReference(initialKv(0));
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            const unsigned i   = 2 * plane;
+            const double beta  = seed[i][i] / eps[plane] * (plane == 0 ? 1.5 : .7);
+            const double alpha = plane == 0 ? .3 : -.2;
+            seed[i][i]         = 3 * eps[plane] * beta;
+            seed[i][i + 1] = seed[i + 1][i] = -3 * eps[plane] * alpha;
+            seed[i + 1][i + 1]              = 3 * eps[plane] * (1 + alpha * alpha) / beta;
+        }
+        for (double damping : {1., .25}) {
+            TransverseKvMatcher::Settings settings;
+            settings.damping  = damping;
+            const auto result = matcher.match(1000, eps, settings, seed);
+            ASSERT_TRUE(result.solution) << result.message;
+            checkActions(result.solution->covariance, eps);
+            EXPECT_LT(
+                    kvDifference(result.solution->covariance, baseline.solution->covariance), 1e-7);
+        }
+        const int order = tps::Tps<double>::getGlobalTruncOrder();
+        for (int ambient : {0, 1, 4, tps::Tps<double>::EXACT}) {
+            tps::Tps<double>::setGlobalTruncOrder(ambient);
+            const auto result = matcher.match(1000, eps);
+            ASSERT_TRUE(result.solution) << result.message;
+            EXPECT_EQ(tps::Tps<double>::getGlobalTruncOrder(), ambient);
+            EXPECT_LT(
+                    kvDifference(result.solution->covariance, baseline.solution->covariance),
+                    1e-12);
+        }
+        tps::Tps<double>::setGlobalTruncOrder(order);
+    } catch (const OpalException& error) {
+        FAIL() << error.where() << ": " << error.what();
+    }
+}
+
+TEST_F(DbaKvTest, OuterIterationKeepsPlaneActionsWhenPositivePhaseOrderIsReversed) {
+    try {
+        DbaCell cell;
+        const auto source = cell.source(true);  // x is now vertical; y is minus horizontal.
+        const auto plan   = buildSpaceChargeTransportPlan(
+                cell.lattice, cell.species, *source.pass, rayDt, cell.settings(16), "swapped-axes");
+        const TransverseKvMatcher matcher(plan, "DBA symmetry in swapped local axes");
+        const std::array<double, 2> eps{7e-6, 2e-6};
+        const auto result = matcher.match(1000, eps);
+        ASSERT_TRUE(result.solution) << result.message;
+        checkActions(result.solution->covariance, eps);
+        EXPECT_GT(result.solution->planePhases[0], result.solution->planePhases[1]);
+        EXPECT_NEAR(6 * result.solution->planePhases[0], 1.651228326093787, 1e-5);
+        EXPECT_NEAR(6 * result.solution->planePhases[1], .6637920064424928, 1e-5);
+    } catch (const OpalException& error) {
+        FAIL() << error.where() << ": " << error.what();
+    }
+}
+
+TEST_F(DbaKvTest, OuterIterationRejectsInvalidInputsAndNeverPublishesUnconvergedCovariance) {
+    DbaCell cell;
+    const auto source = cell.source();
+    const auto plan   = buildSpaceChargeTransportPlan(
+            cell.lattice, cell.species, *source.pass, rayDt, cell.settings(2), "failures");
+    EXPECT_THROW((void)TransverseKvMatcher(plan, ""), OpalException);
+    const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
+    const std::array<double, 2> eps{2e-6, 7e-6};
+    for (double invalid :
+         {-1., std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+        EXPECT_THROW((void)matcher.match(invalid, eps), OpalException);
+        EXPECT_THROW(
+                (void)matcher.transport(canonicalReference(initialKv(0)), invalid), OpalException);
+    }
+    EXPECT_THROW((void)matcher.match(1000, {0, 7e-6}), OpalException);
+    for (unsigned invalid = 0; invalid < 5; ++invalid) {
+        TransverseKvMatcher::Settings settings;
+        if (invalid == 0) settings.maximumIterations = 0;
+        if (invalid == 1) settings.damping = 0;
+        if (invalid == 2) settings.damping = 1.1;
+        if (invalid == 3) settings.periodicTolerance = 0;
+        if (invalid == 4) settings.updateTolerance = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_THROW((void)matcher.match(1000, eps, settings), OpalException);
+    }
+    auto bad  = canonicalReference(initialKv(0));
+    bad[0][0] = 0;
+    EXPECT_THROW(
+            (void)matcher.match(1000, eps, TransverseKvMatcher::Settings{}, bad), OpalException);
+    bad       = canonicalReference(initialKv(0));
+    bad[0][2] = bad[2][0] = .01 * std::sqrt(bad[0][0] * bad[2][2]);
+    EXPECT_THROW((void)matcher.transport(bad, 1000), OpalException);
+    bad       = canonicalReference(initialKv(0));
+    bad[0][1] = bad[1][0] = 2 * std::sqrt(bad[0][0] * bad[1][1]);
+    EXPECT_THROW((void)matcher.transport(bad, 1000), OpalException);
+    bad       = canonicalReference(initialKv(0));
+    bad[0][1] = 1e-6;
+    EXPECT_THROW((void)matcher.transport(bad, 1000), OpalException);
+    TransverseKvMatcher::Settings limited;
+    limited.maximumIterations = 1;
+    const auto unfinished     = matcher.match(1000, eps, limited);
+    EXPECT_EQ(unfinished.status, TransverseKvMatcher::Status::IterationLimit);
+    EXPECT_FALSE(unfinished.solution);
+    EXPECT_EQ(unfinished.iterations.size(), 1u);
+    TransverseKvMatcher::Settings rejected;
+    rejected.linear.minimumModeSeparation = .2;
+    const auto unsupported                = matcher.match(1000, eps, rejected);
+    EXPECT_EQ(unsupported.status, TransverseKvMatcher::Status::RejectedMap);
+    EXPECT_FALSE(unsupported.solution);
+    rejected.linear.periodicTolerance = 0;
+    const auto invalidLinear          = matcher.match(1000, eps, rejected);
+    EXPECT_EQ(invalidLinear.status, TransverseKvMatcher::Status::RejectedMap);
+    EXPECT_FALSE(invalidLinear.solution);
+}
+
+TEST_F(DbaKvTest, KvIterationDoesNotEnableOverlappingElements) {
+    DbaCell cell;
+    const auto source = cell.source();
+    DummyLine line;
+    DefaultVisitor visitor(line, false, false);
+    const auto elements = cell.lattice.getElements();
+    const auto bend     = std::find_if(elements.begin(), elements.end(), [](const auto& element) {
+        return element->getType() == ElementType::SBEND;
+    });
+    ASSERT_NE(bend, elements.end());
+    cell.lattice.visit(**bend, visitor, cell.bunch);
+    cell.lattice.prepareSections();
+    EXPECT_THROW(
+            (void)buildSpaceChargeTransportPlan(
+                    cell.lattice, cell.species, *source.pass, rayDt, cell.settings(2),
+                    "overlap-rejected"),
+            OpalException);
+}
+
+TEST_F(DbaKvTest, OuterIterationChecksLowerCurrentAgainstIndependentKvInsteadOfFittingOneCurrent) {
+    try {
+        DbaCell cell;
+        const auto source = cell.source();
+        const auto plan   = buildSpaceChargeTransportPlan(
+                cell.lattice, cell.species, *source.pass, rayDt, cell.settings(16),
+                "lower-current");
+        const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
+        const std::array<double, 2> eps{2e-6, 7e-6};
+        const auto reference = kvReference(100, .0025);
+        EXPECT_LT(
+                kvDifference(canonicalReference(reference), canonicalReference(initialKv(100))),
+                1e-8);
+        const auto result = matcher.match(100, eps);
+        ASSERT_TRUE(result.solution) << result.message;
+        EXPECT_LT(
+                kvDifference(result.solution->covariance, canonicalReference(initialKv(100))),
+                3e-6);
+        EXPECT_NEAR(6 * result.solution->planePhases[0], .7590578186134008, 5e-7);
+        EXPECT_NEAR(6 * result.solution->planePhases[1], 1.6855700324740055, 5e-7);
+        checkActions(result.solution->covariance, eps);
+        std::cout << std::setprecision(17)
+                  << "KV_OUTER_LOWER I=100 NS=16 iterations=" << result.iterations.size()
+                  << " residual=" << result.solution->periodicResidual
+                  << " Qx=" << 6 * result.solution->planePhases[0]
+                  << " Qy=" << 6 * result.solution->planePhases[1] << '\n';
+    } catch (const OpalException& error) {
+        FAIL() << error.where() << ": " << error.what();
+    }
+}
+
+TEST_F(DbaKvTest, UncoupledKvMatcherRejectsAResolvedSkewQuadrupole) {
+    DbaCell cell;
+    for (const auto& element : cell.lattice.getElements()) {
+        if (auto* quad = dynamic_cast<MultipoleRep*>(element.get()))
+            quad->setSkewComponent(1, momentumEV / Physics::c * .1);
+    }
+    const auto source = cell.source();
+    const auto plan   = buildSpaceChargeTransportPlan(
+            cell.lattice, cell.species, *source.pass, rayDt, cell.settings(2), "skew-unsupported");
+    EXPECT_THROW((void)TransverseKvMatcher(plan, "DBA cell symmetry"), OpalException);
 }

@@ -4,10 +4,13 @@
 #include <iosfwd>
 #include "Algorithms/ClosedOrbitOptics.h"
 
-/** Host-only zero-current transverse matching of a static magnetic RING.
- * Requires active Kokkos and serialized host TPS algebra. Uses the retained COF
- * linearization through TPS and the existing LAPACK eigensolver; no ray retracing,
- * map projection, eigenvalue snapping, particle generation or 6D equilibrium.
+/** Host-only linear transverse covariance matching.
+ * compute() handles the zero-current static magnetic RING through its retained COF
+ * linearization. computeCanonical() exposes the same linear algebra for a supplied
+ * periodic canonical matrix, including frozen maps inside a density iteration.
+ * Requires active Kokkos and serialized host TPS algebra. Uses TPS and the existing
+ * LAPACK eigensolver; no ray retracing, map projection, eigenvalue snapping,
+ * particle generation or 6D equilibrium.
  *
  * On the fixed-energy section dz=dH=0, physical canonical momentum is p+Q*A,
  * with SI charge Q=q_e*e and u=p/(mc).
@@ -55,7 +58,8 @@ public:
         double minimumModeSeparation = 1e-6;
     };
     struct Result {
-        Matrix covariance{};  ///< Mechanical section covariance; units are products of m,p/(mc).
+        /// Mechanical for compute(), canonical for computeCanonical(); products of m,p/(mc).
+        Matrix covariance{};
         std::array<double, 2> emittances{}, tunes{};
         double symplecticResidual = 0, periodicResidual = 0, normalizationResidual = 0;
     };
@@ -69,5 +73,21 @@ public:
     static Result compute(const ClosedOrbitOptics& optics, const std::array<double, 2>& eps) {
         return compute(optics, eps, Settings{});
     }
+    /** @brief Linear inner solve for an explicitly identified periodic canonical 4D map.
+     * Coordinates are (x,pi_x,y,pi_y), positions [m], momenta p/(mc); eps contains
+     * normalized RMS mode emittances [m] in ascending positive-imaginary phase order.
+     * Reuses the same spectrum, symplectic normalization, SPD and periodicity checks
+     * as compute(), without a COF snapshot or mechanical-to-canonical conversion.
+     * The caller establishes equivalent boundaries, physical validity and map accuracy.
+     * A covariance-dependent map requires an outer self-consistency iteration.
+     * @param matrix Canonical period matrix; the canonical form is interleaved J4.
+     * @param eps Two positive normalized RMS mode emittances, without pi.
+     * @param scales Positive numerical similarity scales; not a coordinate conversion.
+     * @param settings Existing linear matching checks, unchanged from compute().
+     * @throws OpalException Invalid inputs or unsupported/uncertified linear matching.
+     */
+    static Result computeCanonical(
+            const Matrix& matrix, const std::array<double, 2>& eps,
+            const OneTurnMap::Coordinates& scales, const Settings& settings);
 };
 #endif

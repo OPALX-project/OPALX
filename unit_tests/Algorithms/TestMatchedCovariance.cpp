@@ -282,3 +282,25 @@ TEST_F(MatchedCovarianceTest, SamplingProjectionIncludesReferenceForceAndRejects
     bad[0][0] = -1;
     EXPECT_THROW(MatchedDistributionCovariance::compute(source, bad, .001, .001), OpalException);
 }
+
+TEST_F(MatchedCovarianceTest, ReferenceFreeCanonicalEntryReusesTheExistingLinearSolve) {
+    const double c = std::cos(.4), s = std::sin(.4);
+    const Matrix coupling{{{c, 0, s, 0}, {0, c, 0, s}, {-s, 0, c, 0}, {0, -s, 0, c}}};
+    auto source   = optics(product(product(coupling, rotations()), transpose(coupling)));
+    source.scales = {.01, .4, .02, .2};
+    const std::array<double, 2> eps{2e-6, 7e-6};
+    const auto old    = matched(source, eps);
+    const auto actual = MatchedCovariance::computeCanonical(source.matrix, eps, source.scales, {});
+    expectMatrix(actual.covariance, old.covariance);
+    EXPECT_EQ(actual.tunes, old.tunes);
+    EXPECT_EQ(actual.symplecticResidual, old.symplecticResidual);
+    EXPECT_EQ(actual.periodicResidual, old.periodicResidual);
+    EXPECT_THROW(
+            (void)MatchedCovariance::computeCanonical(source.matrix, {0, 7e-6}, source.scales, {}),
+            OpalException);
+    auto invalid = source.scales;
+    invalid[0]   = 0;
+    EXPECT_THROW(
+            (void)MatchedCovariance::computeCanonical(source.matrix, eps, invalid, {}),
+            OpalException);
+}
