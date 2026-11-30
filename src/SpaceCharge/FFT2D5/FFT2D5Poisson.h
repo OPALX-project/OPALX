@@ -33,6 +33,7 @@
 #include "FFT/FFT.h"
 #include <span>
 #include <map>
+#include <list>
 #include <complex>
 #include "FFT/Backend/Heffte.h"
 #include <Kokkos_MathematicalConstants.hpp>
@@ -187,6 +188,11 @@ public:
     /// Return the doubled convolution workspace for verification.
     const ScalarField2_t& getDoubledRho() const { return doubledRho_m; }
 
+    /// Bound persistent backend objects independently of tracking length/count changes.
+    static constexpr size_t MaxCachedRowPlans = 4;
+    size_t cachedRowPlanCount() const { return batchRows_m.size(); }
+    bool hasCachedRowPlan(int count) const { return batchRows_m.contains(count); }
+
     // Constants
     static constexpr size_t X = 0;
     static constexpr size_t Y = 1;
@@ -223,7 +229,8 @@ public:
      * MPI uses one private 2D transform; one rank copies the existing serial spectrum. */
     void prepareBatchGreen();
     /** @internal @brief Cache native x/y row executors for the actual full/remainder size.
-     * @param count Positive planes in this batch; retains at most full and final-size plans. */
+     * @param count Positive planes in this batch; retains the full plan and at most three arbitrary
+     * LRU remainders. */
     void prepareRowExecutors(int count);
     /** @internal @brief Pack source cells into zero-padded batch planes, applying coupling.
      * @param density Unmodified source. @param first Offset in the occupied list.
@@ -280,9 +287,14 @@ private:
     BatchWorkspace batchWorkspace_m;
     using RowExecutor     = heffte::one_dim_backend<BatchBackend::backend_t>::executor;
     using RealRowExecutor = heffte::one_dim_backend<BatchBackend::backend_t>::executor_r2c;
-    // A full batch and its final remainder each have a native backend plan.
-    std::map<int, std::unique_ptr<RealRowExecutor>> batchXRows_m;
-    std::map<int, std::unique_ptr<RowExecutor>> batchYRows_m;
+    struct RowPlans {
+        std::unique_ptr<RealRowExecutor> x;
+        std::unique_ptr<RowExecutor> y;
+    };
+    // A bounded number of native plan pairs, with one shared high-water workspace.
+    // Full capacity is pinned; arbitrary remainders use least-recently-used eviction.
+    std::map<int, RowPlans> batchRows_m;
+    std::list<int> batchRowLRU_m;
     Kokkos::View<Complex*, MemSpace> batchColumns_m, batchRowScratch_m;
     Kokkos::View<double*, MemSpace> batchReal_m;
     Kokkos::View<Complex*, MemSpace> batchSpectrum_m, batchGreen_m;
