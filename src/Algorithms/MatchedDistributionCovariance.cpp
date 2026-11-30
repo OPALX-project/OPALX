@@ -68,12 +68,13 @@ MatchedDistributionCovariance::Matrix MatchedDistributionCovariance::sectionProj
             require(std::isfinite(value), "Nonfinite MOMENTS section conversion.");
     return g;
 }
-MatchedDistributionCovariance::Matrix MatchedDistributionCovariance::compute(
+MatchedDistributionCovariance::Prepared MatchedDistributionCovariance::prepare(
         const ClosedOrbitOptics& optics, const OneTurnMap::Matrix& transverse, double sigmaZ,
         double sigmaPZ) {
     require(std::isfinite(sigmaZ) && sigmaZ > 0 && std::isfinite(sigmaPZ) && sigmaPZ > 0,
             "MOMENTS requires positive finite SIGMAZ [m] and SIGMAPZ [p/(mc)].");
-    const auto g = host(sectionProjection(optics));
+    const auto projection = sectionProjection(optics);
+    const auto g          = host(projection);
     HostMatrix model(6, 6, 0.0);
     for (unsigned i = 0; i < 4; ++i)
         for (unsigned j = 0; j < 4; ++j) {
@@ -100,5 +101,40 @@ MatchedDistributionCovariance::Matrix MatchedDistributionCovariance::compute(
         }
     require(LAPACKE_dpotrf(LAPACK_ROW_MAJOR, 'L', 6, correlation.data(), 6) == 0,
             "MOMENTS covariance is not positive definite.");
-    return result;
+
+    // Equilibrate the section covariance before factorization, retaining the
+    // independent shell and longitudinal coordinates required by KV sampling.
+    std::array<double, 4> widths{};
+    std::array<double, 16> sectionFactor{};
+    for (unsigned i = 0; i < 4; ++i) {
+        require(std::isfinite(transverse[i][i]) && transverse[i][i] > 0,
+                "Invalid transverse MOMENTS covariance diagonal.");
+        widths[i] = std::sqrt(transverse[i][i]);
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 4; ++j)
+            sectionFactor[4 * i + j] = transverse[i][j] / widths[i] / widths[j];
+    require(LAPACKE_dpotrf(LAPACK_ROW_MAJOR, 'L', 4, sectionFactor.data(), 4) == 0,
+            "Transverse MOMENTS covariance is not positive definite.");
+    HostMatrix factor(6, 6, 0.);
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j <= i; ++j)
+            factor(i, j) = widths[i] * sectionFactor[4 * i + j];
+    factor(4, 4)         = std::sqrt(3.) * sigmaZ;
+    factor(5, 5)         = std::sqrt(3.) * sigmaPZ;
+    const auto transform = inverse * factor;
+    Matrix kvFactor{};
+    for (unsigned i = 0; i < 6; ++i)
+        for (unsigned j = 0; j < 6; ++j) {
+            require(std::isfinite(transform(i, j)), "Invalid MOMENTS KV sampling factor.");
+            kvFactor[i][j] = transform(i, j);
+        }
+    const auto& u = optics.launch.momentum;
+    return Prepared(result, projection, kvFactor, std::hypot(u[0], u[1], u[2]));
+}
+
+MatchedDistributionCovariance::Matrix MatchedDistributionCovariance::compute(
+        const ClosedOrbitOptics& optics, const OneTurnMap::Matrix& transverse, double sigmaZ,
+        double sigmaPZ) {
+    return prepare(optics, transverse, sigmaZ, sigmaPZ).covariance();
 }

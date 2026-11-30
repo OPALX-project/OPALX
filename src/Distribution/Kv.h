@@ -21,8 +21,7 @@
  */
 class Kv : public SamplingBase {
 public:
-    Kv(std::shared_ptr<ParticleContainer_t>, const ClosedOrbitOptics&, const OneTurnMap::Matrix&,
-       double sigmaZ, double sigmaPZ);
+    Kv(std::shared_ptr<ParticleContainer_t>, const MatchedDistributionCovariance::Prepared&);
     void generateParticles(std::size_t&, Vector_t<double, 3>) override;
 
 private:

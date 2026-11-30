@@ -2,35 +2,14 @@
 #include <cmath>
 #include "Physics/Physics.h"
 #include "Utilities/Options.h"
-#include "tps/LinearSolve.hpp"
 
-Kv::Kv(std::shared_ptr<ParticleContainer_t> pc, const ClosedOrbitOptics& source,
-       const OneTurnMap::Matrix& covariance, double sigmaZ, double sigmaPZ)
+Kv::Kv(std::shared_ptr<ParticleContainer_t> pc,
+       const MatchedDistributionCovariance::Prepared& prepared)
     : SamplingBase(std::move(pc)) {
-    // Shared validation of covariance, species, widths and coordinate conversion.
-    (void)MatchedDistributionCovariance::compute(source, covariance, sigmaZ, sigmaPZ);
-    referenceMomentum_m   = euclidean_norm(source.launch.momentum);
-    const auto projection = MatchedDistributionCovariance::sectionProjection(source);
-    tps::Matrix<double> g(6, 6), l(6, 6, 0.);
+    referenceMomentum_m = prepared.referenceMomentum();
     for (unsigned i = 0; i < 6; ++i)
         for (unsigned j = 0; j < 6; ++j)
-            g(i, j) = projection[i][j];
-    for (unsigned i = 0; i < 4; ++i)
-        for (unsigned j = 0; j <= i; ++j) {
-            double value = covariance[i][j];
-            for (unsigned k = 0; k < j; ++k)
-                value -= l(i, k) * l(j, k);
-            l(i, j) = i == j ? std::sqrt(value) : value / l(j, j);
-        }
-    l(4, 4)              = std::sqrt(3.) * sigmaZ;
-    l(5, 5)              = std::sqrt(3.) * sigmaPZ;
-    const auto transform = tps::LUFactorization<double>(g).inverse() * l;
-    for (unsigned i = 0; i < 6; ++i)
-        for (unsigned j = 0; j < 6; ++j) {
-            if (!std::isfinite(transform(i, j)))
-                throw OpalException("KV", "Invalid sampling factor.");
-            transform_m[i][j] = transform(i, j);
-        }
+            transform_m[i][j] = prepared.kvFactor()[i][j];
     const std::size_t base =
             Options::seed == -1 ? 1234567 : static_cast<std::size_t>(Options::seed);
     const std::size_t seed = base + 100 * static_cast<std::size_t>(ippl::Comm->rank());

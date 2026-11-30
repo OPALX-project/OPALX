@@ -241,8 +241,9 @@ TEST_F(MatchedCovarianceTest, SamplingCovariancePreservesLongitudinalWidthsAndSe
     transverse[3][3] = 7e-6;
     transverse[0][1] = transverse[1][0] = 1e-6;
     const double sz = .001, spz = .0002;
-    const auto covariance = MatchedDistributionCovariance::compute(source, transverse, sz, spz);
-    const auto g          = MatchedDistributionCovariance::sectionProjection(source);
+    const auto prepared    = MatchedDistributionCovariance::prepare(source, transverse, sz, spz);
+    const auto& covariance = prepared.covariance();
+    const auto& g          = prepared.projection();
     EXPECT_NEAR(covariance[4][4], sz * sz, sz * sz * 2e-13);
     EXPECT_NEAR(covariance[5][5], spz * spz, spz * spz * 2e-13);
     for (unsigned i = 0; i < 6; ++i)
@@ -255,6 +256,13 @@ TEST_F(MatchedCovarianceTest, SamplingCovariancePreservesLongitudinalWidthsAndSe
                                     : i == j       ? (i == 4 ? sz * sz : spz * spz)
                                                    : 0;
             EXPECT_NEAR(actual, expected, 1e-17) << i << ',' << j;
+            // The KV shell has unit transverse covariance; independent uniform
+            // longitudinal draws have variance 1/3, unlike Gaussian draws.
+            double sampled = 0;
+            for (unsigned k = 0; k < 6; ++k)
+                sampled += prepared.kvFactor()[i][k] * prepared.kvFactor()[j][k]
+                           * (k < 4 ? 1. : 1. / 3);
+            EXPECT_NEAR(sampled, covariance[i][j], 1e-17) << i << ',' << j;
         }
 }
 

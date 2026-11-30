@@ -460,7 +460,7 @@ void TrackRun::execute() {
     }
 
     // MOMENTS validation precedes output/container allocation and all sampling.
-    matchedCovariance_m.reset();
+    matchedSampling_m.reset();
     for (const auto& sources : emissionSourcesLists)
         for (const auto* source : sources) {
             auto* distribution = Distribution::find(source->getDistributionName());
@@ -484,12 +484,12 @@ void TrackRun::execute() {
             selected.source.launch.validate(
                     Track::block->use->getOpalName(), beams.front()->getParticleName(),
                     beams.front()->getReference());
-            matchedCovariance_m = MatchedDistributionCovariance::compute(
+            matchedSampling_m = MatchedDistributionCovariance::prepare(
                     selected.source, selected.transverse.covariance, distribution->getSigmaR()[2],
                     distribution->getSigmaP()[2]);
         }
 
-    if (Track::block->matchedMoments && !matchedCovariance_m)
+    if (Track::block->matchedMoments && !matchedSampling_m)
         throw OpalException("MOMENTS", "The selected MOMENTS source changed after TRACK setup.");
 
     const bool isRestart = opal_m->inRestartRun();
@@ -1090,13 +1090,10 @@ std::optional<Vector_t<double, 3>> TrackRun::setupDistributionsAndSamplers(
         std::shared_ptr<SamplingBase> sampler;
         switch (opalDist->getType()) {
             case DistributionType::KV: {
-                if (!matchedCovariance_m || index != 0 || sources.size() != 1
+                if (!matchedSampling_m || index != 0 || sources.size() != 1
                     || !Track::block->matchedMoments)
                     throw OpalException("KV", "Missing validated per-source MATCH.");
-                const auto& selected = *Track::block->matchedMoments;
-                sampler              = std::make_shared<Kv>(
-                        pc, selected.source, selected.transverse.covariance,
-                        opalDist->getSigmaR()[2], opalDist->getSigmaP()[2]);
+                sampler = std::make_shared<Kv>(pc, *matchedSampling_m);
                 break;
             }
             case DistributionType::UNIFORM:
@@ -1108,12 +1105,12 @@ std::optional<Vector_t<double, 3>> TrackRun::setupDistributionsAndSamplers(
             case DistributionType::MULTIVARIATEGAUSS:
                 sampler = std::make_shared<MultiVariateGaussian>(pc, opalDist);
                 if (!opalDist->getMomentsName().empty()) {
-                    if (!matchedCovariance_m || index != 0 || sources.size() != 1)
+                    if (!matchedSampling_m || index != 0 || sources.size() != 1)
                         throw OpalException("MOMENTS", "Missing validated per-source covariance.");
                     Distribution::Matrix_t covariance;
                     for (unsigned i = 0; i < 6; ++i)
                         for (unsigned j = 0; j < 6; ++j)
-                            covariance[i][j] = (*matchedCovariance_m)[i][j];
+                            covariance[i][j] = matchedSampling_m->covariance()[i][j];
                     static_cast<MultiVariateGaussian&>(*sampler).setPopulationCovariance(
                             covariance);
                     *gmsg << level2 << "* MOMENTS=" << opalDist->getMomentsName()

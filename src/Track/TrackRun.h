@@ -69,7 +69,7 @@ public:
     Inform& print(Inform& os) const;
 
 private:
-    std::optional<MatchedDistributionCovariance::Matrix> matchedCovariance_m;
+    std::optional<MatchedDistributionCovariance::Prepared> matchedSampling_m;
     enum class RunMethod : unsigned short { NONE, PARALLEL };
 
     // Not implemented.

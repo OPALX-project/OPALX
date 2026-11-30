@@ -113,7 +113,7 @@ TEST_F(KvTest, PopulationMomentsConvergeStatisticallyWithoutSampleWhitening) {
             pc = makeParticles();
             pc->allocateParticles(total + 1);
             Options::seed = 20261130 + 7919 * trial;
-            Kv sampler(pc, source, sigma, 1e-5, 2e-5);
+            Kv sampler(pc, MatchedDistributionCovariance::prepare(source, sigma, 1e-5, 2e-5));
             auto n = total;
             sampler.generateParticles(n, V(16));
             const auto measured = opalx::moments::compute(*pc, opalx::moments::Moment::Spread);
@@ -135,10 +135,35 @@ TEST_F(KvTest, PopulationMomentsConvergeStatisticallyWithoutSampleWhitening) {
     EXPECT_GT(first / last, 5);  // N grows by256; asymptotic RMS error shrinks by16.
 }
 
+TEST_F(KvTest, PreparedFactorIsValidatedBeforeAllocationAndOwnsItsInputs) {
+    EXPECT_EQ(pc->getLocalNum(), 0u);
+    EXPECT_THROW(MatchedDistributionCovariance::prepare(source, sigma, 0, 2e-5), OpalException);
+    auto invalid  = sigma;
+    invalid[0][0] = -1;
+    EXPECT_THROW(
+            MatchedDistributionCovariance::prepare(source, invalid, 1e-5, 2e-5), OpalException);
+    EXPECT_EQ(pc->getLocalNum(), 0u);
+    const auto original   = sigma;
+    const auto prepared   = MatchedDistributionCovariance::prepare(source, sigma, 1e-5, 2e-5);
+    const auto projection = prepared.projection();
+    source.transverseMagneticField = {3, 4};
+    sigma[0][0] *= 2;
+    pc->allocateParticles(9);
+    Kv sampler(pc, prepared);
+    std::size_t n = 8;
+    sampler.generateParticles(n, V(16));
+    EXPECT_EQ(prepared.projection(), projection);
+    Projection g{};
+    for (unsigned i = 0; i < 6; ++i)
+        for (unsigned j = 0; j < 6; ++j)
+            g[i][j] = projection[i][j];
+    EXPECT_LT(localShellError(*pc, g, original), 2e-12);
+}
+
 TEST_F(KvTest, ShellUniformSpatialDensityAndSectionMoments) {
     constexpr std::size_t total = 100000;
     pc->allocateParticles(total + 1);
-    Kv sampler(pc, source, sigma, 1e-5, 2e-5);
+    Kv sampler(pc, MatchedDistributionCovariance::prepare(source, sigma, 1e-5, 2e-5));
     std::size_t n = total;
     sampler.generateParticles(n, V(16));
     const auto projection = MatchedDistributionCovariance::sectionProjection(source);
@@ -168,16 +193,16 @@ TEST_F(KvTest, ShellUniformSpatialDensityAndSectionMoments) {
                 double(count) / total, .1, .004);  // More than four binomial standard deviations.
     }
     EXPECT_THROW(sampler.generateParticles(n, V(16)), OpalException);
-    EXPECT_THROW((Kv(pc, source, sigma, 0, 2e-5)), OpalException);
+    EXPECT_THROW((MatchedDistributionCovariance::prepare(source, sigma, 0, 2e-5)), OpalException);
     auto bad  = sigma;
     bad[0][0] = -1;
-    EXPECT_THROW((Kv(pc, source, bad, 1e-5, 2e-5)), OpalException);
+    EXPECT_THROW((MatchedDistributionCovariance::prepare(source, bad, 1e-5, 2e-5)), OpalException);
 }
 
 TEST_F(KvTest, DefaultSeedSeparatesRanksAndCapacityFailureCreatesNothing) {
     Options::seed = -1;
     pc->allocateParticles(1);
-    Kv sampler(pc, source, sigma, 1e-5, 2e-5);
+    Kv sampler(pc, MatchedDistributionCovariance::prepare(source, sigma, 1e-5, 2e-5));
     std::size_t number = 10 * static_cast<std::size_t>(ippl::Comm->size());
     EXPECT_THROW(sampler.generateParticles(number, V(16)), OpalException);
     EXPECT_EQ(pc->getLocalNum(), 0u);

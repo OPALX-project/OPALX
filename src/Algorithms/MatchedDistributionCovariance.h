@@ -28,8 +28,34 @@
 class MatchedDistributionCovariance {
 public:
     using Matrix = std::array<std::array<double, 6>, 6>;
+    /** Validated sampling data, prepared before particle allocation. Gaussian
+     * sampling uses covariance(); KV sampling uses kvFactor() on a radius-2
+     * transverse shell and independent uniform longitudinal draws in [-1,1].
+     * The latter factor includes sqrt(3) on the longitudinal columns. Values
+     * own no runtime storage and cannot be constructed from unchecked matrices.
+     */
+    class Prepared {
+    public:
+        const Matrix& covariance() const { return covariance_m; }
+        const Matrix& projection() const { return projection_m; }
+        const Matrix& kvFactor() const { return kvFactor_m; }
+        double referenceMomentum() const { return referenceMomentum_m; }
+
+    private:
+        friend class MatchedDistributionCovariance;
+        Prepared(Matrix covariance, Matrix projection, Matrix kvFactor, double momentum)
+            : covariance_m(covariance),
+              projection_m(projection),
+              kvFactor_m(kvFactor),
+              referenceMomentum_m(momentum) {}
+        Matrix covariance_m, projection_m, kvFactor_m;
+        double referenceMomentum_m;
+    };
     /// Local section-intersection Jacobian, including the reference magnetic force.
     static Matrix sectionProjection(const ClosedOrbitOptics&);
+    /// Validate covariance and prepare the projection/factor once before allocation.
+    static Prepared prepare(
+            const ClosedOrbitOptics&, const OneTurnMap::Matrix&, double sigmaZ, double sigmaPZ);
     /// Validate SPD and return the common-time covariance; no Gaussian cutoff bias here.
     static Matrix compute(
             const ClosedOrbitOptics&, const OneTurnMap::Matrix&, double sigmaZ, double sigmaPZ);
