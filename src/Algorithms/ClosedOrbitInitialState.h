@@ -29,7 +29,8 @@ struct ClosedOrbitInitialState {
     /** Capture/compare the live static-magnetic lattice at the COF/TRACK handoff.
      * Compares ordered native configuration values, including nested placement,
      * apertures, field strengths and fringe models. Occurrence cloning, diagnostic
-     * output settings and runtime map caches do not change the signature. Immutable loaded map
+     * output settings, preparation-assigned member tags and runtime map caches do not change the
+     * signature. The outer sequence topology remains part of the comparison. Immutable loaded map
      * identity is pinned by plain-memory tokens in the snapshot; changing a cached file alone does
      * not reload it. This process-local signature is not serialized as physics data.
      * Unsupported field models fail closed until their configuration is covered.

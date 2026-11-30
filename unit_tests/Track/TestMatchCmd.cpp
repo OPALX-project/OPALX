@@ -19,6 +19,7 @@
 #include "Lines/Ring.h"
 #include "OpalConfigure/Configure.h"
 #include "OpalParser/FileStream.h"
+#include "OpalParser/OpalParser.h"
 #include "OpalParser/SimpleStatement.h"
 #include "OpalParser/StringStream.h"
 #include "Physics/Physics.h"
@@ -95,11 +96,14 @@ namespace {
     public:
         FlaggedBeamline* line() { return fetchLine(); }
     };
+    FlaggedBeamline* ringLine(Ring& ring) {
+        return dynamic_cast<FlaggedBeamline*>(static_cast<BeamSequence&>(ring).fetchLine());
+    }
     // OpalData owns the commands/elements. Each test gets an independent setup;
     // the fixture never shares mutable parser state across test cases.
     struct NativeKvCommands {
         Beam* beam;
-        NativeRing* ring;
+        Ring* ring;
         CofCmd* cof;
         MatchCmd* match;
         explicit NativeKvCommands(bool solveCof = true) {
@@ -116,8 +120,7 @@ namespace {
             Attributes::setReal(*beam->findAttribute("PC"), .2505104781131461);
             Attributes::setReal(*beam->findAttribute("NALLOC"), 1);
             beam->execute();
-            ring = new NativeRing;
-            ring->setOpalName("KV_RING");
+            ring = dynamic_cast<Ring*>(data->find("RING"))->clone("KV_RING");
             data->define(ring);
             using V = Vector_t<double, 3>;
             V position(0);
@@ -137,7 +140,7 @@ namespace {
                 bend->setAperture(ApertureType::RECTANGULAR, {scale * .05, scale * .05, 1});
                 bend->setCSTrafoGlobal2Local(pose);
                 bend->fixPosition();
-                ring->line()->push_back(FlaggedElmPtr(ElmPtr(bend)));
+                ringLine(*ring)->push_back(FlaggedElmPtr(ElmPtr(bend)));
                 position += pose.rotateFrom(
                         V(radius * (std::cos(turn) - 1), 0, radius * std::sin(turn)));
                 angle += turn;
@@ -463,12 +466,12 @@ TEST_F(MatchCommandTest, CoastingKvPreservesRetainedCofSnapshot) {
         EXPECT_DOUBLE_EQ(low, high);
         // Mutate both the parser lattice and BEAM after COF. The retained prepared
         // occurrences/species must remain independent, not merely their result matrix.
-        ASSERT_NO_THROW(first.source.launch.validateLattice(*ring->line()));
+        ASSERT_NO_THROW(first.source.launch.validateLattice(*ringLine(*ring)));
         ring->prepareForTracking();  // Cloning occurrences is not a lattice edit.
-        ASSERT_NO_THROW(first.source.launch.validateLattice(*ring->line()));
-        auto& geometry = ring->line()->front().getElement()->getGeometry();
+        ASSERT_NO_THROW(first.source.launch.validateLattice(*ringLine(*ring)));
+        auto& geometry = ringLine(*ring)->front().getElement()->getGeometry();
         geometry.setElementLength(.9 * geometry.getElementLength());
-        EXPECT_THROW(first.source.launch.validateLattice(*ring->line()), OpalException);
+        EXPECT_THROW(first.source.launch.validateLattice(*ringLine(*ring)), OpalException);
         Attributes::setReal(*beam->findAttribute("PC"), .3);
         ASSERT_NO_THROW(executeCommand(*match));
         const auto second = MatchCmd::findResult("KV_MATCH");
@@ -525,8 +528,14 @@ TEST_F(MatchCommandTest, CoastingKvFailedRerunsInvalidateResults) {
 
 TEST_F(MatchCommandTest, TrackRejectsSameNameLatticeEditsBeforeAllocating) {
     try {
-        const NativeKvCommands commands;
-        auto* data  = OpalData::getInstance();
+        const NativeKvCommands commands(false);
+        auto* data = OpalData::getInstance();
+        // A repeated declaration takes the unchanged, unprepared prototypes;
+        // COF will prepare isolated occurrences in the original ring.
+        std::unique_ptr<Ring> redeclared(dynamic_cast<Ring*>(data->find("RING"))->clone("KV_RING"));
+        for (const auto& member : *ringLine(*commands.ring))
+            ringLine(*redeclared)->push_back(member);
+        executeCommand(*commands.cof);
         auto* match = dynamic_cast<MatchCmd*>(data->find("MATCH"))->clone("ZERO_MATCH");
         data->define(match);
         Attributes::setString(*match->findAttribute("ORBIT"), "KV_ORBIT");
@@ -558,7 +567,24 @@ TEST_F(MatchCommandTest, TrackRejectsSameNameLatticeEditsBeforeAllocating) {
                 dynamic_cast<TrackCmd*>(data->find("TRACK"))->clone("TRY_TRACK"));
         Attributes::setString(*track->findAttribute("LINE"), "KV_RING");
         Attributes::setString(*track->findAttribute("BEAM"), "KV_BEAM");
-        auto* bend = dynamic_cast<SBend*>(commands.ring->line()->front().getElement());
+        auto* liveRing = redeclared.get();
+        auto* liveLine = ringLine(*liveRing);
+        data->define(redeclared.release());
+        ASSERT_NE(liveLine->front().getElement()->getBeamlineTopology(), BeamlineTopology::RING);
+        ASSERT_NO_THROW(accepted.source.launch.validateLattice(*liveLine));
+        // Exercise the real TRACK handoff using only in-memory command tokens.
+        // ENDTRACK completes setup without RUN, particle allocation or input files.
+        OpalParser parser;
+        ASSERT_NO_THROW(
+                parser.run(new StringStream("TRACK, LINE=KV_RING, BEAM=KV_BEAM; ENDTRACK;")));
+        EXPECT_FALSE(data->hasBunchAllocated());
+        // Ignoring derived member tags must not weaken the outer RING guard.
+        liveLine->clearBeamlineMembership();
+        EXPECT_THROW(track->execute(), OpalException);
+        EXPECT_FALSE(data->hasBunchAllocated());
+        liveRing->prepareForTracking();
+        ASSERT_NO_THROW(accepted.source.launch.validateLattice(*liveLine));
+        auto* bend = dynamic_cast<SBend*>(liveLine->front().getElement());
         ASSERT_NE(bend, nullptr);
         const double field = bend->getB();
         bend->setB(field * 1.01);
@@ -572,25 +598,69 @@ TEST_F(MatchCommandTest, TrackRejectsSameNameLatticeEditsBeforeAllocating) {
         // Restoring exactly the captured lattice restores compatibility; the
         // immutable result itself remains available for diagnostics throughout.
         bend->setB(field);
-        EXPECT_NO_THROW(accepted.source.launch.validateLattice(*commands.ring->line()));
+        EXPECT_NO_THROW(accepted.source.launch.validateLattice(*liveLine));
         bend->setFieldComponents({field, -.1, .03}, {.01, .02, .04});
-        EXPECT_THROW(accepted.source.launch.validateLattice(*commands.ring->line()), OpalException);
+        EXPECT_THROW(accepted.source.launch.validateLattice(*liveLine), OpalException);
         // A fresh capture belongs to the new configuration, never the old one.
         auto fresh = accepted.source.launch;
-        fresh.captureLattice(*commands.ring->line());
-        EXPECT_NO_THROW(fresh.validateLattice(*commands.ring->line()));
-        EXPECT_THROW(accepted.source.launch.validateLattice(*commands.ring->line()), OpalException);
+        fresh.captureLattice(*liveLine);
+        EXPECT_NO_THROW(fresh.validateLattice(*liveLine));
+        EXPECT_THROW(accepted.source.launch.validateLattice(*liveLine), OpalException);
+        // The same-name replacement must still reject a pure quadrupole edit.
+        bend->setFieldComponents({field, -.44 * field}, {});
+        EXPECT_THROW(track->execute(), OpalException);
+        EXPECT_FALSE(data->hasBunchAllocated());
         // Refreshing COF/MATCH on the edited ring yields a compatible handoff.
         bend->setFieldComponents({field, -.4 * field}, {});
         bend->setAperture(ApertureType::RECTANGULAR, {.014, .014, 1});
         executeCommand(*commands.cof);
         executeCommand(*match);
         EXPECT_NO_THROW(
-                MatchCmd::findResult("ZERO_MATCH")
-                        .source.launch.validateLattice(*commands.ring->line()));
+                MatchCmd::findResult("ZERO_MATCH").source.launch.validateLattice(*liveLine));
     } catch (const OpalException& error) {
         FAIL() << error.where() << ": " << error.what();
     }
+}
+
+TEST_F(MatchCommandTest, IdenticalNestedRingDeclarationsIgnorePreparationMembership) {
+    const auto declaration = [] {
+        auto ring = std::make_unique<NativeRing>();
+        ring->setOpalName("R");
+        auto cell = std::make_shared<FlaggedBeamline>("CELL");
+        auto quad = std::make_shared<MultipoleRep>("Q");
+        quad->getGeometry().setElementLength(.3);
+        quad->setNormalComponent(1, .1);
+        cell->push_back(FlaggedElmPtr(ElmPtr(quad)));
+        ring->line()->push_back(FlaggedElmPtr(ElmPtr(cell)));
+        return ring;
+    };
+    auto prepared = declaration(), repeated = declaration();
+    prepared->prepareForTracking();
+    ClosedOrbitInitialState snapshot;
+    snapshot.captureLattice(*prepared->line());
+    // Independently constructed equal definitions pass even before preparation.
+    EXPECT_NO_THROW(snapshot.validateLattice(*repeated->line()));
+    repeated->prepareForTracking();
+    EXPECT_NO_THROW(snapshot.validateLattice(*repeated->line()));
+    // Root topology is a declaration property, not inherited occurrence metadata.
+    // In particular INITIALORBIT must still reject a RING changed into a LINE.
+    repeated->line()->clearBeamlineMembership();
+    EXPECT_THROW(snapshot.validateLattice(*repeated->line()), OpalException);
+    repeated->prepareForTracking();
+    EXPECT_NO_THROW(snapshot.validateLattice(*repeated->line()));
+    auto* cell = dynamic_cast<FlaggedBeamline*>(repeated->line()->front().getElement());
+    ASSERT_NE(cell, nullptr);
+    auto* quad = dynamic_cast<Multipole*>(cell->front().getElement());
+    ASSERT_NE(quad, nullptr);
+    quad->setNormalComponent(1, .11);
+    EXPECT_THROW(snapshot.validateLattice(*repeated->line()), OpalException);
+    quad->setNormalComponent(1, .1);
+    EXPECT_NO_THROW(snapshot.validateLattice(*repeated->line()));
+    // Capture is also independent of whether preparation has already happened.
+    auto unprepared = declaration();
+    snapshot.captureLattice(*unprepared->line());
+    unprepared->prepareForTracking();
+    EXPECT_NO_THROW(snapshot.validateLattice(*unprepared->line()));
 }
 
 TEST_F(MatchCommandTest, LatticeHandoffIncludesNestedPlacementApertureAndMemberOrder) {

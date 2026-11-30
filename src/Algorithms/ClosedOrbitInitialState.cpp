@@ -93,7 +93,9 @@ struct LatticeConfiguration {
         text(e.getName());
         text(typeid(e).name());
         word(static_cast<unsigned>(e.getType()));
-        word(static_cast<unsigned>(e.getBeamlineTopology()));
+        // Membership is assigned to occurrence clones during ring preparation;
+        // it is not a physical input and can differ after an equal redeclaration.
+        // The root sequence topology is compared separately in capture().
         const auto& g = e.getGeometry();
         word(static_cast<unsigned>(g.kind()));
         for (double value :
@@ -212,6 +214,9 @@ struct LatticeConfiguration {
     }
     static LatticeConfiguration capture(const Beamline& line) {
         LatticeConfiguration configuration;
+        // RING versus LINE is an input property of the outer sequence, unlike
+        // inherited member tags. Preserve it for INITIALORBIT as well as MOMENTS.
+        configuration.word(static_cast<unsigned>(line.getBeamlineTopology()));
         configuration.element(line);
         return configuration;
     }
