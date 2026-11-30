@@ -20,6 +20,16 @@
  * sections and overlapping fields remain unsupported. Zero-current mode matching
  * keeps its original API and phase ordering. KV phases are folded eigenphases,
  * not full tunes; integer winding is not inferred from a one-turn matrix.
+ * Part 1 validates fixed-energy transverse optics and the negligible-momentum-spread
+ * coasting KV regime used by its benchmarks. MOMENTS does not include periodic
+ * dispersion correlations for finite momentum spread; a small 4D residual does not
+ * establish periodicity of the projected finite-spread bunch covariance. The local
+ * section/common-time conversion is not a periodic dispersion calculation.
+ * Longitudinal widths remain user inputs, not a matched longitudinal equilibrium.
+ * Population-scale cost of global all-particle boundary subdivision is unvalidated;
+ * bounded unit-test runtimes do not establish scalable native tracking performance.
+ * Periodic dispersion and population-scale boundary-refinement validation are
+ * deferred to MATCH Part 2.
  * Failed reruns and clones cannot expose a previous successful result.
  */
 class MatchCmd : public Action {

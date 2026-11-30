@@ -14,6 +14,10 @@
  * widths are RMS values [m,p/(mc)]; they do not define longitudinal equilibrium
  * or determine the coasting current. Each sample carries full local longitudinal
  * momentum U+delta-pz, as required by COF placement and the native particle pusher.
+ * Part 1 uses the validated negligible-momentum-spread coasting regime; the
+ * independently drawn momentum spread has no periodic dispersion correlations.
+ * Finite-spread matching and population-scale boundary-refinement validation are
+ * deferred to MATCH Part 2. This sampler does not choose the tracking step control.
  * Population moments are exact; a finite random sample fluctuates.
  * No cutoff, sample whitening, delayed emission or emission model is applied.
  * Sampling is a device kernel; factorization is host.

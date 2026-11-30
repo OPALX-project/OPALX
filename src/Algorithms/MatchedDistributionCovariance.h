@@ -22,6 +22,12 @@
  * It preserves the two specified longitudinal marginal widths. It does not
  * assert longitudinal equilibrium, or change the fixed-energy 4D map model.
  *
+ * Part 1 does not add periodic dispersion to this covariance. With finite momentum
+ * spread, a dispersive ring can therefore have nonperiodic projected transverse
+ * moments despite an accurate fixed-energy 4D MATCH. The validated coasting KV
+ * application uses negligible momentum spread; general finite-spread matching and
+ * periodic dispersion correlations are deferred to MATCH Part 2.
+ *
  * Host-only TPS/Kokkos algebra; requires an active Kokkos runtime. Value results
  * own no runtime storage. Both longitudinal widths must be positive and finite.
  */
