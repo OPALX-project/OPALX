@@ -610,7 +610,12 @@ namespace opalx::spacecharge {
             const auto nGhost    = fieldStorage_m->electricField().getNghost();
             const auto numSlices = fieldStorage_m->layout().getLocalNDIndex()[2].length();
             fieldStorage_m->resetBackendSolves();
-            Kokkos::deep_copy(e3d, Vector3D_t(0.));
+            bool batchOwnsReset = ippl::Comm->size() > 1;
+            if constexpr (std::is_same_v<DiagnosticPolicy, NullDiagnostic>)
+                batchOwnsReset = batchOwnsReset || fieldStorage_m->batchSize() > 0;
+            if (!batchOwnsReset) {
+                Kokkos::deep_copy(e3d, Vector3D_t(0.));
+            }
             Kokkos::View<int*> occupiedSlices("FFT2D5OccupiedSlices", numSlices);
             Kokkos::deep_copy(occupiedSlices, 0);
             Kokkos::parallel_for(
