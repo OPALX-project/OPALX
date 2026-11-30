@@ -22,6 +22,7 @@
 #include "Algorithms/Quaternion.hpp"
 #include "PartBunch/BunchStateHandler.h"
 
+#include "Utilities/ExternalFieldScratch.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 
@@ -261,8 +262,13 @@ public:
 
 private:
     std::vector<cyclotron_probe::detail::HistoryPtr> probeHistories_m;
+    ExternalFieldScratch externalFieldScratch_m;
 
 public:
+    /// Transient field workspace shared by successive elements of this container.
+    /// Independent containers own independent storage; this is not particle state.
+    ExternalFieldScratch& externalFieldScratch() { return externalFieldScratch_m; }
+
     ParticleContainer(
             Mesh_t<Dim>& mesh, FieldLayout_t<Dim>& FL, bool spinEnabled = false,
             LayoutType layoutType = LayoutType::Spatial, T overlapCutoff = 0.0,
@@ -287,7 +293,10 @@ public:
         Kokkos::deep_copy(MView_m, 0.0);
     }
 
-    ~ParticleContainer() {}
+    ~ParticleContainer() {
+        // Finish borrowed scratch users while all particle attributes are alive.
+        externalFieldScratch_m.release();
+    }
 
     void registerAttributes() {
         // register the particle attributes

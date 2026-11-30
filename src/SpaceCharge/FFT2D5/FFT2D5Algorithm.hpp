@@ -610,21 +610,33 @@ namespace opalx::spacecharge {
             const auto nGhost    = fieldStorage_m->electricField().getNghost();
             const auto numSlices = fieldStorage_m->layout().getLocalNDIndex()[2].length();
             fieldStorage_m->resetBackendSolves();
-            Kokkos::deep_copy(e3d, Vector3D_t(0.));
+            bool batchOwnsReset = ippl::Comm->size() > 1;
+            if constexpr (std::is_same_v<DiagnosticPolicy, NullDiagnostic>)
+                batchOwnsReset = batchOwnsReset || fieldStorage_m->batchSize() > 0;
+            if (!batchOwnsReset) {
+                const tracking_timing::Region resetProfile(tracking_timing::Stage::PoissonReset);
+                Kokkos::deep_copy(e3d, Vector3D_t(0.));
+            }
+            tracking_timing::Region profile(tracking_timing::Stage::PoissonFlags);
             Kokkos::View<int*> occupiedSlices("FFT2D5OccupiedSlices", numSlices);
             Kokkos::deep_copy(occupiedSlices, 0);
+            profile.switchTo(tracking_timing::Stage::PoissonOccupancy);
             Kokkos::parallel_for(
                     "Solve2d5::solvePoissons::occupancy",
                     Policy({0, 0}, {numSlices, rho3d.extent(0)}),
                     fft2d5_detail::OccupiedSlicesFunctor{rho3d, occupiedSlices, nGhost});
+            profile.switchTo(tracking_timing::Stage::PoissonHost);
             auto occupiedHost =
                     Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), occupiedSlices);
+            profile.stop();
             bool batched = false;
             if constexpr (std::is_same_v<DiagnosticPolicy, NullDiagnostic>) {
                 if (fieldStorage_m->batchSize() > 0) {
+                    tracking_timing::Region selectProfile(tracking_timing::Stage::PoissonSelect);
                     std::vector<size_t> occupied;
                     for (size_t z = 0; z < size_t(numSlices); ++z)
                         if (occupiedHost(z)) occupied.push_back(z);
+                    selectProfile.stop();
                     fieldStorage_m->solveBatchedSlices(occupied);
                     batched = true;
                 }
@@ -634,7 +646,9 @@ namespace opalx::spacecharge {
                 batched = true;
             }
             if (!batched) solveSerialSlices(occupiedHost, diagnostic);
-            setTransverseFieldGhosts();
+            tracking_timing::timed(tracking_timing::Stage::PoissonGhost, [&] {
+                setTransverseFieldGhosts();
+            });
             diagnostic.eField(e3d);
         });
     }

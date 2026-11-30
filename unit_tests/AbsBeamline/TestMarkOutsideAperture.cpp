@@ -36,6 +36,7 @@
 
 #include "Ippl.h"
 
+#include "BeamlineCore/BoxRep.h"
 #include "BeamlineCore/DriftRep.h"
 #include "BeamlineCore/MonitorRep.h"
 #include "BeamlineCore/MultipoleTRep.h"
@@ -65,7 +66,7 @@ namespace {
         }
 
         /// Build a minimal ParticleContainer on an 8^3 periodic mesh over [-4, 4]^3.
-        std::shared_ptr<PC_t> makeContainer() {
+        std::shared_ptr<PC_t> makeContainer(bool spinEnabled = false) {
             ippl::Vector<int, 3> nr        = 8;
             ippl::Vector<double, 3> rmin   = -4.0;
             ippl::Vector<double, 3> rmax   = 4.0;
@@ -81,7 +82,7 @@ namespace {
             Mesh_t<3> mesh(domain, hr, origin);
             FieldLayout_t<3> fl(MPI_COMM_WORLD, domain, decomp, true);
 
-            std::shared_ptr<PC_t> pc = std::make_shared<PC_t>(mesh, fl);
+            std::shared_ptr<PC_t> pc = std::make_shared<PC_t>(mesh, fl, spinEnabled);
             pc->setBunchStateHandler(std::make_shared<BunchStateHandler>());
             return pc;
         }
@@ -369,6 +370,85 @@ namespace {
 
         EXPECT_EQ(sbend.markOutsideAperture(pc), 0u);
         EXPECT_EQ(invalidMaskOnHost(pc), std::vector<bool>({false, false}));
+    }
+
+    TEST_F(MarkOutsideApertureTest, FrameAwarePredicatesMatchLocalDispatchAndPreserveAttributes) {
+        const double a = 0.37;
+        const CoordinateSystemTrafo frame(
+                {0.7, -0.3, 1.1}, Quaternion(std::cos(a / 2), 0., std::sin(a / 2), 0.));
+        DriftRep drift = makeDrift(1., .05);
+        BoxRep box("transformed_box");
+        box.getGeometry().setElementLength(1.);
+        box.setHalfSize(.05, .04);
+        SBendRep bend("transformed_bend");
+        bend.getGeometry().setElementLength(1.);
+        bend.getGeometry().setCurvature(.7);
+        bend.setAperture(ApertureType::ELLIPTICAL, {.05, .04});
+        MultipoleTRep multipole("transformed_multipole");
+        multipole.getGeometry().setElementLength(1.);
+        multipole.getGeometry().setCurvature(-.6);
+        multipole.setAperture(ApertureType::RECTANGULAR, {.05, .04});
+        for (ElementBase* element : std::vector<ElementBase*>{&drift, &box, &bend, &multipole}) {
+            for (bool enabled : {false, true}) {
+                element->setFlagDeleteOnTransverseExit(enabled);
+                auto actual = makeContainer(true), reference = makeContainer(true);
+                std::vector<std::array<double, 3>> source;
+                for (const Vector_t<double, 3>& local : std::vector<Vector_t<double, 3>>{
+                             {0., 0., .5},
+                             {.1, 0., .5},
+                             {0., .1, .5},
+                             {.1, 0., -.1},
+                             {.1, 0., 1.2},
+                             {-.15, .03, .4},
+                             {.05, .04, 0.},
+                             {-.05, -.04, 1.}}) {
+                    const auto point = frame.transformFrom(local);
+                    source.push_back({point[0], point[1], point[2]});
+                }
+                createParticlesAt(actual, source);
+                createParticlesAt(reference, source);
+                auto mask = actual->InvalidMask.getHostMirror();
+                Kokkos::deep_copy(mask, false);
+                mask(0) = true;
+                Kokkos::deep_copy(actual->InvalidMask.getView(), mask);
+                Kokkos::deep_copy(reference->InvalidMask.getView(), mask);
+                actual->P         = Vector_t<double, 3>(.123, .456, .789);
+                actual->E         = Vector_t<double, 3>(3., 4., 5.);
+                actual->B         = Vector_t<double, 3>(-3., -4., -5.);
+                actual->Pol       = Vector_t<double, 3>(.2, .3, .4);
+                reference->P      = Vector_t<double, 3>(.123, .456, .789);
+                reference->E      = Vector_t<double, 3>(3., 4., 5.);
+                reference->B      = Vector_t<double, 3>(-3., -4., -5.);
+                reference->Pol    = Vector_t<double, 3>(.2, .3, .4);
+                const auto before = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), actual->R.getView());
+                reference->transformBunch(frame);
+                const auto expected = element->markOutsideAperture(reference);
+                EXPECT_EQ(element->markOutsideAperture(actual, &frame), expected);
+                EXPECT_EQ(invalidMaskOnHost(actual), invalidMaskOnHost(reference));
+                EXPECT_EQ(element->markOutsideAperture(actual, &frame), 0u);
+                const auto after = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), actual->R.getView());
+                const auto momentum = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), actual->P.getView());
+                const auto electric = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), actual->E.getView());
+                const auto magnetic = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), actual->B.getView());
+                const auto spin = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), actual->Pol.getView());
+                for (size_t i = 0; i < actual->getLocalNum(); ++i)
+                    for (unsigned d = 0; d < 3; ++d) {
+                        EXPECT_EQ(after(i)[d], before(i)[d]);
+                        EXPECT_EQ(momentum(i)[d], (Vector_t<double, 3>(.123, .456, .789)[d]));
+                        EXPECT_EQ(spin(i)[d], (Vector_t<double, 3>(.2, .3, .4)[d]));
+                        EXPECT_EQ(electric(i)[d], 3. + d);
+                        EXPECT_EQ(magnetic(i)[d], -3. - d);
+                    }
+                EXPECT_EQ(element->markOutsideAperture(nullptr, &frame), 0u);
+                EXPECT_EQ(element->markOutsideAperture(makeContainer(), &frame), 0u);
+            }
+        }
     }
 
 }  // namespace

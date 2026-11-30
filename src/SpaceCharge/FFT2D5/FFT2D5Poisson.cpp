@@ -31,6 +31,7 @@
 
 FFT2D5Poisson::FFT2D5Poisson() {
     opalx::spacecharge::fft2d5_detail::registerTimers();
+    tracking_timing::initialize();
     params_m.add("use_heffte_defaults", false);
     params_m.add("use_pencils", true);
     params_m.add("use_gpu_aware", true);
@@ -57,6 +58,7 @@ void FFT2D5Poisson::initialiseViews(const ScalarField2_t& chargeDensity) {
     const auto ny2     = ny * 2;
     if (nx2_ != nx2 || ny2_ != ny2 || dr_[X] != dr[X] || dr_[Y] != dr[Y]) {
         opalx::spacecharge::fft2d5_detail::timed("2D5 Plan", [&] {
+            const tracking_timing::Region profile(tracking_timing::Stage::PlanInitial);
             const bool resizeFields = nx2_ != 0 && (nx2_ != nx2 || ny2_ != ny2);
             nx2_                    = nx2;
             ny2_                    = ny2;
@@ -225,8 +227,10 @@ void FFT2D5Poisson::solveBatched(
         const ScalarField3_t& density, VectorField3_t& electric, std::span<const size_t> occupied,
         int batchSize, double coupling, ScalarField3_t* potential) {
     const int capacity = validateBatchGeometry(density, occupied, batchSize);
+    tracking_timing::Region resetProfile(tracking_timing::Stage::PoissonBatchReset);
     Kokkos::deep_copy(electric.getView(), Vector3_t(0.));
     if (potential) Kokkos::deep_copy(potential->getView(), 0.);
+    resetProfile.stop();
     if (occupied.empty()) return;
     prepareBatchBuffers(capacity);
     copyOccupiedSlices(occupied);
@@ -272,6 +276,7 @@ void FFT2D5Poisson::prepareBatchBuffers(int capacity) {
     if (batchReal_m.extent(0) == 0 || batchNx_m != nx2_ || batchNy_m != ny2_
         || batchCapacity_m != capacity) {
         opalx::spacecharge::fft2d5_detail::timed("2D5 Plan", [&] {
+            const tracking_timing::Region profile(tracking_timing::Stage::PlanBuffers);
             const heffte::box3d<long long> inbox(
                     {0, 0, 0},
                     {static_cast<long long>(nx2_ - 1), static_cast<long long>(ny2_ - 1), 0});
@@ -286,8 +291,9 @@ void FFT2D5Poisson::prepareBatchBuffers(int capacity) {
                         ippl::fft::makeHeffteOptions<BatchBackend::backend_t>(params_m));
                 batchWorkspace_m = BatchWorkspace(batchPlan_m->size_workspace());
             }
-            batchXRows_m.clear();
-            batchYRows_m.clear();
+            batchRows_m.clear();
+            batchRowLRU_m.clear();
+            batchRowScratch_m = {};
             batchColumns_m    = decltype(batchColumns_m)("FFT2D5BatchColumns", nc * capacity);
             batchReal_m       = decltype(batchReal_m)("FFT2D5BatchReal", nr * capacity);
             batchSpectrum_m   = decltype(batchSpectrum_m)("FFT2D5BatchSpectrum", nc * capacity);
@@ -301,6 +307,7 @@ void FFT2D5Poisson::prepareBatchBuffers(int capacity) {
 }
 
 void FFT2D5Poisson::copyOccupiedSlices(std::span<const size_t> occupied) {
+    const tracking_timing::Region profile(tracking_timing::Stage::PoissonSlices);
     if (batchSlices_m.extent(0) < occupied.size())
         batchSlices_m = decltype(batchSlices_m)("FFT2D5BatchSlices", occupied.size());
     auto hostSlices = Kokkos::create_mirror_view(batchSlices_m);
@@ -334,6 +341,7 @@ void FFT2D5Poisson::prepareBatchGreen() {
             localGreenReady_m = true;
         });
     } else if (!localMPI) {
+        const tracking_timing::Region profile(tracking_timing::Stage::PoissonGreen);
         const auto originalGreen = greensFnTr_m.getView();
         const auto ng            = greensFnTr_m.getNghost();
         Kokkos::parallel_for(
@@ -345,16 +353,23 @@ void FFT2D5Poisson::prepareBatchGreen() {
 void FFT2D5Poisson::prepareRowExecutors(int count) {
     const auto nx2 = nx2_, ny2 = ny2_;
     const size_t ncx = nx2 / 2 + 1;
-    if (!batchXRows_m.contains(count)) {
+    if (count <= 0 || count > batchCapacity_m)
+        throw OpalException("FFT2D5Poisson::prepareRowExecutors", "Invalid active batch count.");
+    tracking_timing::recordBatch(count, batchRows_m.contains(count));
+    if (!batchRows_m.contains(count)) {
         opalx::spacecharge::fft2d5_detail::timed("2D5 Plan", [&] {
-            // Keep only the full batch and the current final remainder: changing
-            // occupied counts must not accumulate backend workspaces over tracking.
-            for (auto it = batchXRows_m.begin(); it != batchXRows_m.end();) {
-                if (it->first != batchCapacity_m) {
-                    batchYRows_m.erase(it->first);
-                    it = batchXRows_m.erase(it);
-                } else
-                    ++it;
+            const tracking_timing::Region profile(
+                    count == batchCapacity_m ? tracking_timing::Stage::PlanFull
+                                             : tracking_timing::Stage::PlanTail);
+            if (batchRows_m.size() == MaxCachedRowPlans) {
+                auto victim = batchRowLRU_m.end();
+                do {
+                    --victim;
+                } while (*victim == batchCapacity_m);
+                // Native executors must outlive all queued transforms that use them.
+                Kokkos::fence("FFT2D5 row-plan eviction");
+                batchRows_m.erase(*victim);
+                batchRowLRU_m.erase(victim);
             }
             using Backend = BatchBackend::backend_t;
             using Stream  = typename heffte::backend::device_instance<
@@ -376,10 +391,11 @@ void FFT2D5Poisson::prepareRowExecutors(int count) {
                     std::max({size_t(1), x->workspace_size(), y->workspace_size()});
             if (batchRowScratch_m.extent(0) < workspace)
                 batchRowScratch_m = decltype(batchRowScratch_m)("FFT2D5RowScratch", workspace);
-            batchXRows_m.emplace(count, std::move(x));
-            batchYRows_m.emplace(count, std::move(y));
+            batchRows_m.emplace(count, RowPlans{std::move(x), std::move(y)});
         });
     }
+    batchRowLRU_m.remove(count);
+    batchRowLRU_m.push_front(count);
 }
 
 void FFT2D5Poisson::packBatch(
@@ -415,8 +431,8 @@ void FFT2D5Poisson::transformBatch(int count, bool forward) {
     const auto columns  = batchColumns_m;
     const auto nx2 = nx2_, ny2 = ny2_;
     const size_t ncx = nx2 / 2 + 1, nc = ncx * ny2;
-    auto& xRows = *batchXRows_m.at(count);
-    auto& yRows = *batchYRows_m.at(count);
+    auto& xRows = *batchRows_m.at(count).x;
+    auto& yRows = *batchRows_m.at(count).y;
     static_assert(sizeof(Complex) == sizeof(std::complex<double>));
     auto* rowData    = reinterpret_cast<std::complex<double>*>(spectrum.data());
     auto* columnData = reinterpret_cast<std::complex<double>*>(columns.data());

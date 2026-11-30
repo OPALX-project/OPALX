@@ -44,6 +44,11 @@ void Box::getFieldExtent(double& zBegin, double& zEnd) const {
 ElementType Box::getType() const { return ElementType::BOX; }
 
 size_t Box::markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc) {
+    return markOutsideAperture(pc, nullptr);
+}
+
+size_t Box::markOutsideAperture(
+        const std::shared_ptr<ParticleContainer_t>& pc, const CoordinateSystemTrafo* toLocal) {
     if (!pc || !getFlagDeleteOnTransverseExit()) {
         return 0;
     }
@@ -60,16 +65,27 @@ size_t Box::markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc) 
     const double xLimit = halfWidth_m;
     const double yLimit = halfHeight_m;
 
-    auto Rview   = pc->R.getView();
-    auto invalid = pc->InvalidMask.getView();
+    // Capture values, never the host transform pointer, in the device kernel.
+    const CoordinateSystemTrafo identity;
+    const auto& frame    = toLocal ? *toLocal : identity;
+    const bool transform = toLocal != nullptr;
+    const auto origin    = frame.getOrigin();
+    const auto rotation  = frame.getRotationMatrix();
+    auto Rview           = pc->R.getView();
+    auto invalid         = pc->InvalidMask.getView();
 
     size_t localMarked = 0;
     Kokkos::parallel_reduce(
             "Box::markOutsideAperture", nLocal,
             KOKKOS_LAMBDA(const size_t i, size_t& count) {
-                const bool hit = Rview(i)[2] >= zBegin && Rview(i)[2] < zEnd
-                                 && Kokkos::fabs(Rview(i)[0]) < xLimit
-                                 && Kokkos::fabs(Rview(i)[1]) < yLimit;
+                Vector_t<double, 3> position = Rview(i);
+                if (transform) {
+                    const Vector_t<double, 3> delta = position - origin;
+                    position                        = prod_vector(rotation, delta);
+                }
+                const bool hit = position[2] >= zBegin && position[2] < zEnd
+                                 && Kokkos::fabs(position[0]) < xLimit
+                                 && Kokkos::fabs(position[1]) < yLimit;
                 const bool newlyMarked = hit && !invalid(i);
                 invalid(i)             = invalid(i) || hit;
                 count += newlyMarked ? 1 : 0;

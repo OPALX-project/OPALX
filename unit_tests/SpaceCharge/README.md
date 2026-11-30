@@ -55,8 +55,18 @@ OMP_NUM_THREADS=4 OMP_PROC_BIND=false ctest --test-dir build-omp -R '^(TestSpace
 FFT2D5 supports MPI decomposition along the reference-path coordinate with
 `PARFFTX=FALSE, PARFFTY=FALSE, PARFFTZ=TRUE`. Each rank owns complete transverse
 planes and uses private heFFTe plans. Particle migration and field halo exchange
-reuse the same IPPL infrastructure as OPEN; IPPL is unchanged. The small global
+reuse the same IPPL particle packing and field halo infrastructure as OPEN.
+The solver factory selects IPPL's Alltoall particle-count exchange for FFT2D5;
+other solvers retain the default RMA count exchange. IPPL must provide
+`ParticleSpatialLayout::setCountExchangeMode` and complete metadata copies before
+host consumption, independently of timer fences. The small global
 line-density profile is reduced separately for the longitudinal derivative.
+
+`TestFFT2D5Parallel` checks both count modes with timer fences disabled, empty
+and uneven ranks, particle ID and momentum preservation, and more than 5,000
+updates per mode to exercise tag wrap. Run it with one, two and four MPI ranks.
+`TestMultiContainerPartBunch` checks solver-factory count-mode selection and
+restoration of the RMA default when selecting the Cartesian solver.
 
 `TestFFT2D5Parallel` compares the distributed fields with direct discrete Coulomb
 convolution using the cell-integrated logarithmic Green function, independently
@@ -124,6 +134,19 @@ With `PIPEMODE=NONE`, the line-density timer measures only clearing disabled
 longitudinal-field buffers. The batch path has no separate `2D5 Extract` work;
 its field extraction is included in `2D5 Field`.
 
+Finer geometry timers separate `2D5 Path Transform` (reference-path copy and
+lab-to-solve transform, outside `2D5 Geometry`), `2D5 Segments` (directions,
+lengths and leaf bounds), `2D5 Hierarchy` (arc-length prefix and bounds tree),
+`2D5 Project First` (before migration), and `2D5 Project Post` (after migration;
+zero on a single rank). Both projection timers include per-container projection
+view allocation/resizing. Segments, hierarchy and projections are children of
+`2D5 Geometry`; the post-migration projection is also inside `2D5 Migration`.
+All names are registered in the same order on every rank, including empty slabs.
+The distributed direct-convolution regression checks their per-solve sample
+counts while retaining its field/particle oracles. The added completed-device
+timing boundaries introduce synchronization overhead; they do not change the
+geometry algorithm, numerical tolerances, discretization or MPI operation order.
+
 For comparison with OPEN, `2D5 Poisson` is the backend timer; `2D5 Solve` has the
 broader complete-space-charge scope described above. The warmup/timer regression
 also checks that warming a second solver does not erase earlier measurements.
@@ -163,6 +186,30 @@ convolution. Numerical tolerances are unchanged.
 
 ## Native solver cleanup and stage boundaries
 
+### Ordered prefix and parallel bounds levels
+
+Geometry preparation stores each device-computed segment length in a reusable
+contiguous scalar buffer. It copies those lengths to a reusable host buffer,
+computes the exclusive prefix in the original increasing-index addition order,
+and copies the prefixes back. The 32768-segment PRAB path transfers 256 KiB each
+way per solve. This replaces a long serial GPU-thread loop without reassociating
+the floating-point sum. Two buffers add 16 bytes per segment (host plus device);
+there are no per-step allocations after geometry storage is sized.
+
+Independent bounds nodes run across the device in one kernel per tree level.
+All levels use the same execution-space instance, so children complete before
+their parent kernels; the existing phase fence completes the whole hierarchy
+before projection. Each node retains the original left/right min/max operation,
+including padded empty leaves and exact tie handling. All boxes and prefixes are
+rebuilt from the current transformed path each solve. MPI operations, units,
+boundary conditions and numerical tolerances are unchanged.
+
+The original exact serial-device geometry and exhaustive projection oracles are
+retained. `LargeHierarchyAndRepeatedPrefixMatchSerialDeviceExactly` additionally
+checks every geometry entry and bounds node for 32768/32769 segments, repeated
+zero-length segments and reused prefix buffers. The existing distributed field
+and migration tests cover the completed hierarchy on 1, 2 and 4 MPI ranks.
+
 FFT2D5 now has one transverse backend: the native cell-integrated free-space
 solver. The compile-time IPPL comparison switch and its unused parameter wiring
 are removed. Row batching still uses the existing heFFTe executors; MPI Green
@@ -178,3 +225,20 @@ These internal helpers stay in the existing files/classes; CUDA-launching stages
 remain public for NVCC extended-lambda accessibility and carry internal Doxygen
 contracts. Existing exact component oracles and independent field checks cover
 these boundaries without changing tolerances.
+
+### External-field stage profiling
+
+For opt-in completed-device timers around external fields, including zero-field
+FFA arithmetic and monitor passes, see
+[external-field profiling](../Algorithms/ExternalFieldProfiling.md).
+
+## Bounded row-plan cache and reset ownership
+
+`TestFFT2D5PlanCache` checks arbitrary remainder reuse, fixed-size LRU eviction,
+full-plan pinning, capacity/shape invalidation and fresh-versus-cached fields and
+potential. Seeded inactive/empty slices must be reset by `solveBatched()`. Run on
+1, 2 and 4 MPI ranks; each rank uses independent complete planes for these
+backend checks. Existing `TestFFT2D5Numerics` verifies the serial fallback and
+independent physical references on one rank; `TestFFT2D5Parallel` covers slab
+ownership and halo behavior. See `../Algorithms/ApertureAndFFTCacheOptimization.md`
+for reset ownership, memory/lifetime bounds and unchanged physics contracts.

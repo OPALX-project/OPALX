@@ -36,6 +36,7 @@
 #include "AbsBeamline/ScalingFFASupport.h"
 #include "BeamlineGeometry/Geometry.h"
 #include "PartBunch/PartBunch.h"
+#include "Utilities/ExternalFieldTiming.h"
 
 /** Sector bending magnet with an FFA-style field index and spiral end shape
  *
@@ -86,6 +87,8 @@ public:
      * Positions are local Cartesian coordinates [m] and magnetic fields are [T].
      * Existing contributions are preserved, including outside this element's
      * support, where its own contribution is zero. The electric field is unchanged.
+     * A zero dipole constant bypasses particle field arithmetic; geometry and
+     * aperture traversal remain active. Raw batch getters still overwrite B.
      * This superposition contract matches the scalar/reference apply path.
      * \param pc the particle container holding positions and field accumulators
      */
@@ -406,7 +409,8 @@ namespace scaling_ffa_detail {
                 const ScalingFFAMagnetConfig& config,
                 const std::shared_ptr<endfieldmodel::EndFieldModel> endField,
                 const Kokkos::View<Vector_t<double, 3>*> R,
-                const Kokkos::View<Vector_t<double, 3>*> B, bool accumulate);
+                const Kokkos::View<Vector_t<double, 3>*> B, bool accumulate,
+                ExternalFieldScratch* reusable = nullptr);
     };
 }  // namespace scaling_ffa_detail
 
@@ -421,22 +425,48 @@ inline void scaling_ffa_detail::FieldEvaluator::evaluate(
         const ScalingFFAMagnetConfig& config,
         const std::shared_ptr<endfieldmodel::EndFieldModel> endField,
         const Kokkos::View<Vector_t<double, 3>*> R, const Kokkos::View<Vector_t<double, 3>*> B,
-        bool accumulate) {
+        bool accumulate, ExternalFieldScratch* reusable) {
+    using external_field_timing::Region;
+    using external_field_timing::Stage;
+    // Inclusive classes quantify zero-field work without removing it from the baseline.
+    const Region totalTimer(config.Bz_m == 0 ? Stage::FFAZero : Stage::FFANonzero);
     const size_t count = R.size();
-    Kokkos::View<Vector_t<double, 5>*> Rcyl("Rcyl", count);
-    Kokkos::View<Vector_t<double, 3>*> Bcyl("Bcyl", count);
-    Kokkos::View<double**> derivatives("derivatives", count, config.maxOrder_m + 1);
+    ExternalFieldScratch temporary;
+    auto& workspace = reusable ? *reusable : temporary;
+    Kokkos::View<Vector_t<double, 5>*> Rcyl;
+    Kokkos::View<Vector_t<double, 3>*> Bcyl;
+    Kokkos::View<double**> derivatives;
+    Kokkos::View<double*> phiSpiral;
+    {
+        const Region timer(Stage::FFAAlloc);
+        auto views  = workspace.prepare(count, config.maxOrder_m + 1);
+        Rcyl        = views.cylindrical;
+        Bcyl        = views.field;
+        phiSpiral   = views.phi;
+        derivatives = views.derivatives;
+        // Preserve the old zero-initialized allocation, including generic fringe
+        // fallbacks which do not write every derivative column. Other scratch
+        // arrays are completely overwritten before their first read.
+        if (count) Kokkos::deep_copy(Kokkos::DefaultExecutionSpace{}, derivatives, 0.);
+    }
+    Region coordinateTimer(Stage::FFACoordinates);
     Kokkos::parallel_for(
             "ScalingFFAMagnet::getCylindricalCoordinates()", count, KOKKOS_LAMBDA(const size_t i) {
                 ScalingFFAMagnet::getCylindricalCoordinates(config, R(i), Rcyl(i));
             });
-    Kokkos::View<double*> phiSpiral("phiSpiral", count);
+    coordinateTimer.stop();
+    Region phiTimer(Stage::FFAPhi);
     Kokkos::parallel_for(
             "ScalingFFAMagnet::phiSpiral", count, KOKKOS_LAMBDA(const size_t i) {
                 phiSpiral(i) = Rcyl(i)[4];  // must be a way to get a subview
             });
+    phiTimer.stop();
     // The highest index read below is maxOrder, including odd transverse terms.
-    endField->function(phiSpiral, config.maxOrder_m, derivatives);
+    {
+        const Region timer(Stage::FFAFringe);
+        endField->function(phiSpiral, config.maxOrder_m, derivatives);
+    }
+    Region fieldTimer(Stage::FFAField);
     Kokkos::parallel_for(
             "ScalingFFAMagnet::getFieldValue()", count, KOKKOS_LAMBDA(const size_t i) {
                 auto derivatives_i = Kokkos::subview(derivatives, i, Kokkos::ALL);
@@ -449,6 +479,17 @@ inline void scaling_ffa_detail::FieldEvaluator::evaluate(
                     B(i) = contribution;
                 }
             });
+    fieldTimer.stop();
+    if (external_field_timing::inExternalFields) {
+        // Cached storage survives the call; these borrowed views own no memory.
+        // Raw lookups still release their temporary workspace in this scope.
+        const Region timer(Stage::FFARelease);
+        phiSpiral   = {};
+        derivatives = {};
+        Bcyl        = {};
+        Rcyl        = {};
+        if (!reusable) temporary.release();
+    }
 }
 
 KOKKOS_INLINE_FUNCTION

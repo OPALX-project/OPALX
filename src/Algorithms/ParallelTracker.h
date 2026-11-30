@@ -202,6 +202,7 @@ private:
     bool spatialRing_m =
             false;  ///< Select analytic ring fields by physical position, independent of retries.
     bool boundaryControlled_m = false;
+    bool hasMonitors_m = false;  ///< Prepared MONITOR presence; passive PROBEs are independent.
     /// Internal subset experiment; one selects every particle (ordinary default).
     unsigned long long boundaryControlStride_m = 1;
     double boundaryStepDt_m                    = 0;  ///< Accepted/trial collective substep cap [s].
@@ -422,7 +423,11 @@ public:
             const std::function<
                     void(const std::shared_ptr<ElementBase>&,
                          const std::shared_ptr<ParticleContainer_t>&)>& func,
-            bool spatialCandidates);
+            bool spatialCandidates,
+            const std::function<void(
+                    const std::shared_ptr<ElementBase>&,
+                    const std::shared_ptr<ParticleContainer_t>&, const CoordinateSystemTrafo&)>&
+                    apertureFunc = {});
 
     /// @brief Mark particles outside the transverse aperture of each nearby element.
     /// @param oths Per-container orbit threaders used for element queries.

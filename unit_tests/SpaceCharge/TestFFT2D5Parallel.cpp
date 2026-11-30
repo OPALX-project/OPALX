@@ -13,6 +13,7 @@
 #include "Physics/Physics.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
 #include "Utilities/Options.h"
+#include "Utility/Timer.h"
 
 namespace opalx::spacecharge {
     namespace {
@@ -92,6 +93,7 @@ namespace opalx::spacecharge {
                         cfg.referencePathFile         = path.string();
                         std::array containers{&pc};
                         FFT2D5Algorithm solver(cfg, containers, state);
+                        pc.getPL().setCountExchangeMode(ippl::CountExchange::Alltoall);
                         SpaceChargeStepState step;
                         step.timeStep = dt;
                         step.mpiSize  = ippl::Comm->size();
@@ -143,7 +145,23 @@ namespace opalx::spacecharge {
                                     << "closed=" << closed << " cic=" << cicZ
                                     << " sparse=" << sparse << " repeat=" << repeat
                                     << " rank=" << ippl::Comm->rank());
+                            const std::array geometryTimers{
+                                    "2D5 Path Transform", "2D5 Segments", "2D5 Hierarchy",
+                                    "2D5 Project First", "2D5 Project Post"};
+                            std::array<size_t, geometryTimers.size()> before{};
+                            for (size_t t = 0; t < geometryTimers.size(); ++t)
+                                before[t] = IpplTimings::getMeasurementCount(
+                                        IpplTimings::getTimer(geometryTimers[t]));
                             ASSERT_NO_THROW(static_cast<void>(solver.solve({activity, step})));
+                            for (size_t t = 0; t < geometryTimers.size(); ++t) {
+                                const size_t calls =
+                                        t == geometryTimers.size() - 1 && ippl::Comm->size() == 1
+                                                ? 0 : 1;
+                                EXPECT_EQ(
+                                        IpplTimings::getMeasurementCount(
+                                                IpplTimings::getTimer(geometryTimers[t])),
+                                        before[t] + calls) << geometryTimers[t];
+                            }
                             const auto local   = solver.getRho()->getLayout().getLocalNDIndex();
                             const auto density = Kokkos::create_mirror_view_and_copy(
                                     Kokkos::HostSpace(), solver.getRho()->getView());
@@ -266,6 +284,7 @@ namespace opalx::spacecharge {
                         cfg.referencePathFile         = path.string();
                         std::array containers{&pc};
                         FFT2D5Algorithm solver(cfg, containers, state);
+                        pc.getPL().setCountExchangeMode(ippl::CountExchange::Alltoall);
                         // Initialize without full-solve halo exchange: IPPL's halo
                         // exchange does not support one-plane local slabs. This test
                         // fills the density directly and checks only its reduction.
@@ -351,6 +370,99 @@ namespace opalx::spacecharge {
                 FAIL() << error.where() << ": " << error.what();
             } catch (const IpplException& error) {
                 FAIL() << error.where() << ": " << error.what();
+            }
+        }
+
+        TEST_F(FFT2D5ParallelTest, MigrationCountsAndAttributesSurviveTagWrapWithoutTimerFences) {
+            struct TimerFenceRestore {
+                bool previous = Timer::enableFences;
+                ~TimerFenceRestore() { Timer::enableFences = previous; }
+            } restore;
+            Timer::enableFences = false;
+            constexpr int count = 37, iterations = 5205;
+            const int rank = ippl::Comm->rank(), ranks = ippl::Comm->size();
+            ippl::NDIndex<3> domain{8, 8, 16};
+            Mesh_t<3> mesh(domain, V(.125, .125, .0625), V(-.5, -.5, 0.));
+            FieldLayout_t<3> layout(MPI_COMM_WORLD, domain, {false, false, true}, false);
+            ::ParticleContainer<double> pc(mesh, layout);
+            pc.setBunchStateHandler(std::make_shared<BunchStateHandler>());
+            pc.setQ(q);
+            pc.setM(Physics::m_e);
+            EXPECT_EQ(pc.getPL().getCountExchangeMode(), ippl::CountExchange::RMA);
+            pc.createParticles(rank == 0 ? count : 0);
+            auto id = pc.ID.getView();
+            auto p  = pc.P.getView();
+            Kokkos::parallel_for(
+                    "migration test initialize", pc.getLocalNum(), KOKKOS_LAMBDA(int i) {
+                        id(i) = i;
+                        p(i)  = V(.001 * i, -.002 * i, .4 + 1.e-6 * i);
+                    });
+            Kokkos::deep_copy(pc.dt.getView(), dt);
+            Kokkos::deep_copy(pc.E.getView(), V(0.));
+            Kokkos::deep_copy(pc.B.getView(), V(0.));
+            Kokkos::deep_copy(pc.Phi.getView(), 0.);
+            Kokkos::deep_copy(pc.Bin.getView(), 0);
+            Kokkos::deep_copy(pc.InvalidMask.getView(), false);
+            Kokkos::deep_copy(pc.migrationPositions().getView(), V(0.));
+            for (auto mode : {ippl::CountExchange::RMA, ippl::CountExchange::Alltoall}) {
+                pc.getPL().setCountExchangeMode(mode);
+                for (int iteration = 0; iteration < iterations; ++iteration) {
+                    const int phase = iteration % 9;
+                    const int shift = iteration / 9;
+                    auto ids        = pc.ID.getView();
+                    auto positions  = pc.R.getView();
+                    Kokkos::parallel_for(
+                            "migration test ownership", pc.getLocalNum(), KOKKOS_LAMBDA(int i) {
+                                const int n     = ids(i);
+                                const int owner = n % 8 < phase ? (n + shift) % ranks : 0;
+                                positions(i)    = V(0., 0., (owner + .5) / ranks);
+                            });
+                    // No explicit producer fence: update and its metadata handoff must suffice.
+                    pc.updateLayout(layout, mesh);
+                    pc.update();
+                    size_t expected = 0;
+                    for (int n = 0; n < count; ++n) {
+                        const int owner = n % 8 < phase ? (n + shift) % ranks : 0;
+                        expected += owner == rank;
+                    }
+                    // All ranks take the same exit path if the independent count oracle fails.
+                    int bad = pc.getLocalNum() != expected, anyBad = 0;
+                    MPI_Allreduce(&bad, &anyBad, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+                    ASSERT_EQ(anyBad, 0) << "iteration=" << iteration << " rank=" << rank;
+                    auto momentum = pc.P.getView();
+                    double local = 0., global = 0.;
+                    Kokkos::parallel_reduce(
+                            "migration test mean pz", pc.getLocalNum(),
+                            KOKKOS_LAMBDA(int i, double& sum) { sum += momentum(i)[2]; }, local);
+                    MPI_Allreduce(&local, &global, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+                    EXPECT_NEAR(global, count * .4 + 1.e-6 * count * (count - 1) / 2., 1.e-12);
+                    if (iteration % 257 == 0 || iteration + 1 == iterations) {
+                        std::array<int, count> localIds{}, globalIds{};
+                        auto hostIds = Kokkos::create_mirror_view_and_copy(
+                                Kokkos::HostSpace(), pc.ID.getView());
+                        auto hostP = Kokkos::create_mirror_view_and_copy(
+                                Kokkos::HostSpace(), pc.P.getView());
+                        auto hostR = Kokkos::create_mirror_view_and_copy(
+                                Kokkos::HostSpace(), pc.R.getView());
+                        for (size_t i = 0; i < pc.getLocalNum(); ++i) {
+                            const int n = hostIds(i);
+                            EXPECT_GE(n, 0);
+                            EXPECT_LT(n, count);
+                            if (n < 0 || n >= count) continue;
+                            ++localIds[n];
+                            EXPECT_EQ(n % 8 < phase ? (n + shift) % ranks : 0, rank);
+                            EXPECT_DOUBLE_EQ(hostR(i)[2], (rank + .5) / ranks);
+                            EXPECT_DOUBLE_EQ(hostP(i)[0], .001 * n);
+                            EXPECT_DOUBLE_EQ(hostP(i)[1], -.002 * n);
+                            EXPECT_DOUBLE_EQ(hostP(i)[2], .4 + 1.e-6 * n);
+                        }
+                        MPI_Allreduce(
+                                localIds.data(), globalIds.data(), count, MPI_INT, MPI_SUM,
+                                MPI_COMM_WORLD);
+                        for (int occurrences : globalIds)
+                            EXPECT_EQ(occurrences, 1);
+                    }
+                }
             }
         }
 

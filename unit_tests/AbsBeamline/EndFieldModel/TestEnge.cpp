@@ -358,6 +358,122 @@ TEST_F(TestEnge, CompactedDerivativesMatchExpandedAndProductRuleReferences) {
     }
 }
 
+TEST_F(TestEnge, GeneralRecurrenceMatchesIndependentReferencesForEveryRequestedPrefix) {
+    using namespace endfieldmodel;
+    std::vector<double> degree13{.1, .7};
+    for (int k = 2; k <= 13; ++k)
+        degree13.push_back(k % 2 ? -.0002 : .0002);
+    const std::vector<std::vector<double>> polynomials{
+            {},
+            {.2},
+            {0., 1.},
+            {.2, 3.91},
+            {0., .8, .1},
+            {.2, -1.1, .02},
+            {-.3, .5, -.1, .08, -.02, .01, .003},
+            degree13};
+    const std::array<double, 8> positions{-2., -.6, -1e-12, 0., 1e-12, .3, 1.1, 2.};
+    for (const auto& coefficients : polynomials) {
+        for (double lambda : {.003770298974650929, .14, .7, 2.}) {
+            const double x0 = .3 * lambda;
+            Enge model(coefficients, x0, lambda);
+            model.initialise();
+            Kokkos::View<double*> points("general recurrence points", positions.size());
+            auto hostPoints = Kokkos::create_mirror_view(points);
+            for (size_t i = 0; i < positions.size(); ++i)
+                hostPoints(i) = positions[i] * lambda;
+            Kokkos::deep_copy(points, hostPoints);
+            std::array<enge_test::Derivatives, positions.size()> expected{}, tolerances{};
+            for (size_t i = 0; i < positions.size(); ++i) {
+                const auto left = enge_test::referenceEnd(
+                        coefficients, static_cast<long double>(hostPoints(i)) - x0, lambda);
+                const auto right = enge_test::referenceEnd(
+                        coefficients, -static_cast<long double>(hostPoints(i)) - x0, lambda);
+                for (int k = 0; k <= EngeConfig::max_derivative; ++k) {
+                    const auto [tableLeft, scaleLeft] =
+                            enge_test::evaluateTable(Enge::getQIndex(k), left.g);
+                    const auto [tableRight, scaleRight] =
+                            enge_test::evaluateTable(Enge::getQIndex(k), right.g);
+                    const int sign = k % 2 ? -1 : 1;
+                    expected[i][k] =
+                            left.reciprocal[k] + sign * right.reciprocal[k] - (k == 0 ? 1 : 0);
+                    // Reuse the existing independent-reference roundoff bound:
+                    // absolute monomial sums account for cancellation near zeros.
+                    tolerances[i][k] = 128 * std::numeric_limits<double>::epsilon()
+                                       * (1 + scaleLeft + scaleRight);
+                    EXPECT_NEAR(
+                            expected[i][k], tableLeft + sign * tableRight - (k == 0 ? 1 : 0),
+                            tolerances[i][k]);
+                }
+            }
+            for (int n = 0; n <= EngeConfig::max_derivative; ++n) {
+                Kokkos::View<double**> values("general recurrence prefix", positions.size(), n + 1);
+                model.function(points, n, values);
+                const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), values);
+                for (size_t i = 0; i < positions.size(); ++i) {
+                    std::array<double, EngeConfig::max_derivative + 1> scalar{};
+                    model.function(hostPoints(i), n, scalar.data());
+                    for (int k = 0; k <= n; ++k) {
+                        SCOPED_TRACE(
+                                ::testing::Message()
+                                << "coefficients=" << coefficients.size() << " lambda=" << lambda
+                                << " point=" << i << " prefix=" << n << " derivative=" << k);
+                        EXPECT_TRUE(std::isfinite(host(i, k)));
+                        EXPECT_TRUE(std::isfinite(scalar[k]));
+                        EXPECT_NEAR(host(i, k), expected[i][k], tolerances[i][k]);
+                        EXPECT_NEAR(scalar[k], expected[i][k], tolerances[i][k]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(TestEnge, RecurrencePreservesSmallTailDerivativesAndLegacyWorkspaceHelpers) {
+    using namespace endfieldmodel;
+    for (double exponent : {-1000., -700., -40., 40., 700., 1000.}) {
+        Enge model({exponent, .8, -.1}, .3, .7);
+        model.initialise();
+        Kokkos::View<double*> result("tail derivatives", EngeConfig::max_derivative + 1);
+        const auto config = model.getConfig();
+        Kokkos::parallel_for(
+                "general recurrence tails", 1, KOKKOS_LAMBDA(int) {
+                    EngeWorkspace ws;
+                    Enge::getEnge(config, 0., EngeConfig::max_derivative, ws);
+                    for (int k = 0; k <= EngeConfig::max_derivative; ++k)
+                        result(k) = ws.enge[k];
+                });
+        const auto host   = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), result);
+        const double tail = std::exp(-std::abs(exponent));
+        const double expectedFirst = -(.8 / .7) * tail / ((1 + tail) * (1 + tail));
+        // The first derivative has no cancellation in this tail. The same
+        // 128-epsilon factor checks relative accuracy, including subnormal bounds.
+        EXPECT_NEAR(
+                host(1), expectedFirst,
+                128 * std::numeric_limits<double>::epsilon() * std::abs(expectedFirst));
+        for (int k = 0; k <= EngeConfig::max_derivative; ++k)
+            EXPECT_TRUE(std::isfinite(host(k)));
+    }
+    Enge model({.2, .8, -.1}, .3, .7);
+    model.initialise();
+    Kokkos::View<double*> result("legacy workspace derivatives", 5);
+    const auto config = model.getConfig();
+    Kokkos::parallel_for(
+            "legacy Enge helpers", 1, KOKKOS_LAMBDA(int) {
+                EngeWorkspace ws;
+                Enge::setupWorkspace(config, .2, 4, ws);
+                for (int k = 0; k <= 4; ++k)
+                    result(k) = Enge::gN(config, k, ws);
+            });
+    const auto host     = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), result);
+    const auto expected = enge_test::referenceEnd({.2, .8, -.1}, .2, .7);
+    for (int k = 0; k <= 4; ++k)
+        EXPECT_NEAR(
+                host(k), expected.g[k],
+                128 * std::numeric_limits<double>::epsilon()
+                        * std::max(1.L, std::abs(expected.g[k])));
+}
+
 TEST_F(TestEnge, HostPointsMatchBatchedValuesAfterModelUpdates) {
     using namespace endfieldmodel;
     Enge model({.1, 1.2, -.05}, .2, .15);

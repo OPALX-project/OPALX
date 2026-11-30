@@ -1,0 +1,12 @@
+stage,job,gpus_and_ranks,instrumentation,s_per_nominal_turn
+Merged-master start,24122468,2,native timers,1207.1534984112052
+Prefix / hierarchy optimized,24139066,2,native + geometry timers,1063.9590145042432
+First one-GPU baseline,24140990,1,extra profiling off,1061.55910695273
+Zero-field / monitor skips,24146147,1,extra profiling off,761.1706784216447
+Post-skip profiling control,24147062,1,external profile,783.8898032426375
+General Enge recurrence,24147655,1,external profile,539.739208335348
+Scratch-buffer reuse,24148547,1,external profile,407.2643114918122
+Whole-tracker profiling control,24150282,1,full profile,464.1421204626782
+"Before latest changes, extra profiling off",24150636,1,extra profiling off,416.54395402433045
+"Current, full profile",24153507,1,full profile,348.7865641532707
+"Current, extra profiling off",24153508,1,extra profiling off,320.22766429026206

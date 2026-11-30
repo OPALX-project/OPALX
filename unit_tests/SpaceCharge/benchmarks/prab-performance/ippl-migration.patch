@@ -1,0 +1,67 @@
+diff --git a/src/Particle/ParticleSpatialLayout.h b/src/Particle/ParticleSpatialLayout.h
+index c0fd93c..3612bb2 100644
+--- a/src/Particle/ParticleSpatialLayout.h
++++ b/src/Particle/ParticleSpatialLayout.h
+@@ -87,6 +87,12 @@ namespace ippl {
+ 
+         const RegionLayout_t& getRegionLayout() const { return *rlayout_m; }
+ 
++        /// Configure on all ranks between completed particle updates. Enabling
++        /// RMA for the first time creates a collective MPI window.
++        void setCountExchangeMode(CountExchange mode);
++
++        CountExchange getCountExchangeMode() const { return countExchangeMode_; }
++
+     protected:
+         //! The RegionLayout which determines where our particles go.
+         std::shared_ptr<RegionLayout_t> rlayout_m;
+diff --git a/src/Particle/ParticleSpatialLayout.hpp b/src/Particle/ParticleSpatialLayout.hpp
+index 5042a8d..40c36e6 100644
+--- a/src/Particle/ParticleSpatialLayout.hpp
++++ b/src/Particle/ParticleSpatialLayout.hpp
+@@ -44,10 +44,17 @@ namespace ippl {
+         nRanks_          = nRanks;
+         initScratch(nRanks);
+ 
+-        if (mode == CountExchange::RMA && nRanks > 1) {
++        setCountExchangeMode(mode);
++    }
++
++    template <typename T, unsigned Dim, class Mesh, typename... Properties>
++    void ParticleSpatialLayout<T, Dim, Mesh, Properties...>::setCountExchangeMode(
++        CountExchange mode) {
++        if (mode == CountExchange::RMA && Comm->size() > 1 && nRecvs_m.empty()) {
+             nRecvs_m.resize(Comm->size());
+             window_m.create(*Comm, nRecvs_m.begin(), nRecvs_m.end());
+         }
++        countExchangeMode_ = mode;
+     }
+ 
+     template <typename T, unsigned Dim, class Mesh, typename... Properties>
+@@ -149,11 +156,12 @@ namespace ippl {
+         // Copy metadata to host
+         Kokkos::deep_copy(nDest_h_, nDest_d_);
+         const size_type nDest = nDest_h_(0);
++        position_execution_space metadataExec;
+ 
+         // destRanks prefix
+         if (nDest > 0) {
+             Kokkos::deep_copy(
+-                position_execution_space{},
++                metadataExec,
+                 Kokkos::subview(destRanks_h_,
+                                 Kokkos::pair<size_t, size_t>{size_t(0), size_t(nDest)}),
+                 Kokkos::subview(destRanks_d_,
+@@ -161,8 +169,10 @@ namespace ippl {
+         }
+ 
+         // counts + offsets
+-        Kokkos::deep_copy(position_execution_space{}, rankSendCount_h_, rankSendCount_d_);
+-        Kokkos::deep_copy(position_execution_space{}, sendOffsets_h_, sendOffsets_d_);
++        Kokkos::deep_copy(metadataExec, rankSendCount_h_, rankSendCount_d_);
++        Kokkos::deep_copy(metadataExec, sendOffsets_h_, sendOffsets_d_);
++        // Host consumers must not depend on optional profiling-timer fences.
++        metadataExec.fence("particle migration metadata ready");
+ 
+         // Build host destination list without allocation
+         destinationRanks_host_.clear();

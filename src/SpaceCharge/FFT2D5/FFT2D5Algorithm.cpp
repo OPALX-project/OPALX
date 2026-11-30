@@ -70,8 +70,10 @@ namespace opalx::spacecharge {
             // common aligned solve frame, then map both the path and every container into it.
             const auto labToSolve = context.stepState().frames.trackerToSolve
                                     * particles_m.front()->getToLabTrafo().inverted();
-            Kokkos::deep_copy(solveReferencePath_m, referencePath_m->deviceView());
-            labToSolve.transformBunchTo(solveReferencePath_m, solveReferencePath_m.extent(0));
+            fft2d5_detail::timed("2D5 Path Transform", [&] {
+                Kokkos::deep_copy(solveReferencePath_m, referencePath_m->deviceView());
+                labToSolve.transformBunchTo(solveReferencePath_m, solveReferencePath_m.extent(0));
+            });
 
             enterParticleSolveFrames(context, labToSolve);
             try {
@@ -237,17 +239,21 @@ namespace opalx::spacecharge {
             if (solveReferencePath_m.extent(0) < 2) return;
             const size_t leaves = resizePathGeometry();
             if (rebuildGeometry) {
-                buildPathSegments(leaves);
-                buildPathHierarchy(leaves);
-                Kokkos::fence();
+                fft2d5_detail::timed("2D5 Segments", [&] { buildPathSegments(leaves); });
+                fft2d5_detail::timed("2D5 Hierarchy", [&] { buildPathHierarchy(leaves); });
             }
             projectedPositions_m.resize(particles_m.size());
             projectedSegments_m.resize(particles_m.size());
             const T periodicLength =
                     !rebuildGeometry && config_m.closedRing ? referencePath_m->length() : 0.;
-            for (size_t c = 0; c < particles_m.size(); ++c)
-                if (context.trackingActive()[c]) projectContainer(c, leaves, periodicLength);
-            Kokkos::fence();
+            // Both timers are registered on every rank, including empty slabs.
+            // Projection includes any per-container view resize and its device work.
+            fft2d5_detail::timed(
+                    rebuildGeometry ? "2D5 Project First" : "2D5 Project Post", [&] {
+                        for (size_t c = 0; c < particles_m.size(); ++c)
+                            if (context.trackingActive()[c])
+                                projectContainer(c, leaves, periodicLength);
+                    });
         });
     }
 
@@ -255,6 +261,11 @@ namespace opalx::spacecharge {
         const size_t segments = solveReferencePath_m.extent(0) - 1;
         if (segmentGeometry_m.extent(0) != segments)
             segmentGeometry_m = SegmentGeometryView_t("FFT2D5SegmentGeometry", segments);
+        if (segmentPrefix_m.extent(0) != segments) {
+            segmentPrefix_m = decltype(segmentPrefix_m)("FFT2D5SegmentPrefix", segments);
+            hostSegmentPrefix_m =
+                    decltype(hostSegmentPrefix_m)("FFT2D5HostSegmentPrefix", segments);
+        }
         size_t leaves = 1;
         while (leaves < segments) {
             if (leaves > std::numeric_limits<size_t>::max() / 4)
@@ -271,6 +282,7 @@ namespace opalx::spacecharge {
     void FFT2D5Algorithm::buildPathSegments(size_t leaves) {
         const auto ref      = solveReferencePath_m;
         const auto geometry = segmentGeometry_m, bounds = segmentBounds_m;
+        const auto prefix     = segmentPrefix_m;
         const size_t segments = ref.extent(0) - 1;
         Kokkos::parallel_for(
                 "FFT2D5::preparePathSegments", leaves, KOKKOS_LAMBDA(const size_t i) {
@@ -281,6 +293,7 @@ namespace opalx::spacecharge {
                             geometry(i, d) = direction[d];
                         geometry(i, 3) = direction.dot(direction);
                         geometry(i, 4) = length;
+                        prefix(i)      = length;
                     }
                     for (unsigned d = 0; d < 3; ++d) {
                         bounds(leaves + i, d) = i < segments
@@ -296,30 +309,40 @@ namespace opalx::spacecharge {
     void FFT2D5Algorithm::buildPathHierarchy(size_t leaves) {
         const auto geometry = segmentGeometry_m, bounds = segmentBounds_m;
         const size_t segments = solveReferencePath_m.extent(0) - 1;
+        // Keep the original increasing-index addition order. A parallel scan
+        // reassociates these sums, changing exact Frenet arc-length coordinates.
+        // Reuse contiguous buffers so only one scalar per segment crosses each way.
+        Kokkos::deep_copy(hostSegmentPrefix_m, segmentPrefix_m);
+        T sum = 0.0;
+        for (size_t i = 0; i < segments; ++i) {
+            const T length         = hostSegmentPrefix_m(i);
+            hostSegmentPrefix_m(i) = sum;
+            sum += length;
+        }
+        Kokkos::deep_copy(segmentPrefix_m, hostSegmentPrefix_m);
+
+        const auto prefix = segmentPrefix_m;
+        const Kokkos::DefaultExecutionSpace execution;
+        using Policy =
+                Kokkos::RangePolicy<Kokkos::DefaultExecutionSpace, Kokkos::IndexType<size_t>>;
         Kokkos::parallel_for(
-                "FFT2D5::preparePathHierarchy", Kokkos::TeamPolicy<>(1, Kokkos::AUTO),
-                KOKKOS_LAMBDA(const Kokkos::TeamPolicy<>::member_type& team) {
-                    Kokkos::single(Kokkos::PerTeam(team), [&] {
-                        T prefix = 0.0;
-                        for (size_t i = 0; i < segments; ++i) {
-                            geometry(i, 5) = prefix;
-                            prefix += geometry(i, 4);
+                "FFT2D5::storePathPrefix", Policy(execution, 0, segments),
+                KOKKOS_LAMBDA(const size_t i) { geometry(i, 5) = prefix(i); });
+        // Different blocks may own a parent and its children. Separate launches
+        // on this execution instance order complete levels without a device-side
+        // inter-block barrier. Each node retains its original two-child operation.
+        for (size_t first = leaves / 2; first > 0; first /= 2) {
+            Kokkos::parallel_for(
+                    "FFT2D5::preparePathHierarchyLevel", Policy(execution, 0, first),
+                    KOKKOS_LAMBDA(const size_t j) {
+                        const size_t i = first + j;
+                        for (unsigned d = 0; d < 3; ++d) {
+                            bounds(i, d) = Kokkos::min(bounds(2 * i, d), bounds(2 * i + 1, d));
+                            bounds(i, d + 3) =
+                                    Kokkos::max(bounds(2 * i, d + 3), bounds(2 * i + 1, d + 3));
                         }
                     });
-                    for (size_t first = leaves / 2; first > 0; first /= 2) {
-                        Kokkos::parallel_for(
-                                Kokkos::TeamThreadRange(team, first), [&](const size_t j) {
-                                    const size_t i = first + j;
-                                    for (unsigned d = 0; d < 3; ++d) {
-                                        bounds(i, d) =
-                                                Kokkos::min(bounds(2 * i, d), bounds(2 * i + 1, d));
-                                        bounds(i, d + 3) = Kokkos::max(
-                                                bounds(2 * i, d + 3), bounds(2 * i + 1, d + 3));
-                                    }
-                                });
-                        team.team_barrier();
-                    }
-                });
+        }
     }
 
     void FFT2D5Algorithm::projectContainer(size_t container, size_t leaves, T periodicLength) {

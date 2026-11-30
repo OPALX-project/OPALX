@@ -1,4 +1,5 @@
 set (_SRCS
+    ExternalFieldScratch.cpp
     ExpressionRandom.cpp
     ComplexErrorFun.cpp
     ConvergenceError.cpp
@@ -39,6 +40,8 @@ set (HDRS
     OpalFilter.h
     RegularExpression.h
     Timer.h
+    ExternalFieldTiming.h
+    ExternalFieldScratch.h
     AbstractSpline.h
     LinearSpline.h
     CubicSpline.h

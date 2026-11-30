@@ -738,6 +738,65 @@ namespace opalx::spacecharge {
             }
         }
 
+        TEST_F(FFT2D5AlgorithmTest, LargeHierarchyAndRepeatedPrefixMatchSerialDeviceExactly) {
+            // PRAB has 32768 segments; the adjacent count also checks padded leaves.
+            particles_m->createParticles(4);
+            Kokkos::deep_copy(particles_m->R.getView(), Vector(0., 0., .2));
+            Kokkos::deep_copy(particles_m->InvalidMask.getView(), false);
+            const std::array<std::uint8_t, 1> activity{1};
+            SpaceChargeStepState step;
+            step.timeStep = 1e-12;
+            SpaceChargeSolveContext context(activity, step);
+            for (size_t segments : {32768u, 32769u}) {
+                {
+                    std::ofstream path(pathFile_m);
+                    path << std::setprecision(17) << "s rx ry rz px py pz ex ey ez bx by bz ke t\n";
+                    Vector previous(0.);
+                    for (size_t i = 0; i <= segments; ++i) {
+                        const double angle = 2 * Physics::pi * i / segments;
+                        const Vector point =
+                                i > 0 && i % 101 == 0
+                                        ? previous
+                                        : Vector(.25 * std::sin(angle), 0., .25 * std::cos(angle));
+                        path << "0 " << point[0] << " " << point[1] << " " << point[2]
+                             << " 0 0 1 0 0 0 0 0 0 0 0\n";
+                        previous = point;
+                    }
+                }
+                std::array containers{particles_m.get()};
+                FFT2D5Algorithm solver(
+                        config(FFT2D5LongitudinalFieldMode::None), containers, bunchState_m);
+                solver.ensureInitialized();
+                FFT2D5Algorithm::SegmentGeometryView_t expectedGeometry("serialGeometry", segments);
+                solver.preparePathGeometryAndProjections(context);
+                FFT2D5Algorithm::SegmentGeometryView_t expectedBounds(
+                        "serialBounds", solver.getSegmentBounds().extent(0));
+                launchSerialGeometryOracle(
+                        solver.getReferencePath(), expectedGeometry, expectedBounds);
+                const auto geometry =
+                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), expectedGeometry);
+                const auto bounds =
+                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), expectedBounds);
+                for (unsigned repeat = 0; repeat < 3; ++repeat) {
+                    // The reused prefix buffer must be refilled from lengths each time.
+                    solver.preparePathGeometryAndProjections(context);
+                    const auto actualGeometry = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(), solver.getSegmentGeometry());
+                    const auto actualBounds = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(), solver.getSegmentBounds());
+                    for (size_t i = 0; i < segments; ++i)
+                        for (unsigned d = 0; d < 6; ++d)
+                            ASSERT_EQ(actualGeometry(i, d), geometry(i, d))
+                                    << segments << " " << repeat << " segment=" << i
+                                    << " col=" << d;
+                    for (size_t i = 1; i < bounds.extent(0); ++i)
+                        for (unsigned d = 0; d < 6; ++d)
+                            ASSERT_EQ(actualBounds(i, d), bounds(i, d))
+                                    << segments << " " << repeat << " node=" << i << " col=" << d;
+                }
+            }
+        }
+
         TEST_F(FFT2D5AlgorithmTest, PreparedProjectionsMatchUncachedStagesAfterSourceChanges) {
             // Nonuniform segments, a repeated vertex and a closed seam exercise geometry
             // and first-nearest selection. Both boundary modes use this same spatial path.
