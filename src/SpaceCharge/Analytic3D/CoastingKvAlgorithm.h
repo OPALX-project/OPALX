@@ -36,6 +36,7 @@ namespace opalx::spacecharge {
     class CoastingKvAlgorithm final : public SpaceChargeAlgorithm {
     public:
         CoastingKvAlgorithm(CoastingKvConfig, SpaceChargeParticleContainer&);
+        bool requiresEmissionPopulation() const noexcept override { return false; }
         SpaceChargeSolveResult solve(const SpaceChargeSolveContext&) override;
 
     private:

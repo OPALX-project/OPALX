@@ -36,11 +36,12 @@ namespace opalx::spacecharge {
             const double xx = moments.covariance(0, 0), xy = moments.covariance(0, 2),
                          yy  = moments.covariance(2, 2);
             const double det = std::fma(xx, yy, -xy * xy);
-            if (moments.count() < 2 || !std::isfinite(det) || det <= 0 || beta <= 0)
+            if (moments.count() < 3 || !std::isfinite(det) || xx <= 0 || yy <= 0 || det <= 0
+                || beta <= 0)
                 throw OpalException(
                         "KV",
-                        "Need positive forward momentum and a resolved positive transverse "
-                        "covariance.");
+                        "Positive-current KV requires at least three particles, positive forward "
+                        "momentum and a resolved positive transverse covariance.");
             const double d = std::sqrt(det), denominator = (xx + d) * (yy + d) - xy * xy;
             const double scale = std::copysign(config_m.current, pc.getReference()->getQ())
                                  / (4 * Physics::pi * Physics::epsilon_0 * beta * Physics::c * gamma

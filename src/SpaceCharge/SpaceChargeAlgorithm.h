@@ -24,6 +24,10 @@ namespace opalx::spacecharge {
     public:
         virtual ~SpaceChargeAlgorithm() = default;
 
+        /// PIC/emission algorithms wait for MINBINEMITTED. Instantaneous
+        /// analytic models instead validate their own moment requirements.
+        virtual bool requiresEmissionPopulation() const noexcept { return true; }
+
         /**
          * @brief Compute one configured space-charge update.
          *

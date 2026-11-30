@@ -7,6 +7,7 @@
 #include "PartBunch/BunchStateHandler.h"
 #include "Physics/Physics.h"
 #include "SpaceCharge/Analytic3D/CoastingKvAlgorithm.h"
+#include "SpaceCharge/SpaceChargeSolver.h"
 #include "Utilities/Options.h"
 
 namespace {
@@ -235,11 +236,19 @@ TEST_F(KvTest, AnalyticFieldsHaveKvNormalizationAndRestoreFramesIncludingEmptyRa
     config.current           = 10;
     const auto spinParticles = makeParticles(true);
     EXPECT_THROW((CoastingKvAlgorithm(config, *spinParticles)), OpalException);
-    CoastingKvAlgorithm algorithm(config, *pc);
+    SpaceChargeSolver solver(std::make_unique<CoastingKvAlgorithm>(config, *pc), 1);
     const std::array<std::uint8_t, 1> active{1};
     SpaceChargeStepState state;
     state.mpiSize = ippl::Comm->size();
-    (void)algorithm.solve(SpaceChargeSolveContext(active, state));
+    // Use the same population-gated dispatch as ParallelTracker. Four particles
+    // are below the default emission threshold, but prescribed KV current must
+    // still produce the independently calculated nonzero force below.
+    const auto solve = [&] {
+        return solver.solveForPopulation(4, 10, [&] {
+            return SpaceChargeSolveContext(active, state);
+        });
+    };
+    EXPECT_TRUE(solve());
     const auto e = Kokkos::create_mirror(pc->E.getView());
     Kokkos::deep_copy(e, pc->E.getView());
     const auto b       = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
@@ -271,7 +280,7 @@ TEST_F(KvTest, AnalyticFieldsHaveKvNormalizationAndRestoreFramesIncludingEmptyRa
     Kokkos::deep_copy(beforeR, pc->R.getView());
     Kokkos::deep_copy(beforeP, pc->P.getView());
     state.frames = {rotate, rotate.inverted()};
-    (void)algorithm.solve(SpaceChargeSolveContext(active, state));
+    EXPECT_TRUE(solve());
     const auto afterR = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
     const auto afterP = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
     const auto afterE = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
@@ -283,7 +292,7 @@ TEST_F(KvTest, AnalyticFieldsHaveKvNormalizationAndRestoreFramesIncludingEmptyRa
             EXPECT_NEAR(afterE(i)[d], expected[d], 1e-8 * std::max(1., std::abs(expected[d])));
         }
     state.emissionActive = true;
-    EXPECT_THROW((void)algorithm.solve(SpaceChargeSolveContext(active, state)), OpalException);
+    EXPECT_THROW((void)solve(), OpalException);
     config.current = -1;
     EXPECT_THROW((CoastingKvAlgorithm(config, *pc)), OpalException);
     config.current = 0;
@@ -294,4 +303,36 @@ TEST_F(KvTest, AnalyticFieldsHaveKvNormalizationAndRestoreFramesIncludingEmptyRa
     for (std::size_t i = 0; i < pc->getLocalNum(); ++i)
         for (unsigned d = 0; d < 3; ++d)
             EXPECT_DOUBLE_EQ(cleared(i)[d], 0);
+}
+
+TEST_F(KvTest, PositiveCurrentRejectsUnresolvedSmallPopulationInsteadOfSkippingTheForce) {
+    using namespace opalx::spacecharge;
+    const std::array<std::uint8_t, 1> active{1};
+    for (std::size_t count : {0u, 1u, 2u, 3u}) {
+        pc = makeParticles();
+        pc->allocateParticles(4);
+        pc->createParticles(ippl::Comm->rank() == 0 ? count : 0);
+        auto r = Kokkos::create_mirror_view(pc->R.getView());
+        auto p = Kokkos::create_mirror_view(pc->P.getView());
+        for (std::size_t i = 0; i < pc->getLocalNum(); ++i) {
+            // Even three samples cannot resolve a 2D covariance when collinear.
+            r(i) = V(double(i) * .001, 0, 0);
+            p(i) = V(0, 0, 4);
+        }
+        Kokkos::deep_copy(pc->R.getView(), r);
+        Kokkos::deep_copy(pc->P.getView(), p);
+        CoastingKvConfig config;
+        config.current = 10;
+        SpaceChargeSolver solver(std::make_unique<CoastingKvAlgorithm>(config, *pc), 1);
+        try {
+            (void)solver.solveForPopulation(count, 10, [&] {
+                return SpaceChargeSolveContext(active, {});
+            });
+            ADD_FAILURE() << "Unresolved positive-current covariance was silently accepted";
+        } catch (const OpalException& error) {
+            EXPECT_NE(
+                    error.what().find("resolved positive transverse covariance"),
+                    std::string::npos);
+        }
+    }
 }

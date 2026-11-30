@@ -1541,34 +1541,38 @@ void ParallelTracker::computeSpaceChargeFields() {
     }
 
     const size_t totalParticles = itsBunch_m->getTotalNumAllContainers();
-    if (totalParticles <= static_cast<size_t>(Options::minBinEmitted)) {
+    const bool solved           = spaceChargeSolver_m->solveForPopulation(
+            totalParticles, static_cast<size_t>(Options::minBinEmitted), [&] {
+                const auto frames   = makeSpaceChargeFrameTransforms();
+                const auto emission = spaceChargeEmissionProgress();
+
+                for (std::size_t index = 0; index < spaceChargeContainerActivity_m.size();
+                     ++index) {
+                    spaceChargeContainerActivity_m[index] = itsBunch_m->isPcActive(index) ? 1 : 0;
+                }
+
+                using namespace opalx::spacecharge;
+                const std::size_t step = static_cast<std::size_t>(itsBunch_m->getGlobalTrackStep());
+
+                // Algorithms borrow the stable containers at construction; this context supplies
+                // step state.
+                SpaceChargeStepState stepState{
+                        step,
+                        itsBunch_m->getT(),
+                        itsBunch_m->getdT(),
+                        emission.active,
+                        emission.fraction,
+                        ippl::Comm->size(),
+                        frames};
+                return SpaceChargeSolveContext(
+                        spaceChargeContainerActivity_m, std::move(stepState));
+            });
+    if (!solved) {
         m << level4
           << "Skipping space charge until more than MINBINEMITTED=" << Options::minBinEmitted
           << " particles are present (total=" << totalParticles << ")." << endl;
         return;
     }
-
-    const auto frames   = makeSpaceChargeFrameTransforms();
-    const auto emission = spaceChargeEmissionProgress();
-
-    for (std::size_t index = 0; index < spaceChargeContainerActivity_m.size(); ++index) {
-        spaceChargeContainerActivity_m[index] = itsBunch_m->isPcActive(index) ? 1 : 0;
-    }
-
-    using namespace opalx::spacecharge;
-    const std::size_t step = static_cast<std::size_t>(itsBunch_m->getGlobalTrackStep());
-
-    // Algorithms borrow the stable containers at construction; this context supplies step state.
-    SpaceChargeStepState stepState{
-            step,
-            itsBunch_m->getT(),
-            itsBunch_m->getdT(),
-            emission.active,
-            emission.fraction,
-            ippl::Comm->size(),
-            frames};
-    SpaceChargeSolveContext context(spaceChargeContainerActivity_m, std::move(stepState));
-    spaceChargeSolver_m->solve(context);
     m << level3 << "Compute space-charge fields done." << endl;
 }
 
