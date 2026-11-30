@@ -77,6 +77,10 @@ namespace opalx::maps {
             tps::Map<double> polynomial;  ///< Fresh final physical-entrance to physical-exit map.
             std::array<double, 2> planePhases;  ///< Positive-imaginary fractional phases, x/y.
             double periodicResidual, updateResidual;
+            /// Fresh accepted frozen-map solve, in x/y plane order and the solver's
+            /// numerical scales. Its covariance can differ from the accepted outer
+            /// covariance above by the verified update residual.
+            MatchedCovariance::Result diagnostics;
         };
         struct Result {
             Status status = Status::IterationLimit;

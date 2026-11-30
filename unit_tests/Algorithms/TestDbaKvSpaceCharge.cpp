@@ -22,7 +22,6 @@
 #include "AbstractObjects/OpalData.h"
 #include "Algorithms/DefaultVisitor.h"
 #include "Algorithms/PartData.h"
-#include "Algorithms/SpaceChargeTransport.h"
 #include "Algorithms/TransverseKvMatcher.h"
 #include "BeamlineCore/DriftRep.h"
 #include "BeamlineCore/MultipoleRep.h"
@@ -37,6 +36,7 @@
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utility/Inform.h"
+#include "Algorithms/SpaceChargeTransport.h"
 
 namespace {
     using namespace opalx::maps;
@@ -647,6 +647,10 @@ namespace {
                 ASSERT_TRUE(result.solution);
                 EXPECT_GT(result.iterations.size(), 1u);
                 const auto& solution = *result.solution;
+                EXPECT_EQ(solution.diagnostics.emittances, eps);
+                EXPECT_EQ(solution.diagnostics.tunes, solution.planePhases);
+                EXPECT_LE(solution.diagnostics.symplecticResidual, 1e-7);
+                EXPECT_LE(solution.diagnostics.normalizationResidual, 1e-7);
                 checkActions(solution.covariance, eps);
                 const auto fresh = matcher.transport(solution.covariance, 1000);
                 EXPECT_LT(kvDifference(fresh.covariance, solution.covariance), 1e-8);
@@ -752,6 +756,8 @@ TEST_F(DbaKvTest, OuterIterationKeepsPlaneActionsWhenPositivePhaseOrderIsReverse
         const std::array<double, 2> eps{latticeScale * 7e-6, latticeScale * 2e-6};
         const auto result = matcher.match(1000, eps);
         ASSERT_TRUE(result.solution) << result.message;
+        EXPECT_EQ(result.solution->diagnostics.emittances, eps);
+        EXPECT_EQ(result.solution->diagnostics.tunes, result.solution->planePhases);
         checkActions(result.solution->covariance, eps);
         EXPECT_GT(result.solution->planePhases[0], result.solution->planePhases[1]);
         EXPECT_NEAR(6 * result.solution->planePhases[0], 1.651228326093787, 1e-5);

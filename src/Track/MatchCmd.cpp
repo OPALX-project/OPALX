@@ -262,14 +262,8 @@ void MatchCmd::execute() {
                 for (unsigned i = 0; i < 4; ++i)
                     for (unsigned k = 0; k < 4; ++k)
                         diagnostic.matrix[i][k] = j(i, k);
-                auto sortedEps = eps;
-                if (solution.planePhases[0] > solution.planePhases[1])
-                    std::swap(sortedEps[0], sortedEps[1]);
-                candidate.transverse = MatchedCovariance::computeCanonical(
-                        diagnostic.matrix, sortedEps, candidate.source.scales, outer.linear);
+                candidate.transverse                  = solution.diagnostics;
                 candidate.transverse.covariance       = solution.covariance;
-                candidate.transverse.emittances       = eps;
-                candidate.transverse.tunes            = solution.planePhases;
                 candidate.transverse.periodicResidual = solution.periodicResidual;
             } else
                 candidate.transverse = MatchedCovariance::compute(candidate.source, eps);
@@ -296,7 +290,7 @@ void MatchCmd::execute() {
             for (unsigned j = 0; j < 4; ++j)
                 numbers[4 * i + j] = candidate.transverse.covariance[i][j];
         for (unsigned k = 0; k < 2; ++k) {
-            numbers[16 + k] = eps[k];
+            numbers[16 + k] = candidate.transverse.emittances[k];
             numbers[18 + k] = candidate.transverse.tunes[k];
         }
         numbers[20] = candidate.transverse.symplecticResidual;

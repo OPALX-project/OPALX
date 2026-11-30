@@ -306,7 +306,7 @@ namespace opalx::maps {
                         result.solution.emplace(
                                 Solution{
                                         covariance, std::move(fresh.polynomial), freshMatch.tunes,
-                                        verified, verifiedUpdate});
+                                        verified, verifiedUpdate, freshMatch});
                         result.message =
                                 "Fresh transverse KV pass satisfies periodicity and frozen-map "
                                 "consistency.";
