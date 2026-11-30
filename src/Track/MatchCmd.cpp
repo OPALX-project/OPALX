@@ -249,7 +249,8 @@ void MatchCmd::execute() {
                                 + std::to_string(result.iterations.size())
                                 + " iterations: " + result.message);
                 const auto& solution = *result.solution;
-                candidate.kv.emplace();
+                // Avoid the nested default-constructor trait issue in ROCm Clang/libstdc++.
+                candidate.kv.emplace(KvDiagnostics{});
                 auto& diagnostic                = *candidate.kv;
                 diagnostic.current              = current;
                 diagnostic.ns                   = transport.ns;
@@ -326,7 +327,7 @@ void MatchCmd::execute() {
                     data[5 + 4 * i + j] = value.matrix[i][j];
         }
         MPI_Bcast(data.data(), data.size(), MPI_DOUBLE, 0, MPI_COMM_WORLD);
-        candidate.kv.emplace();
+        candidate.kv.emplace(KvDiagnostics{});
         auto& value                = *candidate.kv;
         value.current              = data[0];
         value.updateResidual       = data[1];

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -312,6 +313,28 @@ namespace {
             return builder.build(std::move(samples), 0);
         }
     };
+    // The lattice, reference pass and half-maps are immutable for these tests.
+    // Own them together and destroy them before Kokkos/MPI finalization. Tests
+    // that change fields, geometry or axes deliberately build independent cells.
+    class ReferencePlans {
+    public:
+        ReferencePlans() : source_m(cell_m.source()) {}
+        const LinearTransferMapBuilder::Result& source() const { return source_m; }
+        const SpaceChargeTransportPlan& plan(std::size_t ns) {
+            if (const auto found = plans_m.find(ns); found != plans_m.end()) return found->second;
+            return plans_m
+                    .emplace(
+                            ns, buildSpaceChargeTransportPlan(
+                                        cell_m.lattice, cell_m.species, *source_m.pass, rayDt,
+                                        cell_m.settings(ns), "DBA immutable test cell"))
+                    .first->second;
+        }
+
+    private:
+        DbaCell cell_m;
+        const LinearTransferMapBuilder::Result source_m;
+        std::map<std::size_t, SpaceChargeTransportPlan> plans_m;
+    };
     class DbaKvTest : public ::testing::Test {
     protected:
         static void SetUpTestSuite() {
@@ -322,6 +345,7 @@ namespace {
             Options::enableHDF5 = false;
         }
         static void TearDownTestSuite() {
+            referencePlans_m.reset();
             delete gmsg;
             gmsg = nullptr;
             ippl::finalize();
@@ -338,6 +362,11 @@ namespace {
             ippl::Comm->barrier();
             directory.reset();
         }
+        ReferencePlans& referencePlans() {
+            if (!referencePlans_m) referencePlans_m = std::make_unique<ReferencePlans>();
+            return *referencePlans_m;
+        }
+        inline static std::unique_ptr<ReferencePlans> referencePlans_m;
         int oldOrder;
         std::string oldInput;
         opalx::test::TemporaryDirectory directory;
@@ -396,8 +425,7 @@ TEST_F(DbaKvTest, AnalyticOracleIsPeriodicAndAgreesWithPublishedDbaTunes) {
 TEST_F(DbaKvTest, ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport) {
     std::string stage = "source";
     try {
-        DbaCell cell;
-        const auto source = cell.source();
+        const auto& source = referencePlans().source();
         ASSERT_TRUE(source.pass);
         ASSERT_EQ(source.segments.size(), 5u);
         const auto dispersion = bareDispersion();
@@ -417,9 +445,8 @@ TEST_F(DbaKvTest, ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport) {
         std::vector<Matrix> covariances;
         std::vector<std::array<double, 2>> tuneValues;
         for (std::size_t ns : {1u, 2u, 4u, 8u, 16u}) {
-            stage           = "plan NS=" + std::to_string(ns);
-            const auto plan = buildSpaceChargeTransportPlan(
-                    cell.lattice, cell.species, *source.pass, rayDt, cell.settings(ns), "dba-kv");
+            stage            = "plan NS=" + std::to_string(ns);
+            const auto& plan = referencePlans().plan(ns);
             EXPECT_EQ(plan.slices().size(), 5 * ns);
             EXPECT_NEAR(plan.pathLength(), cellLength, 1e-12);
             stage                = "entrance conversion NS=" + std::to_string(ns);
@@ -504,10 +531,8 @@ TEST_F(DbaKvTest, ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport) {
                 EXPECT_NEAR(first / second, 4, .1);
             }
         }
-        stage           = "finite-length scan";
-        const auto plan = buildSpaceChargeTransportPlan(
-                cell.lattice, cell.species, *source.pass, rayDt, cell.settings(64),
-                "dba-finite-length");
+        stage                      = "finite-length scan";
+        const auto& plan           = referencePlans().plan(64);
         double previousLengthError = 0;
         for (double length : {.05, .1, .2}) {
             const auto input     = sectionCovariance(initialKv(current), length);
@@ -570,14 +595,11 @@ namespace {
 
 TEST_F(DbaKvTest, OuterIterationRecoversZeroCurrentAndConvergesToIndependentKvWithNs) {
     try {
-        DbaCell cell;
-        const auto source = cell.source();
         const std::array<double, 2> eps{2e-6, 7e-6};
         const auto reference = canonicalReference(initialKv(1000));
         double previous      = 0;
         for (std::size_t ns : {2u, 4u, 8u, 16u, 32u}) {
-            const auto plan = buildSpaceChargeTransportPlan(
-                    cell.lattice, cell.species, *source.pass, rayDt, cell.settings(ns), "outer-kv");
+            const auto& plan = referencePlans().plan(ns);
             const TransverseKvMatcher matcher(plan, "DBA cell local x/y symmetry");
             const auto zero = matcher.match(0, eps);
             ASSERT_EQ(zero.status, TransverseKvMatcher::Status::Converged) << zero.message;
@@ -635,10 +657,7 @@ TEST_F(DbaKvTest, OuterIterationRecoversZeroCurrentAndConvergesToIndependentKvWi
 
 TEST_F(DbaKvTest, OuterIterationPreservesActionsAndAgreesForDifferentSeedsAndDamping) {
     try {
-        DbaCell cell;
-        const auto source = cell.source();
-        const auto plan   = buildSpaceChargeTransportPlan(
-                cell.lattice, cell.species, *source.pass, rayDt, cell.settings(8), "seeds");
+        const auto& plan = referencePlans().plan(8);
         const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
         const std::array<double, 2> eps{2e-6, 7e-6};
         const auto baseline = matcher.match(1000, eps);
@@ -697,10 +716,7 @@ TEST_F(DbaKvTest, OuterIterationKeepsPlaneActionsWhenPositivePhaseOrderIsReverse
 }
 
 TEST_F(DbaKvTest, OuterIterationRejectsInvalidInputsAndNeverPublishesUnconvergedCovariance) {
-    DbaCell cell;
-    const auto source = cell.source();
-    const auto plan   = buildSpaceChargeTransportPlan(
-            cell.lattice, cell.species, *source.pass, rayDt, cell.settings(2), "failures");
+    const auto& plan = referencePlans().plan(2);
     EXPECT_THROW((void)TransverseKvMatcher(plan, ""), OpalException);
     const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
     const std::array<double, 2> eps{2e-6, 7e-6};
@@ -771,11 +787,7 @@ TEST_F(DbaKvTest, KvIterationDoesNotEnableOverlappingElements) {
 
 TEST_F(DbaKvTest, OuterIterationChecksLowerCurrentAgainstIndependentKvInsteadOfFittingOneCurrent) {
     try {
-        DbaCell cell;
-        const auto source = cell.source();
-        const auto plan   = buildSpaceChargeTransportPlan(
-                cell.lattice, cell.species, *source.pass, rayDt, cell.settings(16),
-                "lower-current");
+        const auto& plan = referencePlans().plan(16);
         const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
         const std::array<double, 2> eps{2e-6, 7e-6};
         const auto reference = kvReference(100, .0025);

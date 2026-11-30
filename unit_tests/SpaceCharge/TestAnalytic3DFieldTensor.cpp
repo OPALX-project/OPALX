@@ -67,8 +67,11 @@ namespace opalx::spacecharge::analytic3d {
             for (unsigned i = 0; i < 3; ++i) {
                 expectRelative(result.gradient[i][i], expected);
                 EXPECT_LE(result.absoluteError[i][i], 1e-10 * std::abs(result.gradient[i][i]));
-                for (unsigned j = 0; j < 3; ++j)
-                    if (i != j) EXPECT_DOUBLE_EQ(result.gradient[i][j], 0);
+                for (unsigned j = 0; j < 3; ++j) {
+                    if (i != j) {
+                        EXPECT_DOUBLE_EQ(result.gradient[i][j], 0);
+                    }
+                }
             }
             EXPECT_GT(result.integrandEvaluations, 0u);
             EXPECT_GT(result.integrationIntervals, 0u);

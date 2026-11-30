@@ -128,7 +128,10 @@ namespace opalx::report {
                 std::filesystem::remove(path, ignored);
             }
         } cleanup{temporary};
-        std::unique_ptr<FILE, decltype(&std::fclose)> file(::fdopen(fd, "w"), &std::fclose);
+        struct FileCloser {
+            void operator()(FILE* value) const noexcept { (void)std::fclose(value); }
+        };
+        std::unique_ptr<FILE, FileCloser> file(::fdopen(fd, "w"));
         if (!file) {
             const std::string message = std::strerror(errno);
             ::close(fd);

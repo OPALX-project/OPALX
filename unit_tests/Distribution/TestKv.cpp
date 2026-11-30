@@ -10,7 +10,50 @@
 #include "Utilities/Options.h"
 
 namespace {
-    using V = Vector_t<double, 3>;
+    using V          = Vector_t<double, 3>;
+    using Projection = Kokkos::Array<Kokkos::Array<double, 6>, 6>;
+
+    // NVCC requires an accessible enclosing function for extended lambdas.
+    // Keep these kernels outside GoogleTest's private TestBody methods.
+    double localShellError(
+            const ParticleContainer_t& pc, Projection g, const OneTurnMap::Matrix& sigma) {
+        const auto r = pc.R.getView(), p = pc.P.getView();
+        const double sx = std::sqrt(sigma[0][0]), sy = std::sqrt(sigma[2][2]);
+        const double ax = sigma[1][0] / sx, bx = std::sqrt(sigma[1][1] - ax * ax);
+        const double ay = sigma[3][2] / sy, by = std::sqrt(sigma[3][3] - ay * ay);
+        double error = 0;
+        Kokkos::parallel_reduce(
+                "KV::checkShell", pc.getLocalNum(),
+                KOKKOS_LAMBDA(std::size_t i, double& worst) {
+                    const Kokkos::Array<double, 6> sample{r(i)[0], p(i)[0], r(i)[1],
+                                                          p(i)[1], r(i)[2], p(i)[2]};
+                    Kokkos::Array<double, 4> q{};
+                    for (unsigned a = 0; a < 4; ++a)
+                        for (unsigned b = 0; b < 6; ++b)
+                            q[a] += g[a][b] * sample[b];
+                    const double x = q[0] / sx, px = (q[1] - ax * x) / bx, y = q[2] / sy,
+                                 py = (q[3] - ay * y) / by;
+                    worst = Kokkos::max(worst, Kokkos::abs(x * x + px * px + y * y + py * py - 4));
+                },
+                Kokkos::Max<double>(error));
+        return error;
+    }
+
+    std::size_t localSpatialRadiusCount(
+            const ParticleContainer_t& pc, double sx, double sy, unsigned bin) {
+        const auto r      = pc.R.getView();
+        std::size_t count = 0;
+        Kokkos::parallel_reduce(
+                "KV::spatialRadius", pc.getLocalNum(),
+                KOKKOS_LAMBDA(std::size_t i, std::size_t& sum) {
+                    const double radius =
+                            (r(i)[0] * r(i)[0] / (sx * sx) + r(i)[1] * r(i)[1] / (sy * sy)) / 4;
+                    if (radius >= double(bin) / 10 && radius < double(bin + 1) / 10) ++sum;
+                },
+                count);
+        return count;
+    }
+
     class KvTest : public ::testing::Test {
     protected:
         static void SetUpTestSuite() {
@@ -103,25 +146,8 @@ TEST_F(KvTest, ShellUniformSpatialDensityAndSectionMoments) {
     for (unsigned i = 0; i < 6; ++i)
         for (unsigned j = 0; j < 6; ++j)
             g[i][j] = projection[i][j];
-    const auto r = pc->R.getView(), p = pc->P.getView();
     const double sx = std::sqrt(sigma[0][0]), sy = std::sqrt(sigma[2][2]);
-    const double ax = sigma[1][0] / sx, bx = std::sqrt(sigma[1][1] - ax * ax);
-    const double ay = sigma[3][2] / sy, by = std::sqrt(sigma[3][3] - ay * ay);
-    double shellError = 0;
-    Kokkos::parallel_reduce(
-            "KV::checkShell", pc->getLocalNum(),
-            KOKKOS_LAMBDA(std::size_t i, double& worst) {
-                const Kokkos::Array<double, 6> sample{r(i)[0], p(i)[0], r(i)[1],
-                                                      p(i)[1], r(i)[2], p(i)[2]};
-                Kokkos::Array<double, 4> q{};
-                for (unsigned a = 0; a < 4; ++a)
-                    for (unsigned b = 0; b < 6; ++b)
-                        q[a] += g[a][b] * sample[b];
-                const double x = q[0] / sx, px = (q[1] - ax * x) / bx, y = q[2] / sy,
-                             py = (q[3] - ay * y) / by;
-                worst = Kokkos::max(worst, Kokkos::abs(x * x + px * px + y * y + py * py - 4));
-            },
-            Kokkos::Max<double>(shellError));
+    double shellError = localShellError(*pc, g, sigma);
     ippl::Comm->allreduce(shellError, 1, std::greater<double>());
     EXPECT_LT(shellError, 1e-12);
     const auto expected = MatchedDistributionCovariance::compute(source, sigma, 1e-5, 2e-5);
@@ -136,15 +162,7 @@ TEST_F(KvTest, ShellUniformSpatialDensityAndSectionMoments) {
                                    / std::sqrt(expected[i][i] * expected[j][j]));
     EXPECT_LT(error, .06);  // Joint sampling fluctuations, O(N^-1/2), not numerical acceptance.
     for (unsigned bin = 0; bin < 10; ++bin) {
-        std::size_t count = 0;
-        Kokkos::parallel_reduce(
-                "KV::spatialRadius", pc->getLocalNum(),
-                KOKKOS_LAMBDA(std::size_t i, std::size_t& sum) {
-                    const double radius =
-                            (r(i)[0] * r(i)[0] / (sx * sx) + r(i)[1] * r(i)[1] / (sy * sy)) / 4;
-                    if (radius >= double(bin) / 10 && radius < double(bin + 1) / 10) ++sum;
-                },
-                count);
+        std::size_t count = localSpatialRadiusCount(*pc, sx, sy, bin);
         ippl::Comm->allreduce(count, 1, std::plus<std::size_t>());
         EXPECT_NEAR(
                 double(count) / total, .1, .004);  // More than four binomial standard deviations.

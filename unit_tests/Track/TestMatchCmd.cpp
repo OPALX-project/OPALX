@@ -52,6 +52,103 @@ namespace {
     public:
         FlaggedBeamline* line() { return fetchLine(); }
     };
+    // OpalData owns the commands/elements. Each test gets an independent setup;
+    // the fixture never shares mutable parser state across test cases.
+    struct NativeKvCommands {
+        Beam* beam;
+        NativeRing* ring;
+        CofCmd* cof;
+        MatchCmd* match;
+        NativeKvCommands() {
+            // Native six-cell DBA fixture; no input files, parser runs or field-map files.
+            // Similarity: L,R -> a*(L,R), B -> B/a, gradient -> gradient/a^2,
+            // eps_n -> a*eps_n at fixed momentum/current. Then x -> a*x, px is
+            // unchanged and coasting KV tunes are invariant. This power-of-two
+            // scale is exact; DT and all acceptance tolerances stay unchanged.
+            constexpr double scale = .25;
+            auto* data             = OpalData::getInstance();
+            beam                   = dynamic_cast<Beam*>(data->find("BEAM"))->clone("KV_BEAM");
+            data->define(beam);
+            Attributes::setPredefinedString(*beam->findAttribute("PARTICLE"), "ELECTRON");
+            Attributes::setReal(*beam->findAttribute("CHARGE"), -1);
+            Attributes::setReal(*beam->findAttribute("PC"), .2505104781131461);
+            Attributes::setReal(*beam->findAttribute("NALLOC"), 1);
+            beam->execute();
+            ring = new NativeRing;
+            ring->setOpalName("KV_RING");
+            data->define(ring);
+            using V = Vector_t<double, 3>;
+            V position(0);
+            double angle = 0;
+            const std::array<double, 5> lengths{
+                    scale * Physics::pi / 3, scale, scale * .2, scale, scale * Physics::pi / 3};
+            const double rigidity = beam->getReference().getP() / Physics::c;
+            for (unsigned cell = 0; cell < 6; ++cell)
+                for (unsigned body = 0; body < 5; ++body) {
+                    std::shared_ptr<ElementBase> element;
+                    const auto name = "C" + std::to_string(cell) + "B" + std::to_string(body);
+                    const CoordinateSystemTrafo pose(
+                            position, Quaternion(std::cos(angle / 2), 0, std::sin(angle / 2), 0));
+                    if (body == 0 || body == 4) {
+                        auto bend           = std::make_shared<SBendRep>(name);
+                        bend->getGeometry() = Geometry::makeSBend(lengths[body], .5 / scale);
+                        bend->setFullGap(0);
+                        bend->setFringeIntegral(0);
+                        bend->setFieldComponents({rigidity / (2 * scale)}, {});
+                        element           = bend;
+                        const double turn = lengths[body] / (2 * scale);
+                        position += pose.rotateFrom(
+                                V(2 * scale * (std::cos(turn) - 1), 0, 2 * scale * std::sin(turn)));
+                        angle += turn;
+                    } else {
+                        if (body == 2) {
+                            auto quad           = std::make_shared<MultipoleRep>(name);
+                            quad->getGeometry() = Geometry::makeStraight(lengths[body]);
+                            quad->setNormalComponent(1, rigidity * 2.84 / (scale * scale));
+                            element = quad;
+                        } else {
+                            auto drift           = std::make_shared<DriftRep>(name);
+                            drift->getGeometry() = Geometry::makeStraight(lengths[body]);
+                            element              = drift;
+                        }
+                        position += pose.rotateFrom(V(0, 0, lengths[body]));
+                    }
+                    element->setAperture(ApertureType::RECTANGULAR, {scale * .05, scale * .05, 1});
+                    element->setCSTrafoGlobal2Local(pose);
+                    element->fixPosition();
+                    ring->line()->push_back(FlaggedElmPtr(ElmPtr(element)));
+                }
+            cof = dynamic_cast<CofCmd*>(data->find("COF"))->clone("KV_ORBIT");
+            data->define(cof);
+            Attributes::setString(*cof->findAttribute("LINE"), "KV_RING");
+            Attributes::setString(*cof->findAttribute("BEAM"), "KV_BEAM");
+            Attributes::setReal(*cof->findAttribute("DT"), 1.25e-11);
+            Attributes::setReal(*cof->findAttribute("MAXPATH"), scale * 35);
+            Attributes::setPredefinedString(*cof->findAttribute("TIMEINTEGRATOR"), "DOP853");
+            Attributes::setRealArray(
+                    *cof->findAttribute("SECTION"),
+                    {-scale * .5179491924311226, 0, scale * 1.4330127018922192, -Physics::pi / 6, 0,
+                     0});
+            Attributes::setRealArray(
+                    *cof->findAttribute("FDSTEP"),
+                    {scale * 3e-5, .014707103299124946, scale * 3e-5, .014707103299124946});
+            Attributes::setRealArray(
+                    *cof->findAttribute("SCALES"),
+                    {scale, 490.23677597553325, scale, 490.23677597553325});
+            cof->execute();
+            match = dynamic_cast<MatchCmd*>(data->find("MATCH"))->clone("KV_MATCH");
+            data->define(match);
+            Attributes::setString(*match->findAttribute("ORBIT"), "KV_ORBIT");
+            Attributes::setPredefinedString(*match->findAttribute("SPACECHARGE"), "KV");
+            Attributes::setReal(*match->findAttribute("CURRENT"), 1000);
+            Attributes::setRealArray(
+                    *match->findAttribute("EMITTANCES_N"), {scale * 2e-6, scale * 7e-6});
+            Attributes::setRealArray(
+                    *match->findAttribute("FDSTEP"),
+                    {scale * 1e-3, 1e-3, scale * 1e-3, 1e-3, scale * 1e-3, 1e-3});
+            Attributes::setReal(*match->findAttribute("NS"), 2);
+        }
+    };
 }  // namespace
 
 TEST_F(MatchCommandTest, RegistrationAttributesAndUnexecutedClones) {
@@ -202,82 +299,12 @@ TEST_F(MatchCommandTest, MomentsSourceRejectsDelayedEmissionOffsetsAndImagePlane
     }
 }
 
-TEST_F(MatchCommandTest, CoastingKvUsesRetainedCofSnapshotAndPublishesOnlyConvergedValues) {
+TEST_F(MatchCommandTest, CoastingKvPreservesRetainedCofSnapshot) {
     try {
-        // Native six-cell DBA fixture; no input files, parser runs or field-map files.
-        auto* data = OpalData::getInstance();
-        auto* beam = dynamic_cast<Beam*>(data->find("BEAM"))->clone("KV_BEAM");
-        data->define(beam);
-        Attributes::setPredefinedString(*beam->findAttribute("PARTICLE"), "ELECTRON");
-        Attributes::setReal(*beam->findAttribute("CHARGE"), -1);
-        Attributes::setReal(*beam->findAttribute("PC"), .2505104781131461);
-        Attributes::setReal(*beam->findAttribute("NALLOC"), 1);
-        beam->execute();
-        auto* ring = new NativeRing;
-        ring->setOpalName("KV_RING");
-        data->define(ring);
-        using V = Vector_t<double, 3>;
-        V position(0);
-        double angle = 0;
-        const std::array<double, 5> lengths{Physics::pi / 3, 1, .2, 1, Physics::pi / 3};
-        const double rigidity = beam->getReference().getP() / Physics::c;
-        for (unsigned cell = 0; cell < 6; ++cell)
-            for (unsigned body = 0; body < 5; ++body) {
-                std::shared_ptr<ElementBase> element;
-                const auto name = "C" + std::to_string(cell) + "B" + std::to_string(body);
-                const CoordinateSystemTrafo pose(
-                        position, Quaternion(std::cos(angle / 2), 0, std::sin(angle / 2), 0));
-                if (body == 0 || body == 4) {
-                    auto bend           = std::make_shared<SBendRep>(name);
-                    bend->getGeometry() = Geometry::makeSBend(lengths[body], .5);
-                    bend->setFullGap(0);
-                    bend->setFringeIntegral(0);
-                    bend->setFieldComponents({rigidity / 2}, {});
-                    element           = bend;
-                    const double turn = lengths[body] / 2;
-                    position += pose.rotateFrom(V(2 * (std::cos(turn) - 1), 0, 2 * std::sin(turn)));
-                    angle += turn;
-                } else {
-                    if (body == 2) {
-                        auto quad           = std::make_shared<MultipoleRep>(name);
-                        quad->getGeometry() = Geometry::makeStraight(lengths[body]);
-                        quad->setNormalComponent(1, rigidity * 2.84);
-                        element = quad;
-                    } else {
-                        auto drift           = std::make_shared<DriftRep>(name);
-                        drift->getGeometry() = Geometry::makeStraight(lengths[body]);
-                        element              = drift;
-                    }
-                    position += pose.rotateFrom(V(0, 0, lengths[body]));
-                }
-                element->setAperture(ApertureType::RECTANGULAR, {.05, .05, 1});
-                element->setCSTrafoGlobal2Local(pose);
-                element->fixPosition();
-                ring->line()->push_back(FlaggedElmPtr(ElmPtr(element)));
-            }
-        auto* cof = dynamic_cast<CofCmd*>(data->find("COF"))->clone("KV_ORBIT");
-        data->define(cof);
-        Attributes::setString(*cof->findAttribute("LINE"), "KV_RING");
-        Attributes::setString(*cof->findAttribute("BEAM"), "KV_BEAM");
-        Attributes::setReal(*cof->findAttribute("DT"), 1.25e-11);
-        Attributes::setReal(*cof->findAttribute("MAXPATH"), 35);
-        Attributes::setPredefinedString(*cof->findAttribute("TIMEINTEGRATOR"), "DOP853");
-        Attributes::setRealArray(
-                *cof->findAttribute("SECTION"),
-                {-.5179491924311226, 0, 1.4330127018922192, -Physics::pi / 6, 0, 0});
-        Attributes::setRealArray(
-                *cof->findAttribute("FDSTEP"),
-                {3e-5, .014707103299124946, 3e-5, .014707103299124946});
-        Attributes::setRealArray(
-                *cof->findAttribute("SCALES"), {1, 490.23677597553325, 1, 490.23677597553325});
-        ASSERT_NO_THROW(cof->execute());
-        auto* match = dynamic_cast<MatchCmd*>(data->find("MATCH"))->clone("KV_MATCH");
-        data->define(match);
-        Attributes::setString(*match->findAttribute("ORBIT"), "KV_ORBIT");
-        Attributes::setPredefinedString(*match->findAttribute("SPACECHARGE"), "KV");
-        Attributes::setReal(*match->findAttribute("CURRENT"), 1000);
-        Attributes::setRealArray(*match->findAttribute("EMITTANCES_N"), {2e-6, 7e-6});
-        Attributes::setReal(*match->findAttribute("NS"), 2);
+        const NativeKvCommands commands;
+        auto* beam  = commands.beam;
+        auto* ring  = commands.ring;
+        auto* match = commands.match;
         ASSERT_NO_THROW(match->execute());
         const auto first = MatchCmd::findResult("KV_MATCH");
         ASSERT_TRUE(first.kv);
@@ -295,12 +322,25 @@ TEST_F(MatchCommandTest, CoastingKvUsesRetainedCofSnapshotAndPublishesOnlyConver
         EXPECT_DOUBLE_EQ(low, high);
         // Mutate both the parser lattice and BEAM after COF. The retained prepared
         // occurrences/species must remain independent, not merely their result matrix.
-        ring->line()->front().getElement()->getGeometry().setElementLength(.9 * Physics::pi / 3);
+        auto& geometry = ring->line()->front().getElement()->getGeometry();
+        geometry.setElementLength(.9 * geometry.getElementLength());
         Attributes::setReal(*beam->findAttribute("PC"), .3);
         ASSERT_NO_THROW(match->execute());
         const auto second = MatchCmd::findResult("KV_MATCH");
         EXPECT_EQ(first.transverse.covariance, second.transverse.covariance);
         EXPECT_EQ(first.kv->matrix, second.kv->matrix);
+    } catch (const OpalException& error) {
+        FAIL() << error.where() << ": " << error.what();
+    }
+}
+
+TEST_F(MatchCommandTest, CoastingKvFailedRerunsInvalidateResults) {
+    try {
+        const NativeKvCommands commands;
+        auto* match = commands.match;
+        auto* cof   = commands.cof;
+        ASSERT_NO_THROW(match->execute());
+        ASSERT_TRUE(MatchCmd::findResult("KV_MATCH").kv);
         Attributes::setReal(*match->findAttribute("CURRENT"), -1);
         EXPECT_THROW(match->execute(), OpalException);
         EXPECT_THROW(MatchCmd::findResult("KV_MATCH"), OpalException);
@@ -308,6 +348,9 @@ TEST_F(MatchCommandTest, CoastingKvUsesRetainedCofSnapshotAndPublishesOnlyConver
         Attributes::setReal(*match->findAttribute("MAXIT"), 1);
         EXPECT_THROW(match->execute(), OpalException);
         EXPECT_THROW(MatchCmd::findResult("KV_MATCH"), OpalException);
+        // A valid but short search bound fails inside rank-zero tracking, retaining
+        // the error-broadcast/invalidation check without another full orbit solve.
+        Attributes::setReal(*cof->findAttribute("MAXPATH"), .01);
         EXPECT_THROW(cof->execute(), OpalException);
         EXPECT_THROW(CofCmd::findOptics("KV_ORBIT"), OpalException);
         EXPECT_THROW(match->execute(), OpalException);
