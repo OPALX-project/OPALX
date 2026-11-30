@@ -74,6 +74,10 @@ public:
     }
 
 private:
+    friend struct LatticeConfiguration;
+    // Plain-memory identity shared by immutable copies. Launch snapshots pin the
+    // token, not the Kokkos grid, so identities cannot be reused across COF reruns.
+    std::shared_ptr<const char> identity_m = std::make_shared<const char>(0);
     explicit CyclotronSectorFieldMap(const std::string& filename);
 };
 #endif

@@ -460,6 +460,8 @@ void TrackRun::execute() {
     }
 
     // MOMENTS validation precedes output/container allocation and all sampling.
+    if (Track::block->initialOrbit)
+        Track::block->initialOrbit->validateLattice(*Track::block->use->fetchLine());
     matchedSampling_m.reset();
     for (const auto& sources : emissionSourcesLists)
         for (const auto* source : sources) {

@@ -212,6 +212,7 @@ public:
     }
 
 private:
+    friend struct LatticeConfiguration;  // COF/TRACK configuration comparison.
     Geometry geometry;
     std::shared_ptr<const CyclotronSectorFieldMap> map;
     Kokkos::View<CyclotronTrimCoil*> coils;

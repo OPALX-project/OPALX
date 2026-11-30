@@ -4,12 +4,18 @@
 #include <limits>
 #include <vector>
 #include "../TemporaryDirectory.h"
+#include "AbsBeamline/EndFieldModel/AsymmetricEnge.h"
 #include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
+#include "AbsBeamline/EndFieldModel/Tanh.h"
+#include "AbsBeamline/ScalingFFAMagnet.h"
 #include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
+#include "BeamlineCore/MultipoleRep.h"
+#include "BeamlineCore/RBendRep.h"
 #include "BeamlineCore/SBendRep.h"
 #include "Distribution/Distribution.h"
 #include "Ippl.h"
+#include "Lines/EmissionSourceList.h"
 #include "Lines/Ring.h"
 #include "OpalConfigure/Configure.h"
 #include "OpalParser/FileStream.h"
@@ -20,6 +26,7 @@
 #include "Track/CofCmd.h"
 #include "Track/MatchCmd.h"
 #include "Track/MatchedSource.h"
+#include "Track/TrackCmd.h"
 #include "Utilities/ResultJson.h"
 #include "Utility/Inform.h"
 #include "gtest/gtest.h"
@@ -456,8 +463,12 @@ TEST_F(MatchCommandTest, CoastingKvPreservesRetainedCofSnapshot) {
         EXPECT_DOUBLE_EQ(low, high);
         // Mutate both the parser lattice and BEAM after COF. The retained prepared
         // occurrences/species must remain independent, not merely their result matrix.
+        ASSERT_NO_THROW(first.source.launch.validateLattice(*ring->line()));
+        ring->prepareForTracking();  // Cloning occurrences is not a lattice edit.
+        ASSERT_NO_THROW(first.source.launch.validateLattice(*ring->line()));
         auto& geometry = ring->line()->front().getElement()->getGeometry();
         geometry.setElementLength(.9 * geometry.getElementLength());
+        EXPECT_THROW(first.source.launch.validateLattice(*ring->line()), OpalException);
         Attributes::setReal(*beam->findAttribute("PC"), .3);
         ASSERT_NO_THROW(executeCommand(*match));
         const auto second = MatchCmd::findResult("KV_MATCH");
@@ -510,4 +521,208 @@ TEST_F(MatchCommandTest, CoastingKvFailedRerunsInvalidateResults) {
     } catch (const OpalException& error) {
         FAIL() << error.where() << ": " << error.what();
     }
+}
+
+TEST_F(MatchCommandTest, TrackRejectsSameNameLatticeEditsBeforeAllocating) {
+    try {
+        const NativeKvCommands commands;
+        auto* data  = OpalData::getInstance();
+        auto* match = dynamic_cast<MatchCmd*>(data->find("MATCH"))->clone("ZERO_MATCH");
+        data->define(match);
+        Attributes::setString(*match->findAttribute("ORBIT"), "KV_ORBIT");
+        Attributes::setRealArray(*match->findAttribute("MODEEMITTANCES_N"), {1e-6, 2e-6});
+        executeCommand(*match);
+        const auto accepted = MatchCmd::findResult("ZERO_MATCH");
+        auto* distribution =
+                dynamic_cast<Distribution*>(data->find("DISTRIBUTION"))->clone("SHAPE");
+        data->define(distribution);
+        Attributes::setPredefinedString(*distribution->findAttribute("TYPE"), "MULTIVARIATEGAUSS");
+        Attributes::setString(*distribution->findAttribute("MOMENTS"), "ZERO_MATCH");
+        Attributes::setReal(*distribution->findAttribute("NPARTDIST"), 4);
+        Attributes::setReal(*distribution->findAttribute("SIGMAZ"), .001);
+        Attributes::setReal(*distribution->findAttribute("SIGMAPZ"), .002);
+        auto* source = dynamic_cast<EmissionSource*>(data->find("EMISSIONSOURCE"))->clone("SOURCE");
+        data->define(source);
+        Attributes::setString(*source->findAttribute("DISTRIBUTION"), "SHAPE");
+        auto* sources = dynamic_cast<EmissionSourceList*>(data->find("EMISSIONSOURCELIST"))
+                                ->clone("SOURCES");
+        data->define(sources);
+        StringStream input("=(SOURCE)");
+        SimpleStatement statement("TestMatchCmd", 1);
+        for (Token token = input.readToken(); !token.isEOF(); token = input.readToken())
+            statement.append(token);
+        statement.start();
+        sources->parse(statement);
+        Attributes::setString(*commands.beam->findAttribute("SOURCES"), "SOURCES");
+        std::unique_ptr<TrackCmd> track(
+                dynamic_cast<TrackCmd*>(data->find("TRACK"))->clone("TRY_TRACK"));
+        Attributes::setString(*track->findAttribute("LINE"), "KV_RING");
+        Attributes::setString(*track->findAttribute("BEAM"), "KV_BEAM");
+        auto* bend = dynamic_cast<SBend*>(commands.ring->line()->front().getElement());
+        ASSERT_NE(bend, nullptr);
+        const double field = bend->getB();
+        bend->setB(field * 1.01);
+        try {
+            track->execute();
+            FAIL() << "TRACK accepted stale MOMENTS";
+        } catch (const OpalException& error) {
+            EXPECT_NE(error.what().find("fresh COF and MATCH"), std::string::npos);
+        }
+        EXPECT_FALSE(data->hasBunchAllocated());
+        // Restoring exactly the captured lattice restores compatibility; the
+        // immutable result itself remains available for diagnostics throughout.
+        bend->setB(field);
+        EXPECT_NO_THROW(accepted.source.launch.validateLattice(*commands.ring->line()));
+        bend->setFieldComponents({field, -.1, .03}, {.01, .02, .04});
+        EXPECT_THROW(accepted.source.launch.validateLattice(*commands.ring->line()), OpalException);
+        // A fresh capture belongs to the new configuration, never the old one.
+        auto fresh = accepted.source.launch;
+        fresh.captureLattice(*commands.ring->line());
+        EXPECT_NO_THROW(fresh.validateLattice(*commands.ring->line()));
+        EXPECT_THROW(accepted.source.launch.validateLattice(*commands.ring->line()), OpalException);
+        // Refreshing COF/MATCH on the edited ring yields a compatible handoff.
+        bend->setFieldComponents({field, -.4 * field}, {});
+        bend->setAperture(ApertureType::RECTANGULAR, {.014, .014, 1});
+        executeCommand(*commands.cof);
+        executeCommand(*match);
+        EXPECT_NO_THROW(
+                MatchCmd::findResult("ZERO_MATCH")
+                        .source.launch.validateLattice(*commands.ring->line()));
+    } catch (const OpalException& error) {
+        FAIL() << error.where() << ": " << error.what();
+    }
+}
+
+TEST_F(MatchCommandTest, LatticeHandoffIncludesNestedPlacementApertureAndMemberOrder) {
+    FlaggedBeamline line("R");
+    line.setBeamlineMembership(BeamlineTopology::RING, "R");
+    auto nested         = std::make_shared<FlaggedBeamline>("CELL");
+    auto bend           = std::make_shared<SBendRep>("B");
+    bend->getGeometry() = Geometry::makeSBend(1., .2);
+    bend->setFieldComponents({.2, .03, .004}, {.01, .002});
+    auto multipole = std::make_shared<MultipoleRep>("Q");
+    multipole->getGeometry().setElementLength(.3);
+    multipole->setNormalComponent(1, .1);
+    nested->push_back(FlaggedElmPtr(ElmPtr(bend)));
+    nested->push_back(FlaggedElmPtr(ElmPtr(multipole)));
+    line.push_back(FlaggedElmPtr(ElmPtr(nested)));
+    ClosedOrbitInitialState snapshot;
+    const auto rejectsEdit = [&](auto edit, auto restore) {
+        snapshot.captureLattice(line);
+        edit();
+        EXPECT_THROW(snapshot.validateLattice(line), OpalException);
+        restore();
+        EXPECT_NO_THROW(snapshot.validateLattice(line));
+    };
+    rejectsEdit(
+            [&] {
+                line.setOrigin3D({.01, 0, 0});
+            },
+            [&] {
+                line.setOrigin3D({0, 0, 0});
+            });
+    rejectsEdit(
+            [&] {
+                nested->setRelativeFlag(true);
+            },
+            [&] {
+                nested->setRelativeFlag(false);
+            });
+    rejectsEdit(
+            [&] {
+                bend->setMisalignment(CoordinateSystemTrafo({.001, 0, 0}, Quaternion()));
+            },
+            [&] {
+                bend->setMisalignment(CoordinateSystemTrafo());
+            });
+    const auto aperture = bend->getAperture();
+    rejectsEdit(
+            [&] {
+                bend->setAperture(ApertureType::RECTANGULAR, {.02, .03});
+            },
+            [&] {
+                bend->setAperture(aperture.first, aperture.second);
+            });
+    rejectsEdit(
+            [&] {
+                bend->getGeometry().setEntranceAngle(.1);
+            },
+            [&] {
+                bend->getGeometry().setEntranceAngle(0);
+            });
+    const double originalGap = 0;
+    bend->setFullGap(originalGap);
+    rejectsEdit(
+            [&] {
+                bend->setFullGap(.02);
+            },
+            [&] {
+                bend->setFullGap(originalGap);
+            });
+    rejectsEdit(
+            [&] {
+                multipole->setSkewComponent(0, .01);
+            },
+            [&] {
+                multipole->setSkewComponent(0, 0);
+            });
+    rejectsEdit(
+            [&] {
+                nested->front().setReflectionFlag(true);
+            },
+            [&] {
+                nested->front().setReflectionFlag(false);
+            });
+    rejectsEdit(
+            [&] {
+                nested->reverse();
+            },
+            [&] {
+                nested->reverse();
+            });
+    snapshot.captureLattice(line);
+    nested->front().setElement(bend->clone());
+    EXPECT_NO_THROW(snapshot.validateLattice(line));  // Equal values, different ownership.
+    auto* replaced = dynamic_cast<SBend*>(nested->front().getElement());
+    replaced->setFieldComponents({.2, .03, .005}, {.01, .002});
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);  // Same name, changed sextupole.
+}
+
+TEST_F(MatchCommandTest, LatticeHandoffIncludesRectangularBendsAndBothEndFieldEdges) {
+    FlaggedBeamline line("R");
+    auto bend           = std::make_shared<RBendRep>("B");
+    bend->getGeometry() = Geometry::makeRBend(.4, .1);
+    bend->setFieldComponents({.2, .03}, {.01});
+    line.push_back(FlaggedElmPtr(ElmPtr(bend)));
+    ClosedOrbitInitialState snapshot;
+    snapshot.captureLattice(line);
+    bend->setFringeIntegral(.6);
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);
+    snapshot.captureLattice(line);
+    EXPECT_NO_THROW(snapshot.validateLattice(line));
+    auto ffa = std::make_shared<ScalingFFAMagnet>("FFA");
+    ffa->setR0(2.);
+    auto endField = std::make_shared<endfieldmodel::AsymmetricEnge>(
+            std::vector<double>{0, 1}, .1, .01, std::vector<double>{0, 1}, .2, .02);
+    ffa->setEndField(endField);
+    line.push_back(FlaggedElmPtr(ElmPtr(ffa)));
+    snapshot.captureLattice(line);
+    // Exit parameters must be included independently of the entrance parameters.
+    endField->setX0End(.21);
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);
+    endField->setX0End(.2);
+    EXPECT_NO_THROW(snapshot.validateLattice(line));
+    ffa->setDipoleConstant(.9);
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);
+    ffa->setEndField(std::make_shared<endfieldmodel::Tanh>(.1, .01, 2));
+    snapshot.captureLattice(line);
+    EXPECT_NO_THROW(snapshot.validateLattice(line));
+    ffa->getEndField()->rescale(1.1);
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);
+    const auto manager = endfieldmodel::EndFieldModelManager::getEFMManager();
+    manager->setEndFieldModel("review-profile", std::make_shared<endfieldmodel::Tanh>(.1, .01, 2));
+    ffa->setEndFieldName("review-profile");
+    snapshot.captureLattice(line);
+    manager->setEndFieldModel("review-profile", std::make_shared<endfieldmodel::Tanh>(.1, .02, 2));
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);
 }

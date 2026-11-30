@@ -239,6 +239,7 @@ void TrackCmd::execute() {
             matchedMoments     = MatchCmd::findResult(matchedMomentsName);
             if (!selectedBeam->hasExplicitEnergy())
                 throw OpalException("MOMENTS", "BEAM requires explicit energy.");
+            matchedMoments->source.launch.validateLattice(*theLineToTrack->fetchLine());
             matchedMoments->source.launch.validate(
                     theLineToTrack->getOpalName(), selectedBeam->getParticleName(),
                     selectedBeam->getReference());
@@ -305,6 +306,7 @@ void TrackCmd::execute() {
         }
         if (!beam->hasExplicitEnergy())
             throw OpalException("INITIALORBIT", "BEAM must specify the same energy as COF.");
+        initial.validateLattice(*theLineToTrack->fetchLine());
         initial.validate(
                 theLineToTrack->getOpalName(), beam->getParticleName(), beam->getReference());
         if (!itsAttr[T0].defaultUsed() && t0 != initial.time)

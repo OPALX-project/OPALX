@@ -10,11 +10,13 @@
 #include "../TemporaryDirectory.h"
 #include "AbsBeamline/CyclotronSector.h"
 #include "AbstractObjects/OpalData.h"
+#include "Algorithms/ClosedOrbitInitialState.h"
 #include "Algorithms/DefaultVisitor.h"
 #include "Algorithms/ExternalFieldRayTracker.h"
 #include "Algorithms/OrbitThreaderDiagnostics.h"
 #include "BeamlineGeometry/Geometry.h"
 #include "Beamlines/Beamline.h"
+#include "Beamlines/FlaggedBeamline.h"
 #include "Elements/OpalBeamline.h"
 #include "Ippl.h"
 #include "PartBunch/PartBunch.h"
@@ -264,4 +266,51 @@ TEST_F(CyclotronMapCellsTest, ReverseTransportAndMpiRanksAgree) {
     MPI_Allreduce(local.data(), minimum.data(), local.size(), MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
     MPI_Allreduce(local.data(), maximum.data(), local.size(), MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
     EXPECT_EQ(minimum, maximum);
+}
+
+TEST_F(CyclotronMapCellsTest, CofHandoffRejectsChangedScaleAndTrimCoilsButAcceptsClones) {
+    FlaggedBeamline line("R");
+    auto sector = std::make_shared<CyclotronSector>("S");
+    sector->configure(map, 8, -.05, .05, 1, {});
+    line.push_back(FlaggedElmPtr(ElmPtr(sector)));
+    ClosedOrbitInitialState snapshot;
+    snapshot.captureLattice(line);
+    line.front().setElement(sector->clone());
+    EXPECT_NO_THROW(snapshot.validateLattice(line));
+    auto* live = dynamic_cast<CyclotronSector*>(line.front().getElement());
+    live->configure(map, 8, -.05, .05, 1.01, {});
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);
+    live->configure(map, 8, -.05, .05, 1, {});
+    EXPECT_NO_THROW(snapshot.validateLattice(line));
+    live->configure(map, 8, -.05, .05, 1, {{1.1, 1.3, .01, 20.}});
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);
+    snapshot.captureLattice(line);
+    EXPECT_NO_THROW(snapshot.validateLattice(line));
+}
+
+TEST_F(CyclotronMapCellsTest, CofMapIdentitySurvivesReloadWithoutPinningDeviceStorage) {
+    const auto source = directory.path() / ("map-" + std::to_string(ippl::Comm->rank()) + ".dat");
+    const auto reload =
+            directory.path() / ("reload-" + std::to_string(ippl::Comm->rank()) + ".dat");
+    std::filesystem::copy_file(source, reload);
+    FlaggedBeamline line("R");
+    ClosedOrbitInitialState snapshot;
+    std::weak_ptr<const CyclotronSectorFieldMap> previous;
+    {
+        const auto loaded = CyclotronSectorFieldMap::read(reload.string());
+        previous          = loaded;
+        auto sector       = std::make_shared<CyclotronSector>("S");
+        sector->configure(loaded, 8, -.05, .05, 1, {});
+        line.push_back(FlaggedElmPtr(ElmPtr(sector)));
+        snapshot.captureLattice(line);
+    }
+    line.clear();
+    EXPECT_TRUE(previous.expired());  // Value snapshots retain no Kokkos grid.
+    auto sector = std::make_shared<CyclotronSector>("S");
+    sector->configure(CyclotronSectorFieldMap::read(reload.string()), 8, -.05, .05, 1, {});
+    line.push_back(FlaggedElmPtr(ElmPtr(sector)));
+    // A new load needs a fresh COF even if its allocator reuses an old address.
+    EXPECT_THROW(snapshot.validateLattice(line), OpalException);
+    snapshot.captureLattice(line);
+    EXPECT_NO_THROW(snapshot.validateLattice(line));
 }

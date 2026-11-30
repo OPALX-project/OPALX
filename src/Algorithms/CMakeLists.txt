@@ -10,6 +10,7 @@ set (_SRCS
     PassiveRingProbe.cpp
     CyclotronProbeRecorder.cpp
     OneTurnMap.cpp
+    ClosedOrbitInitialState.cpp
     ClosedOrbitSolver.cpp
     MatchedCovariance.cpp
     MatchedDistributionCovariance.cpp

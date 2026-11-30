@@ -553,7 +553,8 @@ namespace {
         int rank = 0;
         MPI_Comm_rank(MPI_COMM_WORLD, &rank);
         ClosedOrbitOptics snapshot;
-        auto& state      = snapshot.launch;
+        auto& state = snapshot.launch;
+        state.captureLattice(*sequence.fetchLine());
         snapshot.command = s.commandName;
         snapshot.scales  = s.solver.scales;
         state.section    = c.section;
