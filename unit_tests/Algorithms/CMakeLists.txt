@@ -15,9 +15,32 @@ add_opalx_test(TestSpaceChargeMap USE_GTEST_MAIN LABELS tps)
 add_opalx_test(TestSpaceChargeTransport USE_GTEST_MAIN LABELS tps)
 add_opalx_test(TestSpaceChargeTransportMPI SOURCES TestSpaceChargeTransport.cpp
                NUM_PROCS 2 USE_GTEST_MAIN LABELS tps)
-add_opalx_test(TestDbaKvSpaceCharge USE_GTEST_MAIN LABELS tps)
+# Keep each independent numerical study bounded in Debug. Every GTest case
+# runs exactly once per rank count through the standard test helper/launcher.
+# Reserve two CPU slots per rank for the host/OpenMP work; CTest otherwise counts
+# a two-rank job as one slot and oversubscribes concurrent numerical studies.
+set(_dba_studies
+    ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport
+    FiniteBunchLengthConvergesToKvReference
+    OuterIterationRecoversZeroCurrentAndConvergesToIndependentKvWithNs
+    OuterIterationConvergesToIndependentKvAtFineResolution
+    OuterIterationPreservesActionsAndAgreesForDifferentSeedsAndDamping
+    OuterIterationKeepsPlaneActionsWhenPositivePhaseOrderIsReversed)
+list(TRANSFORM _dba_studies PREPEND "DbaKvTest." OUTPUT_VARIABLE _dba_exclude)
+list(JOIN _dba_exclude ":" _dba_exclude)
+add_opalx_test(TestDbaKvSpaceCharge USE_GTEST_MAIN LABELS tps
+               ARGS --gtest_filter=-${_dba_exclude} PROPERTIES PROCESSORS 2)
 add_opalx_test(TestDbaKvSpaceChargeMPI SOURCES TestDbaKvSpaceCharge.cpp
-               NUM_PROCS 2 USE_GTEST_MAIN LABELS tps)
+               NUM_PROCS 2 USE_GTEST_MAIN LABELS tps ARGS --gtest_filter=-${_dba_exclude}
+               PROPERTIES PROCESSORS 4)
+foreach(_study IN LISTS _dba_studies)
+  add_opalx_test(TestDbaKvSpaceCharge_${_study} SOURCES TestDbaKvSpaceCharge.cpp
+                 USE_GTEST_MAIN LABELS tps ARGS --gtest_filter=DbaKvTest.${_study}
+                 PROPERTIES PROCESSORS 2)
+  add_opalx_test(TestDbaKvSpaceCharge_${_study}MPI SOURCES TestDbaKvSpaceCharge.cpp
+                 NUM_PROCS 2 USE_GTEST_MAIN LABELS tps ARGS --gtest_filter=DbaKvTest.${_study}
+                 PROPERTIES PROCESSORS 4)
+endforeach()
 add_opalx_test(TestSpaceChargeMapMPI SOURCES TestSpaceChargeMap.cpp
                NUM_PROCS 2 USE_GTEST_MAIN LABELS tps)
 add_opalx_test(TestTpsLinearTransferMapMPI SOURCES TestTpsLinearTransferMap.cpp

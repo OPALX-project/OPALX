@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -47,21 +48,27 @@ namespace {
     constexpr double restEV = Physics::m_e * 1e9;
     constexpr double momentumEV = 250510478.1131461;
     constexpr double u0         = momentumEV / restEV;
-    constexpr double ex = 2e-6 / u0, ey = 7e-6 / u0;
+    // Exact geometric similarity: s,x,y,z -> a*(s,x,y,z), slopes/current unchanged,
+    // B -> B/a, gradients -> gradients/a^2, eps_n -> a*eps_n. The independent
+    // reference is scaled identically, preserving tunes, relative errors and every
+    // NS/profile/current check. DT and all acceptance tolerances remain unchanged.
+    constexpr double latticeScale = 1. / 16;
+    constexpr double ex = latticeScale * 2e-6 / u0, ey = latticeScale * 7e-6 / u0;
     constexpr double rayDt = 1.25e-11;
     const double gamma0 = std::hypot(1., u0), beta0 = u0 / gamma0;
-    const double cellLength = 2 * Physics::pi / 3 + 2.2;
+    const double cellLength = latticeScale * (2 * Physics::pi / 3 + 2.2);
     const double perveancePerAmp =
             2 / (4 * Physics::pi * Physics::epsilon_0 * restEV * Physics::c * u0 * u0 * u0);
     struct Body {
         double length, kx, ky;
     };
     const std::array<Body, 5> bodies{
-            {{Physics::pi / 3, .25, 0},
-             {1, 0, 0},
-             {.2, -2.84, 2.84},
-             {1, 0, 0},
-             {Physics::pi / 3, .25, 0}}};
+            {{latticeScale * Physics::pi / 3, .25 / (latticeScale * latticeScale), 0},
+             {latticeScale, 0, 0},
+             {latticeScale * .2, -2.84 / (latticeScale * latticeScale),
+              2.84 / (latticeScale * latticeScale)},
+             {latticeScale, 0, 0},
+             {latticeScale * Physics::pi / 3, .25 / (latticeScale * latticeScale), 0}}};
 
     Map2 multiply(const Map2& a, const Map2& b) {
         return {a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2],
@@ -90,8 +97,8 @@ namespace {
             const double prime = m[2] * d[0] + m[3] * d[1];
             d                  = {x, prime};
             if (i == 0 || i == 4) {
-                d[0] += 2 * (1 - std::cos(body.length / 2));
-                d[1] += std::sin(body.length / 2);
+                d[0] += 2 * latticeScale * (1 - std::cos(body.length / (2 * latticeScale)));
+                d[1] += std::sin(body.length / (2 * latticeScale));
             }
         }
         return d;
@@ -109,15 +116,15 @@ namespace {
                 result[2 * plane]    = std::sqrt(epsilon * m[1] / std::sin(mu));
             }
         } else if (current == 100) {
-            result[0] = 0.00017890858496532897;
-            result[2] = 0.00015871655748729154;
+            result[0] = latticeScale * 0.00017890858496532897;
+            result[2] = latticeScale * 0.00015871655748729154;
         } else {
             // Independent periodic Newton/RK4 reference, 1000 A. The palindromic
             // B-D-Q-D-B cell has zero envelope slopes at its symmetry plane.
             // Recheck periodicity below instead of trusting these widths alone.
             EXPECT_EQ(current, 1000);
-            result[0] = 0.00019084142420679767;
-            result[2] = 0.00016073224414622726;
+            result[0] = latticeScale * 0.00019084142420679767;
+            result[2] = latticeScale * 0.00016073224414622726;
         }
         result[4] = result[7] = result[8] = result[11] = 1;
         return result;
@@ -157,7 +164,8 @@ namespace {
     KvState kvReference(double current, double maximumStep) {
         auto s = initialKv(current);
         for (const auto& body : bodies) {
-            const unsigned count = static_cast<unsigned>(std::ceil(body.length / maximumStep));
+            const unsigned count =
+                    static_cast<unsigned>(std::ceil(body.length / (latticeScale * maximumStep)));
             for (unsigned i = 0; i < count; ++i)
                 s = rk4(s, body, current, body.length / count);
         }
@@ -238,27 +246,30 @@ namespace {
                 const CoordinateSystemTrafo pose(
                         position, Quaternion(std::cos(angle / 2), 0, std::sin(angle / 2), 0));
                 const auto place = [&](auto& element) {
-                    element.setAperture(ApertureType::RECTANGULAR, {1, .2, 1});
+                    element.setAperture(
+                            ApertureType::RECTANGULAR, {latticeScale, .2 * latticeScale, 1});
                     element.setCSTrafoGlobal2Local(pose);
                     element.fixPosition();
                     lattice.visit(element, visitor, bunch);
                 };
                 if (i == 0 || i == 4) {
                     SBendRep bend("DBA_B" + std::to_string(i));
-                    bend.getGeometry() = Geometry::makeSBend(body.length, .5);
+                    bend.getGeometry() = Geometry::makeSBend(body.length, .5 / latticeScale);
                     bend.setFullGap(0);
                     bend.setFringeIntegral(0);
-                    bend.setFieldComponents({rigidity / 2}, {});
+                    bend.setFieldComponents({rigidity / (2 * latticeScale)}, {});
                     place(bend);
-                    const double turn = body.length / 2;
+                    const double turn = body.length / (2 * latticeScale);
                     position += pose.rotateFrom(
-                            Vector_t<double, 3>(2 * (std::cos(turn) - 1), 0, 2 * std::sin(turn)));
+                            Vector_t<double, 3>(
+                                    2 * latticeScale * (std::cos(turn) - 1), 0,
+                                    2 * latticeScale * std::sin(turn)));
                     angle += turn;
                 } else {
                     if (i == 2) {
                         MultipoleRep quad("DBA_Q");
                         quad.getGeometry() = Geometry::makeStraight(body.length);
-                        quad.setNormalComponent(1, rigidity * 2.84);
+                        quad.setNormalComponent(1, rigidity * 2.84 / (latticeScale * latticeScale));
                         place(quad);
                     } else {
                         DriftRep drift("DBA_D" + std::to_string(i));
@@ -272,8 +283,11 @@ namespace {
         }
         SpaceChargeTransportSettings settings(std::size_t ns) const {
             SpaceChargeTransportSettings result;
-            result.ns                         = ns;
-            result.external.richardsonLevels  = 1;
+            result.ns                             = ns;
+            result.external.finiteDifferenceSteps = {latticeScale * 1e-3, 1e-3,
+                                                     latticeScale * 1e-3, 1e-3,
+                                                     latticeScale * 1e-3, 1e-3};
+            result.external.richardsonLevels      = 1;
             result.external.integrationMethod = ExternalFieldRayTracker::IntegrationMethod::DOP853;
             return result;
         }
@@ -413,8 +427,15 @@ TEST_F(DbaKvTest, AnalyticOracleIsPeriodicAndAgreesWithPublishedDbaTunes) {
         const auto start = initialKv(current), coarse = kvReference(current, .005),
                    fine = kvReference(current, .0025);
         EXPECT_LT(
-                transverseError(sectionCovariance(coarse, .1), sectionCovariance(fine, .1)), 1e-9);
-        EXPECT_LT(transverseError(sectionCovariance(fine, .1), sectionCovariance(start, .1)), 1e-8);
+                transverseError(
+                        sectionCovariance(coarse, latticeScale * .1),
+                        sectionCovariance(fine, latticeScale * .1)),
+                1e-9);
+        EXPECT_LT(
+                transverseError(
+                        sectionCovariance(fine, latticeScale * .1),
+                        sectionCovariance(start, latticeScale * .1)),
+                1e-8);
         const auto qx = ringTune({fine[4], fine[5], fine[6], fine[7]});
         const auto qy = ringTune({fine[8], fine[9], fine[10], fine[11]});
         EXPECT_NEAR(qx, current == 0 ? .7701075691328535 : .6637920064424928, 1e-9);
@@ -439,7 +460,7 @@ TEST_F(DbaKvTest, ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport) {
                             source.pass->matrix()(2 * plane + i, 2 * plane + j), exact[2 * i + j],
                             2e-8);
         }
-        constexpr double current = 1000, sigmaZ = .1;
+        constexpr double current = 1000, sigmaZ = latticeScale * .1;
         const auto initial  = sectionCovariance(initialKv(current), sigmaZ);
         const auto expected = sectionCovariance(kvReference(current, .0025), sigmaZ);
         std::vector<Matrix> covariances;
@@ -531,10 +552,20 @@ TEST_F(DbaKvTest, ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport) {
                 EXPECT_NEAR(first / second, 4, .1);
             }
         }
-        stage                      = "finite-length scan";
-        const auto& plan           = referencePlans().plan(64);
+    } catch (const OpalException& error) {
+        FAIL() << stage << ": " << error.where() << ": " << error.what();
+    }
+}
+
+TEST_F(DbaKvTest, FiniteBunchLengthConvergesToKvReference) {
+    try {
+        constexpr double current = 1000;
+        ASSERT_TRUE(referencePlans().source().pass);
+        const auto expected = sectionCovariance(kvReference(current, .0025), latticeScale * .1);
+        const auto& plan    = referencePlans().plan(64);
         double previousLengthError = 0;
-        for (double length : {.05, .1, .2}) {
+        for (double unscaledLength : {.05, .1, .2}) {
+            const double length  = latticeScale * unscaledLength;
             const auto input     = sectionCovariance(initialKv(current), length);
             const auto canonical = plan.entrance().convertCovariance(
                     input, Chart::SectionSlopes, Chart::CommonTimeCanonical);
@@ -554,7 +585,7 @@ TEST_F(DbaKvTest, ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport) {
             previousLengthError = error;
         }
     } catch (const OpalException& error) {
-        FAIL() << stage << ": " << error.where() << ": " << error.what();
+        FAIL() << error.where() << ": " << error.what();
     }
 }
 
@@ -591,75 +622,90 @@ namespace {
             EXPECT_NEAR(std::sqrt(determinant) / eps[plane], 1, 1e-10);
         }
     }
+    // Repeat NS=16 in the fine sweep so the 16->32 refinement ratio is checked
+    // independently; splitting the executable workload drops no resolution level.
+    void checkOuterResolution(
+            ReferencePlans& plans, std::initializer_list<std::size_t> resolutions) {
+        try {
+            const std::array<double, 2> eps{latticeScale * 2e-6, latticeScale * 7e-6};
+            const auto reference = canonicalReference(initialKv(1000));
+            double previous      = 0;
+            for (std::size_t ns : resolutions) {
+                const auto& plan = plans.plan(ns);
+                const TransverseKvMatcher matcher(plan, "DBA cell local x/y symmetry");
+                const auto zero = matcher.match(0, eps);
+                ASSERT_EQ(zero.status, TransverseKvMatcher::Status::Converged) << zero.message;
+                ASSERT_TRUE(zero.solution);
+                EXPECT_LT(
+                        kvDifference(zero.solution->covariance, canonicalReference(initialKv(0))),
+                        1e-7);
+                EXPECT_EQ(
+                        zero.transportEvaluations,
+                        2u);  // Initial evaluation and fresh verification.
+                const auto result = matcher.match(1000, eps);
+                ASSERT_EQ(result.status, TransverseKvMatcher::Status::Converged) << result.message;
+                ASSERT_TRUE(result.solution);
+                EXPECT_GT(result.iterations.size(), 1u);
+                const auto& solution = *result.solution;
+                checkActions(solution.covariance, eps);
+                const auto fresh = matcher.transport(solution.covariance, 1000);
+                EXPECT_LT(kvDifference(fresh.covariance, solution.covariance), 1e-8);
+                EXPECT_LE(solution.periodicResidual, 1e-8);
+                EXPECT_LE(solution.updateResidual, 1e-8);
+                const double error = kvDifference(solution.covariance, reference);
+                std::cout << std::setprecision(17) << "KV_OUTER NS=" << ns
+                          << " iterations=" << result.iterations.size()
+                          << " residual=" << solution.periodicResidual
+                          << " update=" << solution.updateResidual << " covariance_error=" << error
+                          << " Qx=" << 6 * solution.planePhases[0]
+                          << " Qy=" << 6 * solution.planePhases[1] << '\n';
+                if (previous > 0) {
+                    EXPECT_GT(previous / error, 3.5);
+                    EXPECT_LT(previous / error, 4.5);
+                }
+                previous = error;
+                if (ns == 32) {
+                    EXPECT_LT(error, 2e-5);
+                    EXPECT_NEAR(6 * solution.planePhases[0], .6637920064424928, 3e-6);
+                    EXPECT_NEAR(6 * solution.planePhases[1], 1.651228326093787, 3e-6);
+                }
+                const auto matrix = solution.polynomial.jacobian(std::array<double, 4>{});
+                std::array<double, 36> values{}, minimum{}, maximum{};
+                for (unsigned i = 0; i < 4; ++i)
+                    for (unsigned j = 0; j < 4; ++j) {
+                        values[4 * i + j]      = solution.covariance[i][j];
+                        values[16 + 4 * i + j] = matrix(i, j);
+                    }
+                values[32] = solution.planePhases[0];
+                values[33] = solution.planePhases[1];
+                values[34] = solution.periodicResidual;
+                values[35] = double(result.iterations.size());
+                MPI_Allreduce(
+                        values.data(), minimum.data(), 36, MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
+                MPI_Allreduce(
+                        values.data(), maximum.data(), 36, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+                EXPECT_EQ(minimum, maximum);
+            }
+        } catch (const OpalException& error) {
+            FAIL() << error.where() << ": " << error.what();
+        }
+    }
+
 }  // namespace
 
 TEST_F(DbaKvTest, OuterIterationRecoversZeroCurrentAndConvergesToIndependentKvWithNs) {
-    try {
-        const std::array<double, 2> eps{2e-6, 7e-6};
-        const auto reference = canonicalReference(initialKv(1000));
-        double previous      = 0;
-        for (std::size_t ns : {2u, 4u, 8u, 16u, 32u}) {
-            const auto& plan = referencePlans().plan(ns);
-            const TransverseKvMatcher matcher(plan, "DBA cell local x/y symmetry");
-            const auto zero = matcher.match(0, eps);
-            ASSERT_EQ(zero.status, TransverseKvMatcher::Status::Converged) << zero.message;
-            ASSERT_TRUE(zero.solution);
-            EXPECT_LT(
-                    kvDifference(zero.solution->covariance, canonicalReference(initialKv(0))),
-                    1e-7);
-            EXPECT_EQ(zero.transportEvaluations, 2u);  // Initial evaluation and fresh verification.
-            const auto result = matcher.match(1000, eps);
-            ASSERT_EQ(result.status, TransverseKvMatcher::Status::Converged) << result.message;
-            ASSERT_TRUE(result.solution);
-            EXPECT_GT(result.iterations.size(), 1u);
-            const auto& solution = *result.solution;
-            checkActions(solution.covariance, eps);
-            const auto fresh = matcher.transport(solution.covariance, 1000);
-            EXPECT_LT(kvDifference(fresh.covariance, solution.covariance), 1e-8);
-            EXPECT_LE(solution.periodicResidual, 1e-8);
-            EXPECT_LE(solution.updateResidual, 1e-8);
-            const double error = kvDifference(solution.covariance, reference);
-            std::cout << std::setprecision(17) << "KV_OUTER NS=" << ns
-                      << " iterations=" << result.iterations.size()
-                      << " residual=" << solution.periodicResidual
-                      << " update=" << solution.updateResidual << " covariance_error=" << error
-                      << " Qx=" << 6 * solution.planePhases[0]
-                      << " Qy=" << 6 * solution.planePhases[1] << '\n';
-            if (previous > 0) {
-                EXPECT_GT(previous / error, 3.5);
-                EXPECT_LT(previous / error, 4.5);
-            }
-            previous = error;
-            if (ns == 32) {
-                EXPECT_LT(error, 2e-5);
-                EXPECT_NEAR(6 * solution.planePhases[0], .6637920064424928, 3e-6);
-                EXPECT_NEAR(6 * solution.planePhases[1], 1.651228326093787, 3e-6);
-            }
-            const auto matrix = solution.polynomial.jacobian(std::array<double, 4>{});
-            std::array<double, 36> values{}, minimum{}, maximum{};
-            for (unsigned i = 0; i < 4; ++i)
-                for (unsigned j = 0; j < 4; ++j) {
-                    values[4 * i + j]      = solution.covariance[i][j];
-                    values[16 + 4 * i + j] = matrix(i, j);
-                }
-            values[32] = solution.planePhases[0];
-            values[33] = solution.planePhases[1];
-            values[34] = solution.periodicResidual;
-            values[35] = double(result.iterations.size());
-            MPI_Allreduce(values.data(), minimum.data(), 36, MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
-            MPI_Allreduce(values.data(), maximum.data(), 36, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
-            EXPECT_EQ(minimum, maximum);
-        }
-    } catch (const OpalException& error) {
-        FAIL() << error.where() << ": " << error.what();
-    }
+    checkOuterResolution(referencePlans(), {2u, 4u, 8u, 16u});
+}
+
+TEST_F(DbaKvTest, OuterIterationConvergesToIndependentKvAtFineResolution) {
+    checkOuterResolution(referencePlans(), {16u, 32u});
 }
 
 TEST_F(DbaKvTest, OuterIterationPreservesActionsAndAgreesForDifferentSeedsAndDamping) {
     try {
         const auto& plan = referencePlans().plan(8);
         const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
-        const std::array<double, 2> eps{2e-6, 7e-6};
+        const std::array<double, 2> eps{latticeScale * 2e-6, latticeScale * 7e-6};
         const auto baseline = matcher.match(1000, eps);
         ASSERT_TRUE(baseline.solution) << baseline.message;
         auto seed = canonicalReference(initialKv(0));
@@ -703,7 +749,7 @@ TEST_F(DbaKvTest, OuterIterationKeepsPlaneActionsWhenPositivePhaseOrderIsReverse
         const auto plan   = buildSpaceChargeTransportPlan(
                 cell.lattice, cell.species, *source.pass, rayDt, cell.settings(16), "swapped-axes");
         const TransverseKvMatcher matcher(plan, "DBA symmetry in swapped local axes");
-        const std::array<double, 2> eps{7e-6, 2e-6};
+        const std::array<double, 2> eps{latticeScale * 7e-6, latticeScale * 2e-6};
         const auto result = matcher.match(1000, eps);
         ASSERT_TRUE(result.solution) << result.message;
         checkActions(result.solution->covariance, eps);
@@ -719,7 +765,7 @@ TEST_F(DbaKvTest, OuterIterationRejectsInvalidInputsAndNeverPublishesUnconverged
     const auto& plan = referencePlans().plan(2);
     EXPECT_THROW((void)TransverseKvMatcher(plan, ""), OpalException);
     const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
-    const std::array<double, 2> eps{2e-6, 7e-6};
+    const std::array<double, 2> eps{latticeScale * 2e-6, latticeScale * 7e-6};
     for (double invalid :
          {-1., std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
         EXPECT_THROW((void)matcher.match(invalid, eps), OpalException);
@@ -789,7 +835,7 @@ TEST_F(DbaKvTest, OuterIterationChecksLowerCurrentAgainstIndependentKvInsteadOfF
     try {
         const auto& plan = referencePlans().plan(16);
         const TransverseKvMatcher matcher(plan, "DBA cell symmetry");
-        const std::array<double, 2> eps{2e-6, 7e-6};
+        const std::array<double, 2> eps{latticeScale * 2e-6, latticeScale * 7e-6};
         const auto reference = kvReference(100, .0025);
         EXPECT_LT(
                 kvDifference(canonicalReference(reference), canonicalReference(initialKv(100))),
@@ -816,7 +862,7 @@ TEST_F(DbaKvTest, UncoupledKvMatcherRejectsAResolvedSkewQuadrupole) {
     DbaCell cell;
     for (const auto& element : cell.lattice.getElements()) {
         if (auto* quad = dynamic_cast<MultipoleRep*>(element.get()))
-            quad->setSkewComponent(1, momentumEV / Physics::c * .1);
+            quad->setSkewComponent(1, momentumEV / Physics::c * .1 / (latticeScale * latticeScale));
     }
     const auto source = cell.source();
     const auto plan   = buildSpaceChargeTransportPlan(
