@@ -56,7 +56,8 @@ enum class DistributionType : short {
     FLATTOP,
     OPALFLATTOP,
     FROMFILE,
-    EMITTEDFROMFILE
+    EMITTEDFROMFILE,
+    KV  ///< Transverse KV shell from named MATCH, prescribed longitudinal widths.
 };
 
 using ParticleContainer_t = ParticleContainer<double, 3>;

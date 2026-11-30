@@ -45,6 +45,7 @@
 
 #include "Distribution/OpalFlatTop.h"
 
+#include "Distribution/Kv.h"
 #include "Distribution/Uniform.h"
 
 #include "Physics/Physics.h"
@@ -478,6 +479,8 @@ void TrackRun::execute() {
             distribution->execute();
             validateMatchedSource(*source);
             const auto& selected = *Track::block->matchedMoments;
+            if (selected.kv && distribution->getType() != DistributionType::KV)
+                throw OpalException("MOMENTS", "A coasting KV MATCH requires TYPE=KV sampling.");
             selected.source.launch.validate(
                     Track::block->use->getOpalName(), beams.front()->getParticleName(),
                     beams.front()->getReference());
@@ -521,8 +524,37 @@ void TrackRun::execute() {
     // immutable snapshot and never borrow FieldSolverCmd or EmissionSource objects.
     auto spaceChargeConfig =
             opalx::spacecharge::buildSpaceChargeConfig(*fs_m, emissionSourcesLists);
+    const auto* kvConfig = std::get_if<opalx::spacecharge::CoastingKvConfig>(&spaceChargeConfig);
+    if (kvConfig || (Track::block->matchedMoments && Track::block->matchedMoments->kv)) {
+        if (!kvConfig || !Track::block->matchedMoments || !Track::block->matchedMoments->kv
+            || beams.size() != 1 || emissionSourcesLists.size() != 1
+            || emissionSourcesLists.front().size() != 1
+            || Distribution::find(emissionSourcesLists.front().front()->getDistributionName())
+                               ->getType()
+                       != DistributionType::KV)
+            throw OpalException(
+                    "KV",
+                    "Tracking requires a coasting KV MATCH, TYPE=KV distribution and TYPE=KV "
+                    "FIELDSOLVER.");
+        const double current = Track::block->matchedMoments->kv->current;
+        if (beams.front()->hasPolarization())
+            throw OpalException(
+                    "KV",
+                    "The transverse force closure does not provide physical self E/B for spin "
+                    "tracking.");
+        if (kvConfig->current != current)
+            throw OpalException(
+                    "KV", "FIELDSOLVER CURRENT must equal the matched coasting CURRENT [A].");
+    }
     opalx::spacecharge::DirichletPlaneConfig dirichletPlane;
-    bool retrySafeBareTracking = false;
+    if (kvConfig)
+        *gmsg << level2
+              << "* KV tracking: transverse coasting RMS force closure; force-equivalent E, B=0. "
+                 "No longitudinal match or physical self-field/spin diagnostics."
+              << endl;
+    // KV is stateless: rejected trials restore the first drift and recompute
+    // global moments/fields without a mesh, migration or solver history.
+    bool retrySafeBoundaryTracking = kvConfig != nullptr;
     if (const auto* cartesian =
                 std::get_if<opalx::spacecharge::CartesianPIC3DConfig>(&spaceChargeConfig)) {
         dirichletPlane = cartesian->dirichletPlane;
@@ -536,12 +568,13 @@ void TrackRun::execute() {
                                    || (!bin->adaptive && bin->maximumBins == 1
                                        && (bin->dumpFile.empty() || bin->dumpFrequency == 0)
                                        && bin->tablePrintFrequency == 0);
-        retrySafeBareTracking = retrySafeBins && cartesian->repartitionFrequency == 0
-                                && cartesian->backend == opalx::spacecharge::PoissonSolverType::None
-                                && !dirichletPlane.enabled();
+        retrySafeBoundaryTracking =
+                retrySafeBins && cartesian->repartitionFrequency == 0
+                && cartesian->backend == opalx::spacecharge::PoissonSolverType::None
+                && !dirichletPlane.enabled();
 #ifdef OPALX_FIELD_DEBUG
         // Unbinned backend field dumps are numbered by attempted solve.
-        if (!bin) retrySafeBareTracking = false;
+        if (!bin) retrySafeBoundaryTracking = false;
 #endif
     }
     const auto cartesianDomainConfig =
@@ -774,7 +807,7 @@ void TrackRun::execute() {
     // Other solver configurations retain the ordinary unsplit integration sequence.
     static_cast<ParallelTracker*>(itsTracker_m.get())->bareTracking_m = fs_m->getType() == "NONE";
     static_cast<ParallelTracker*>(itsTracker_m.get())->allowBoundaryControl_m =
-            retrySafeBareTracking;
+            retrySafeBoundaryTracking;
     static_cast<ParallelTracker*>(itsTracker_m.get())->setRequestedTurns(directedTurns);
     static_cast<ParallelTracker*>(itsTracker_m.get())->setKineticEnergyStop(kineticStop * 1e9);
     static_cast<ParallelTracker*>(itsTracker_m.get())
@@ -1056,6 +1089,16 @@ std::optional<Vector_t<double, 3>> TrackRun::setupDistributionsAndSamplers(
         // Build a sampler instance for this emission source.
         std::shared_ptr<SamplingBase> sampler;
         switch (opalDist->getType()) {
+            case DistributionType::KV: {
+                if (!matchedCovariance_m || index != 0 || sources.size() != 1
+                    || !Track::block->matchedMoments)
+                    throw OpalException("KV", "Missing validated per-source MATCH.");
+                const auto& selected = *Track::block->matchedMoments;
+                sampler              = std::make_shared<Kv>(
+                        pc, selected.source, selected.transverse.covariance,
+                        opalDist->getSigmaR()[2], opalDist->getSigmaP()[2]);
+                break;
+            }
             case DistributionType::UNIFORM:
                 sampler = std::make_shared<Uniform>(pc, opalDist);
                 break;

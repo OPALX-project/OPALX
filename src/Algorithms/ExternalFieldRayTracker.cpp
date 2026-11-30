@@ -14,6 +14,45 @@ namespace {
     using State  = ExternalFieldRayTracker::State;
     using Fields = ExternalFieldRayTracker::FieldEvaluator;
 
+    // Independently transformed half-open ends can both contain a point by a few
+    // ulps. Recognize only an aligned exit/entrance pair at machine resolution;
+    // resolved overlap and intersecting/tilted support planes are still rejected.
+    bool roundoffJoin(
+            const State& ray, const ElementBase& exit, const ElementBase& entrance, bool body) {
+        const auto ordinary = [](ElementType type) {
+            return type == ElementType::DRIFT || type == ElementType::MULTIPOLE
+                   || type == ElementType::SBEND || type == ElementType::RBEND;
+        };
+        if (!ordinary(exit.getType()) || !ordinary(entrance.getType())) return false;
+        struct End {
+            double distance;
+            Vector_t<double, 3> normal;
+        };
+        const double tolerance = 64 * std::numeric_limits<double>::epsilon()
+                                 * std::max(1., euclidean_norm(ray.position));
+        const auto endpoint = [&](const ElementBase& element, bool atExit) {
+            double begin = 0, end = element.getGeometry().getElementLength();
+            if (!body) element.getFieldExtent(begin, end);
+            const auto transform = element.getCSTrafoGlobal2Local();
+            const auto local     = transform.transformTo(ray.position);
+            const auto& geometry = element.getGeometry();
+            const bool bend      = geometry.kind() == GeometryKind::SBend;
+            const auto arc =
+                    bend ? GeometryHelper::toBendArcCoords(
+                                   local, geometry.getCurvature(), geometry.getElementLength())
+                         : local;
+            const double s     = atExit ? end : begin;
+            const double angle = bend ? geometry.getCurvature() * s : 0;
+            return End{
+                    arc[2] - s, transform.rotateFrom(
+                                        Vector_t<double, 3>(-std::sin(angle), 0, std::cos(angle)))};
+        };
+        const auto left = endpoint(exit, true), right = endpoint(entrance, false);
+        return std::abs(left.distance) <= tolerance && std::abs(right.distance) <= tolerance
+               && euclidean_norm(Vector_t<double, 3>(left.normal - right.normal))
+                          <= 64 * std::numeric_limits<double>::epsilon();
+    }
+
     // Each k holds h*f for (r[3], u[3], s), avoiding sums of large SI derivatives.
     template <unsigned Stages>
     State rkAdvance(
@@ -154,20 +193,39 @@ bool ExternalFieldRayTracker::evaluateFields(
                || element->getType() == ElementType::MONITOR;
     };
     if (requireIsolatedFields_m) {
-        const auto check = [&](const ElementSet& elements) {
+        const auto check = [&](const ElementSet& elements, const char* selection, bool body) {
+            std::array<const ElementBase*, 2> pair{};
+            unsigned size = 0;
+            for (const auto& element : elements)
+                if (!diagnostic(element)) {
+                    if (size < 2) pair[size] = element.get();
+                    ++size;
+                }
+            if (size == 2
+                && (roundoffJoin(ray, *pair[0], *pair[1], body)
+                    || roundoffJoin(ray, *pair[1], *pair[0], body)))
+                return;
             unsigned count = 0;
             for (const auto& element : elements) {
                 if (diagnostic(element)) continue;
                 if (++count > 1 || element->getType() == ElementType::RFCAVITY
-                    || element->getType() == ElementType::TRAVELINGWAVE)
+                    || element->getType() == ElementType::TRAVELINGWAVE) {
+                    std::string names;
+                    for (const auto& member : elements)
+                        if (!diagnostic(member)) names += " " + member->getName();
                     throw OpalException(
                             "ExternalFieldRayTracker",
-                            "Analytic SC transport requires isolated non-RF elements; overlaps are "
-                            "deferred.");
+                            std::string(
+                                    "Analytic SC transport requires isolated non-RF elements; "
+                                    "overlaps are deferred. ")
+                                    + selection + " rejected at (" + std::to_string(ray.position[0])
+                                    + "," + std::to_string(ray.position[1]) + ","
+                                    + std::to_string(ray.position[2]) + ") elements:" + names);
+                }
             }
         };
-        check(selected);
-        check(beamline_m.getBodyElements(ray.position));
+        check(selected, "Field support", false);
+        check(beamline_m.getBodyElements(ray.position), "Nominal body", true);
     }
     for (const auto& element : selected) {
         if (diagnostic(element)) continue;

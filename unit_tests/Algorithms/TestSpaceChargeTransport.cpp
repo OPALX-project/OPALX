@@ -247,15 +247,16 @@ namespace {
             ippl::Comm->barrier();
             directory.reset();
         }
-        void add(OpalBeamline& lattice, VaryingQuadrupole& field) {
+        void add(OpalBeamline& lattice, VaryingQuadrupole& field, bool retainPlacement = false) {
             Beam beam;
             PartBunch_t bunch(
                     {1}, {1}, {Beam::find("UNNAMED_BEAM")}, {0}, 1, "LF2",
                     opalx::spacecharge::CartesianDomainConfig3D{.periodicParticleBoundary = true});
             DummyLine line;
             DefaultVisitor visitor(line, false, false);
-            field.setCSTrafoGlobal2Local(
-                    CoordinateSystemTrafo(Vector_t<double, 3>(0), Quaternion()));
+            if (!retainPlacement)
+                field.setCSTrafoGlobal2Local(
+                        CoordinateSystemTrafo(Vector_t<double, 3>(0), Quaternion()));
             field.fixPosition();
             lattice.visit(field, visitor, bunch);
             lattice.prepareSections();
@@ -502,6 +503,37 @@ TEST_F(StrangTransportTest, RejectsRecordedAndNewlySampledOverlapsWithoutPublish
             (void)buildSpaceChargeTransportPlan(
                     rfLattice, species, *beforeRf.pass, dt, settings(1), "rf"),
             OpalException);
+}
+
+TEST_F(StrangTransportTest, IsolatedGuardAcceptsOnlyAlignedRoundoffJoins) {
+    using V = Vector_t<double, 3>;
+    PartData species(1, mass, momentum * mass);
+    for (double overlap : {4e-16, 1e-7}) {
+        OpalBeamline lattice;
+        VaryingQuadrupole first("EXIT", .2, 0), second("ENTRANCE", .2, 0);
+        first.type = second.type = ElementType::MULTIPOLE;
+        first.extent = second.extent = .2;
+        const CoordinateSystemTrafo placement(
+                V(.1, .2, .3), Quaternion(std::cos(.2), 0, std::sin(.2), 0));
+        first.setCSTrafoGlobal2Local(placement);
+        first.fixPosition();
+        const auto secondOrigin = placement.transformFrom(V(0, 0, .2 - overlap));
+        second.setCSTrafoGlobal2Local(CoordinateSystemTrafo(secondOrigin, placement.getRotation()));
+        second.fixPosition();
+        add(lattice, first, true);
+        add(lattice, second, true);
+        ExternalFieldRayTracker tracker(
+                lattice, species, ExternalFieldRayTracker::IntegrationMethod::DOP853, true);
+        ExternalFieldRayTracker::State ray;
+        ray.position = placement.transformFrom(V(0, 0, .2 - overlap / 2));
+        ray.momentum = placement.rotateFrom(V(0, 0, momentum));
+        ASSERT_EQ(lattice.getElements(ray.position).size(), 2u);
+        V electric(0), magnetic(0);
+        if (overlap < 1e-15)
+            EXPECT_NO_THROW(tracker.sampleExternalFields(ray, electric, magnetic));
+        else
+            EXPECT_THROW(tracker.sampleExternalFields(ray, electric, magnetic), OpalException);
+    }
 }
 
 TEST_F(StrangTransportTest, RejectsInvalidSettingsInputsAndNonlinearCovarianceTransport) {

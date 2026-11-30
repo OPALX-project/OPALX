@@ -1,5 +1,6 @@
 set (_SRCS
     Analytic3D/FieldTensor.cpp
+    Analytic3D/CoastingKvAlgorithm.cpp
     SpaceChargeConfig.cpp
     SpaceChargeConfigBuilder.cpp
     SpaceChargeFactory.cpp
@@ -13,6 +14,7 @@ set (HDRS
 
 set (_PRIVATE_HDRS
     Analytic3D/FieldTensor.h
+    Analytic3D/CoastingKvAlgorithm.h
     SpaceChargeAlgorithm.h
     SpaceChargeSolver.h
     SpaceChargeFrames.h

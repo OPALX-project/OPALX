@@ -132,6 +132,9 @@ public:
      * Clears outputs; uses the same element selection, reference-field evaluation and
      * frame rotation as advance(). Material hits throw. With requireIsolatedFields,
      * reject RF and simultaneous non-diagnostic field/body contributors wherever sampled.
+     * A conventional aligned exit/entrance pair within 64 epsilon times the lab
+     * position scale is an unresolved half-open seam, not a resolved overlap.
+     * This guard-only exception does not change field selection or summation.
      * This is a sampled restriction, not a certificate of unresolved geometry.
      */
     void sampleExternalFields(

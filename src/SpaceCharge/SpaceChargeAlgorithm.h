@@ -31,6 +31,9 @@ namespace opalx::spacecharge {
          * and return. A successful call replaces E/B on participating containers and preserves
          * R/P/Q/dt, apart from roundoff and particle reordering during migration. TYPE=NONE returns
          * zero self-fields.
+         * The explicitly selected coasting KV closure supplies a transverse
+         * force-equivalent E and zero B, rather than physical electromagnetic
+         * self-fields; see CoastingKvAlgorithm. It rejects spin tracking.
          *
          * @note Particle migration invalidates cached device views.
          */

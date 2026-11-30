@@ -37,6 +37,7 @@ namespace opalx::spacecharge {
                 case FieldSolverCmdType::P3M:
                     return PoissonSolverType::P3M;
                 case FieldSolverCmdType::FFT2D5:
+                case FieldSolverCmdType::KV:
                     break;
             }
             throw OpalException(
@@ -287,6 +288,55 @@ namespace opalx::spacecharge {
                     "SpaceChargeConfigBuilder::build",
                     "FIELDSOLVER TYPE=CG is recognized but not implemented.");
         }
+
+        if (solverType == FieldSolverCmdType::KV) {
+            for (const char* attribute :
+                 {"NX",
+                  "NY",
+                  "NZ",
+                  "PARFFTX",
+                  "PARFFTY",
+                  "PARFFTZ",
+                  "BBOXINCR",
+                  "BINS",
+                  "BCFFTX",
+                  "BCFFTY",
+                  "BCFFTZ",
+                  "GREENSF",
+                  "RCUT",
+                  "RCUT_CELLS",
+                  "REPEATS",
+                  "REPEAT_SPACING",
+                  "PERIODICBOX",
+                  "FFT2D5MODEL",
+                  "PIPEMODE",
+                  "BEAMR",
+                  "CLOSEDRING",
+                  "PIPESIZEX",
+                  "PIPESIZEY",
+                  "REFPATHFNAME",
+                  "SCATTERLONGITUDINALLY"}) {
+                const auto* value = fieldSolver.findAttribute(attribute);
+                if (!value)
+                    throw OpalException(
+                            "FIELDSOLVER",
+                            std::string("Unknown internal KV attribute: ") + attribute);
+                if (!value->defaultUsed())
+                    throw OpalException(
+                            "FIELDSOLVER", std::string("KV does not support ") + attribute + ".");
+            }
+            if (buildDirichletPlaneConfig(emissionSources).enabled()
+                || Options::loadBalancingPairWeight > 0)
+                throw OpalException(
+                        "FIELDSOLVER", "KV supports no image planes or P3M load weights.");
+            CoastingKvConfig values;
+            values.current           = fieldSolver.getCoastingCurrent();
+            SpaceChargeConfig config = values;
+            validateSpaceChargeConfig(config);
+            return config;
+        }
+        if (!fieldSolver.findAttribute("CURRENT")->defaultUsed())
+            throw OpalException("FIELDSOLVER", "CURRENT requires TYPE=KV.");
 
         const std::array<std::size_t, 3> meshSize{
                 convertMeshSize(fieldSolver.getNX(), "NX"),

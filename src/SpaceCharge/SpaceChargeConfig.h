@@ -130,7 +130,17 @@ namespace opalx::spacecharge {
         std::string referencePathFile;
     };
 
-    using SpaceChargeConfig = std::variant<CartesianPIC3DConfig, FFT2D5Config>;
+    /** Linear transverse RMS closure for an infinite uniform coasting ellipse.
+     * Current magnitude [A] is independent of BCHARGE, particle weights and SIGMAZ.
+     * No longitudinal force, finite-bunch ends, pipe/image fields or mesh solve.
+     * Tracking supplies the reference-velocity transverse force as effective E,
+     * B=0; these are not physical self-field diagnostics and cannot drive spin.
+     */
+    struct CoastingKvConfig {
+        CartesianGridConfig grid;  ///< Initial particle storage only; never a Poisson mesh.
+        double current = 0;
+    };
+    using SpaceChargeConfig = std::variant<CartesianPIC3DConfig, FFT2D5Config, CoastingKvConfig>;
 
     /** @brief Reject unsupported or inconsistent Poisson settings. */
     void validatePoissonSolverConfig(const PoissonSolverConfig& config);

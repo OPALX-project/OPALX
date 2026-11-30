@@ -438,7 +438,7 @@ namespace {
     Report solveAndReport(
             BeamSequence& sequence, Beam& beam, OpalBeamline& lattice,
             const std::vector<std::shared_ptr<ElementBase>>& ordered, const Controls& c,
-            const RunSettings& s, ClosedOrbitOptics& snapshot) {
+            const RunSettings& s, ClosedOrbitOptics& snapshot, double& pathLength) {
         auto& state = snapshot.launch;
         require(!ordered.empty(), "RING must contain magnetic/transport elements.");
         std::ostringstream out;
@@ -451,6 +451,7 @@ namespace {
             throw OpalException("COF", out.str());
         }
         const auto returned   = map(result.coordinates);
+        pathLength            = returned.ray.pathLength - returned.ray.pathLengthCorrection;
         const auto& reference = beam.getReference();
         const double drift    = (std::sqrt(1 + dot(returned.ray.momentum, returned.ray.momentum))
                               - reference.getGamma())
@@ -529,13 +530,21 @@ namespace {
     // All ranks build the empty reference container once; scalar ray work and files
     // are rank-zero only. Broadcast diagnostic text before throwing on solver failure.
     ClosedOrbitOptics calculate(
-            BeamSequence& sequence, Beam& beam, const Controls& c, const RunSettings& s) {
+            BeamSequence& sequence, Beam& beam, const Controls& c, const RunSettings& s,
+            std::unique_ptr<PartBunch_t>& retainedBunch,
+            std::unique_ptr<OpalBeamline>& retainedLattice, const PartData& retainedReference,
+            double& pathLength) {
         sequence.prepareForTracking();
         // COF needs only empty particle storage for element initialization, not a solver.
         const opalx::spacecharge::CartesianDomainConfig3D domain;
-        PartBunch_t bunch({beam.getCharge()}, {beam.getMass()}, {&beam}, {0}, 1, "LF2", domain);
-        OpalBeamline lattice(
+        retainedBunch = std::make_unique<PartBunch_t>(
+                std::vector{beam.getCharge()}, std::vector{beam.getMass()}, std::vector{&beam},
+                std::vector<std::size_t>{0}, 1, "LF2", domain);
+        auto& bunch = *retainedBunch;
+        bunch.getParticleContainer()->setReference(&retainedReference);
+        retainedLattice = std::make_unique<OpalBeamline>(
                 sequence.fetchLine()->getOrigin3D(), sequence.fetchLine()->getInitialDirection());
+        auto& lattice = *retainedLattice;
         LatticeVisitor visitor(*sequence.fetchLine(), lattice, bunch, sequence.getOpalName());
         visitor.execute();
         lattice.prepareSections();
@@ -554,7 +563,8 @@ namespace {
         std::string error;
         Report report;
         if (rank == 0) try {
-                report = solveAndReport(sequence, beam, lattice, visitor.ordered, c, s, snapshot);
+                report = solveAndReport(
+                        sequence, beam, lattice, visitor.ordered, c, s, snapshot, pathLength);
             } catch (const OpalException& ex) {
                 error = ex.what();
             } catch (const std::exception& ex) {
@@ -612,6 +622,16 @@ namespace {
     }
 }  // namespace
 
+// Keep the prepared occurrences and their empty initialization container alive.
+// Nothing here borrows a later BEAM definition or a mutable parser element.
+struct CofCmd::Runtime {
+    PartData reference;
+    std::unique_ptr<PartBunch_t> bunch;
+    std::unique_ptr<OpalBeamline> lattice;
+    Controls controls;
+    double pathLength = 0;
+};
+
 CofCmd::CofCmd()
     : Action(SIZE, "COF", "Find a fixed-energy closed orbit of a static magnetic RING.") {
     itsAttr[LINE] = Attributes::makeString("LINE", "Required RING name.");
@@ -654,6 +674,7 @@ CofCmd::CofCmd(const std::string& name, CofCmd* parent) : Action(name, parent) {
 CofCmd* CofCmd::clone(const std::string& name) { return new CofCmd(name, this); }
 void CofCmd::execute() {
     result_m.reset();
+    runtime_m.reset();
     require(cofGeneration != std::numeric_limits<std::uint64_t>::max(),
             "COF execution generation exhausted.");
     const auto generation              = ++cofGeneration;
@@ -722,8 +743,81 @@ void CofCmd::execute() {
         s.output = Attributes::getString(itsAttr[OUTPUT]);
         require(!s.output.empty(), "Explicit OUTPUT must not be empty.");
     }
-    result_m             = calculate(*sequence, *beam, c, s);
+    auto runtime       = std::make_shared<Runtime>();
+    runtime->reference = reference;
+    runtime->controls  = c;
+    result_m           = calculate(
+            *sequence, *beam, c, s, runtime->bunch, runtime->lattice, runtime->reference,
+            runtime->pathLength);
+    runtime->bunch->getParticleContainer()->setReference(&runtime->reference);
+    runtime_m            = std::move(runtime);
     result_m->generation = generation;
+}
+
+opalx::maps::TransverseKvMatcher::Result CofCmd::matchKv(
+        const std::string& name, double current, const std::array<double, 2>& emittances,
+        const opalx::maps::SpaceChargeTransportSettings& supplied,
+        const opalx::maps::TransverseKvMatcher::Settings& outer) {
+    const auto& source = findOptics(name);
+    auto* command      = dynamic_cast<CofCmd*>(OpalData::getInstance()->find(name));
+    require(command->runtime_m != nullptr, "Missing retained COF lattice.");
+    auto& runtime                           = *command->runtime_m;
+    auto settings                           = supplied;
+    settings.external.integrationMethod     = runtime.controls.integrator;
+    settings.external.requireIsolatedFields = true;
+    const auto localMomentum = source.launch.section.rotateTo(source.launch.momentum);
+    const double u           = euclidean_norm(localMomentum);
+    require(std::hypot(localMomentum[0], localMomentum[1]) <= 1e-12 * u,
+            "Coasting KV requires a reference-aligned COF section.");
+    ExternalFieldRayTracker tracker(
+            *runtime.lattice, runtime.reference, runtime.controls.integrator, true);
+    ExternalFieldRayTracker::State ray;
+    ray.position    = source.launch.position;
+    ray.momentum    = source.launch.momentum;
+    ray.time        = source.launch.time;
+    auto frame      = LinearTransferMapBuilder::initialFrame(*runtime.lattice, ray.momentum);
+    const auto axes = source.launch.section.getRotationMatrix();
+    frame.xAxis     = {axes(0, 0), axes(0, 1), axes(0, 2)};
+    frame.yAxis     = {axes(1, 0), axes(1, 1), axes(1, 2)};
+    frame.sAxis     = {axes(2, 0), axes(2, 1), axes(2, 2)};
+    std::vector<LinearTransferMapBuilder::ReferenceSample> samples;
+    const auto append = [&] {
+        frame                      = LinearTransferMapBuilder::transportFrame(frame, ray.momentum);
+        frame.position             = ray.position;
+        frame.momentum             = ray.momentum;
+        frame.time                 = ray.time;
+        frame.pathLength           = ray.pathLength;
+        frame.positionCorrection   = ray.positionCorrection;
+        frame.timeCorrection       = ray.timeCorrection;
+        frame.pathLengthCorrection = ray.pathLengthCorrection;
+        samples.push_back({frame});
+    };
+    append();
+    const auto first = frame;
+    for (unsigned step = 0; ray.pathLength - ray.pathLengthCorrection < runtime.pathLength;
+         ++step) {
+        require(step < runtime.controls.tracking.maxSteps,
+                "KV reference pass exhausted COF steps.");
+        const auto trial = tracker.advance(ray, runtime.controls.tracking.dt);
+        ray              = trial.pathLength - trial.pathLengthCorrection >= runtime.pathLength
+                                   ? tracker.advanceToPathLength(
+                                ray, runtime.controls.tracking.dt, runtime.pathLength)
+                                   : trial;
+        append();
+    }
+    require(euclidean_norm(Vector_t<double, 3>(first.xAxis - frame.xAxis)) <= 1e-12
+                    && euclidean_norm(Vector_t<double, 3>(first.yAxis - frame.yAxis)) <= 1e-12,
+            "KV requires identical transverse entrance/return axes; frame holonomy is "
+            "unsupported.");
+    LinearTransferMapBuilder builder(
+            *runtime.lattice, runtime.reference, runtime.controls.tracking.dt, settings.external);
+    const auto sourcePass = builder.build(std::move(samples), 0);
+    require(sourcePass.pass != nullptr, "Empty COF reference pass.");
+    const auto plan = opalx::maps::buildSpaceChargeTransportPlan(
+            *runtime.lattice, runtime.reference, *sourcePass.pass, runtime.controls.tracking.dt,
+            settings, name + ":" + std::to_string(source.generation));
+    const opalx::maps::TransverseKvMatcher matcher(plan, "COF directed one-turn section " + name);
+    return matcher.match(current, emittances, outer);
 }
 
 const ClosedOrbitInitialState& CofCmd::findResult(const std::string& name) {

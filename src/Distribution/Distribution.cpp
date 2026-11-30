@@ -122,7 +122,7 @@ Distribution::Distribution()
       avrgpz_m(0.0) {
     itsAttr[DISTRIBUTION::TYPE] = Attributes::makePredefinedString(
             "TYPE", "Distribution type.",
-            {"UNIFORM", "GAUSS", "MULTIVARIATEGAUSS", "FLATTOP", "OPALFLATTOP", "FROMFILE",
+            {"UNIFORM", "GAUSS", "MULTIVARIATEGAUSS", "KV", "FLATTOP", "OPALFLATTOP", "FROMFILE",
              "EMITTEDFROMFILE"});
 
     itsAttr[DISTRIBUTION::FNAME] =
@@ -267,6 +267,10 @@ Inform& Distribution::printInfo(Inform& os) const {
                 break;
             case DistributionType::MULTIVARIATEGAUSS:
                 printDistMultiVariateGauss(os);
+                break;
+            case DistributionType::KV:
+                os << "* Distribution type: KV transverse shell; MOMENTS=" << getMomentsName()
+                   << "; prescribed longitudinal widths, no longitudinal match." << endl;
                 break;
             case DistributionType::FLATTOP:
             case DistributionType::OPALFLATTOP:
@@ -587,8 +591,11 @@ void Distribution::setDist() {
     if (!itsAttr[DISTRIBUTION::MOMENTS].defaultUsed() && moments.empty())
         throw OpalException("MOMENTS", "Explicit MOMENTS must not be empty.");
     if (!moments.empty()) {
-        if (distrTypeT_m != DistributionType::MULTIVARIATEGAUSS || emitting_m)
-            throw OpalException("MOMENTS", "Requires TYPE=MULTIVARIATEGAUSS and EMITTED=FALSE.");
+        if ((distrTypeT_m != DistributionType::MULTIVARIATEGAUSS
+             && distrTypeT_m != DistributionType::KV)
+            || emitting_m)
+            throw OpalException(
+                    "MOMENTS", "Requires TYPE=MULTIVARIATEGAUSS or KV and EMITTED=FALSE.");
         for (const auto attribute : {DISTRIBUTION::SIGMAZ, DISTRIBUTION::SIGMAPZ}) {
             const double value = Attributes::getReal(itsAttr[attribute]);
             if (itsAttr[attribute].defaultUsed() || !std::isfinite(value) || value <= 0)
@@ -596,6 +603,8 @@ void Distribution::setDist() {
                         "MOMENTS", "Explicit positive finite SIGMAZ and SIGMAPZ are required.");
         }
     }
+    if (distrTypeT_m == DistributionType::KV && moments.empty())
+        throw OpalException("KV", "TYPE=KV requires MOMENTS naming a completed MATCH.");
 
     // set distribution parameters
     switch (distrTypeT_m) {
@@ -607,6 +616,11 @@ void Distribution::setDist() {
             break;
         case DistributionType::MULTIVARIATEGAUSS:
             setDistParametersMultiVariateGauss();
+            break;
+        case DistributionType::KV:
+            setSigmaR_m();
+            setSigmaP_m();
+            avrgpz_m = 0;
             break;
         case DistributionType::FLATTOP:
         case DistributionType::OPALFLATTOP:
@@ -632,6 +646,7 @@ void Distribution::setDistType() {
             {"UNIFORM", DistributionType::UNIFORM},
             {"GAUSS", DistributionType::GAUSS},
             {"MULTIVARIATEGAUSS", DistributionType::MULTIVARIATEGAUSS},
+            {"KV", DistributionType::KV},
             {"FLATTOP", DistributionType::FLATTOP},
             {"OPALFLATTOP", DistributionType::OPALFLATTOP},
             {"FROMFILE", DistributionType::FROMFILE},

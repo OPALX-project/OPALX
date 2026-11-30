@@ -21,6 +21,11 @@ INPUT = @PROJECT_SOURCE_DIR@/src/tps \
         @PROJECT_SOURCE_DIR@/src/Algorithms/TransverseKvMatcher.h \
         @PROJECT_SOURCE_DIR@/src/SpaceCharge/Analytic3D/FieldTensor.h \
         @PROJECT_SOURCE_DIR@/src/Track/MatchCmd.h
+INPUT += @PROJECT_SOURCE_DIR@/src/Distribution/Kv.h \
+         @PROJECT_SOURCE_DIR@/src/SpaceCharge/Analytic3D/CoastingKvAlgorithm.h \
+         @PROJECT_SOURCE_DIR@/src/SpaceCharge/SpaceChargeAlgorithm.h \
+         @PROJECT_SOURCE_DIR@/src/SpaceCharge/SpaceChargeConfig.h \
+         @PROJECT_SOURCE_DIR@/src/Track/CofCmd.h
 RECURSIVE = YES
 FILE_PATTERNS = *.h *.hpp *.cpp *.dox *.md
 EXTRACT_ALL = YES

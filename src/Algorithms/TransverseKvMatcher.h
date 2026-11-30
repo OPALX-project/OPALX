@@ -47,7 +47,8 @@ namespace opalx::maps {
      * A is the propagated covariance or frozen-map matched covariance, respectively.
      *
      * Host-only, active Kokkos and serialized TPS algebra; owns value snapshots and must
-     * be destroyed before runtime finalization. No MPI collectives or MATCH parser wiring.
+     * be destroyed before runtime finalization. The core has no MPI collectives;
+     * MatchCmd supplies the parser and broadcasts verified value results.
      * Overlaps remain deferred: source plans must come from the isolated-field builder.
      * @test TestDbaKvSpaceCharge checks independent KV solutions, NS convergence,
      * seeds/damping, failures, fixed actions and exact cross-rank results.
