@@ -82,3 +82,19 @@ add_opalx_test(TestTransferMapStorageMPI SOURCES TestOrbitThreader.cpp NUM_PROCS
 add_opalx_test(TestTpsLinearMapAlgebra USE_GTEST_MAIN LABELS tps)
 add_opalx_test(TestTpsLinearMapAlgebraMPI SOURCES TestTpsLinearMapAlgebra.cpp
                NUM_PROCS 2 USE_GTEST_MAIN LABELS tps)
+
+# Unintegrated 6D/finite-bunch prototypes retain their numerical tests without
+# shipping code or headers in the production library or installation.
+add_library(opalx_match_prototypes STATIC
+    support/CanonicalModes6D.cpp support/FiniteBunchTransport.cpp)
+target_include_directories(opalx_match_prototypes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(opalx_match_prototypes PUBLIC opalx PRIVATE OPALX::lapacke)
+foreach(_target TestCanonicalModes6D TestCanonicalModes6DMPI
+        TestSpaceChargeTransport TestSpaceChargeTransportMPI
+        TestDbaKvSpaceCharge TestDbaKvSpaceChargeMPI)
+  target_link_libraries(${_target} PRIVATE opalx_match_prototypes)
+endforeach()
+foreach(_study IN LISTS _dba_studies)
+  target_link_libraries(TestDbaKvSpaceCharge_${_study} PRIVATE opalx_match_prototypes)
+  target_link_libraries(TestDbaKvSpaceCharge_${_study}MPI PRIVATE opalx_match_prototypes)
+endforeach()

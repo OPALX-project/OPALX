@@ -1,3 +1,4 @@
+// Test-only prototype: promote when a production 6D matching caller is added.
 /** @file CanonicalModes6D.h
  * @brief Host normal modes and Williamson normalization for canonical 6D RMS covariances.
  */

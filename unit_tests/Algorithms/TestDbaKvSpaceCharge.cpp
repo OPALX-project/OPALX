@@ -36,7 +36,7 @@
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utility/Inform.h"
-#include "Algorithms/SpaceChargeTransport.h"
+#include "support/FiniteBunchTransport.h"
 
 namespace {
     using namespace opalx::maps;

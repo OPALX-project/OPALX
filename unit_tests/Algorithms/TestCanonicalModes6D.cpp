@@ -6,9 +6,9 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include "Algorithms/CanonicalModes6D.h"
 #include "Ippl.h"
 #include "Utilities/OpalException.h"
+#include "support/CanonicalModes6D.h"
 
 namespace {
     namespace modes = opalx::maps::modes6d;

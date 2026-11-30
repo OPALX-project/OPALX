@@ -1,4 +1,4 @@
-#include "Algorithms/CanonicalModes6D.h"
+#include "support/CanonicalModes6D.h"
 // Match the existing real-LAPACKE C++ interface on host, CUDA and HIP compilers.
 #define lapack_complex_float std::complex<float>
 #define lapack_complex_double std::complex<double>

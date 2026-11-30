@@ -11,7 +11,6 @@
 #include "AbstractObjects/OpalData.h"
 #include "Algorithms/DefaultVisitor.h"
 #include "Algorithms/PartData.h"
-#include "Algorithms/SpaceChargeTransport.h"
 #include "BeamlineGeometry/Geometry.h"
 #include "Beamlines/Beamline.h"
 #include "Elements/OpalBeamline.h"
@@ -22,6 +21,7 @@
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utility/Inform.h"
+#include "support/FiniteBunchTransport.h"
 
 namespace {
     using namespace opalx::maps;
