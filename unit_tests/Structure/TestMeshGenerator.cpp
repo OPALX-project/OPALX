@@ -361,8 +361,9 @@ TEST_F(MeshGeneratorTest, RFDisplayFallbackPreservesTrackingApertures) {
         for (bool shared : {false, true})
             for (bool finite : {false, true})
                 for (auto shape : {ApertureType::ELLIPTICAL, ApertureType::RECTANGULAR}) {
-                    SCOPED_TRACE(::testing::Message() << "traveling=" << traveling
-                                 << " shared=" << shared << " finite=" << finite);
+                    SCOPED_TRACE(
+                            ::testing::Message() << "traveling=" << traveling
+                                                 << " shared=" << shared << " finite=" << finite);
                     checkRFDisplayFallback(traveling, shared, finite, shape);
                 }
 }

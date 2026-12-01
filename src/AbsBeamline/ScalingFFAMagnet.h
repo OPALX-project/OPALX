@@ -434,7 +434,7 @@ inline void scaling_ffa_detail::FieldEvaluator::evaluate(
     using external_field_timing::Stage;
     // Inclusive classes quantify zero-field work without removing it from the baseline.
     const Region totalTimer(config.Bz_m == 0 ? Stage::FFAZero : Stage::FFANonzero);
-    const size_t count = R.size();
+    const size_t count  = R.size();
     const bool framed   = toLocal != nullptr;
     const auto origin   = framed ? toLocal->getOrigin() : Vector_t<double, 3>(0.);
     const auto rotation = framed ? toLocal->getRotationMatrix() : matrix3x3_t{};

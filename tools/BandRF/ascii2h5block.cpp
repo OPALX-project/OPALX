@@ -23,7 +23,6 @@
 
 */
 
-
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -32,10 +31,11 @@
 
 #include "H5hut.h"
 
-int main(int argc,char *argv[]) {
-
+int main(int argc, char* argv[]) {
     if (argc != 4) {
-        std::cout << "Wrong number of arguments: ascii2h5block efield.txt (or \"\") hfield.txt (or \"\")  ehfout" << std::endl;
+        std::cout << "Wrong number of arguments: ascii2h5block efield.txt (or \"\") hfield.txt (or "
+                     "\"\")  ehfout"
+                  << std::endl;
         //--commlib mpi" << std::endl;
         std::exit(1);
     }
@@ -80,8 +80,7 @@ int main(int argc,char *argv[]) {
     }
 
     if (efield == false && hfield == false) {
-        std::cerr << "Neither E-field \"" << efin
-                  << "\" nor H-field \""  << hfin
+        std::cerr << "Neither E-field \"" << efin << "\" nor H-field \"" << hfin
                   << "\" could be opened" << std::endl;
         std::exit(1);
     }
@@ -91,21 +90,21 @@ int main(int argc,char *argv[]) {
     /* Header and grid info */
     /* Deletes the first two rows in finE and finH to get rid of header info*/
     if (efield) {
-        finE.getline(temp,256);
+        finE.getline(temp, 256);
         finE >> gridPx >> gridPy >> gridPz;
-        finE.getline(temp,256);
-        finE.getline(temp,256);
+        finE.getline(temp, 256);
+        finE.getline(temp, 256);
     }
 
     int HgridPx = 0, HgridPy = 0, HgridPz = 0;
     if (hfield) {
-        finH.getline(temp,256);
+        finH.getline(temp, 256);
         finH >> HgridPx >> HgridPy >> HgridPz;
-        finH.getline(temp,256);
-        finH.getline(temp,256);
+        finH.getline(temp, 256);
+        finH.getline(temp, 256);
     }
 
-    int n =  gridPx *  gridPy *  gridPz; /* number of rows in a column */
+    int n = gridPx * gridPy * gridPz; /* number of rows in a column */
     int m = HgridPx * HgridPy * HgridPz;
 
     int H5gridPx = std::max(gridPx, HgridPx);
@@ -124,10 +123,7 @@ int main(int argc,char *argv[]) {
     }
 
     H5SetStep(file, 0);
-    H5Block3dSetView(file,
-                     0, H5gridPx - 1,
-                     0, H5gridPy - 1,
-                     0, H5gridPz - 1);
+    H5Block3dSetView(file, 0, H5gridPx - 1, 0, H5gridPy - 1, 0, H5gridPz - 1);
 
     std::cout << "number Edata " << n << std::endl;
     if (efield) {
@@ -135,7 +131,8 @@ int main(int argc,char *argv[]) {
         h5_float64_t* sEy = new h5_float64_t[n];
         h5_float64_t* sEz = new h5_float64_t[n];
 
-        h5_float64_t* FieldstrengthEz = new h5_float64_t[n]; /* redefines the fieldstrength variables as arrays */
+        h5_float64_t* FieldstrengthEz =
+                new h5_float64_t[n]; /* redefines the fieldstrength variables as arrays */
         h5_float64_t* FieldstrengthEx = new h5_float64_t[n];
         h5_float64_t* FieldstrengthEy = new h5_float64_t[n];
 
@@ -148,9 +145,11 @@ int main(int argc,char *argv[]) {
         }
         finE.close();
 
-        h5_float64_t stepEx = (sEx[n-1] - sEx[0]) / (gridPx - 1); /* calculates the stepsizes of the x,y,z of the efield and hfield*/
-        h5_float64_t stepEy = (sEy[n-1] - sEy[0]) / (gridPy - 1);
-        h5_float64_t stepEz = (sEz[n-1] - sEz[0]) / (gridPz - 1);
+        h5_float64_t stepEx =
+                (sEx[n - 1] - sEx[0])
+                / (gridPx - 1); /* calculates the stepsizes of the x,y,z of the efield and hfield*/
+        h5_float64_t stepEy = (sEy[n - 1] - sEy[0]) / (gridPy - 1);
+        h5_float64_t stepEz = (sEz[n - 1] - sEz[0]) / (gridPz - 1);
 
         std::cout << "gridPx " << gridPx << " stepEx " << stepEx << std::endl;
         std::cout << "gridPy " << gridPy << " stepEy " << stepEy << std::endl;
@@ -159,28 +158,30 @@ int main(int argc,char *argv[]) {
         for (int i = 0; i < gridPz; i++) {
             for (int j = 0; j < gridPy; j++) {
                 for (int k = 0; k < gridPx; k++) {
-                    FieldstrengthEx[k + j * gridPx + i * gridPx * gridPy] = static_cast<h5_float64_t>(Ex[i + j * gridPz + k * gridPz * gridPy]);
-                    FieldstrengthEy[k + j * gridPx + i * gridPx * gridPy] = static_cast<h5_float64_t>(Ey[i + j * gridPz + k * gridPz * gridPy]);
-                    FieldstrengthEz[k + j * gridPx + i * gridPx * gridPy] = static_cast<h5_float64_t>(Ez[i + j * gridPz + k * gridPz * gridPy]);
+                    FieldstrengthEx[k + j * gridPx + i * gridPx * gridPy] =
+                            static_cast<h5_float64_t>(Ex[i + j * gridPz + k * gridPz * gridPy]);
+                    FieldstrengthEy[k + j * gridPx + i * gridPx * gridPy] =
+                            static_cast<h5_float64_t>(Ey[i + j * gridPz + k * gridPz * gridPy]);
+                    FieldstrengthEz[k + j * gridPx + i * gridPx * gridPy] =
+                            static_cast<h5_float64_t>(Ez[i + j * gridPz + k * gridPz * gridPy]);
                 }
             }
         }
 
-        H5Block3dWriteVector3dFieldFloat64 (
-                                            file,            /*!< IN: file handle */
-                                            "Efield",        /*!< IN: name of dataset to write */
-                                            FieldstrengthEx, /*!< IN: X axis data */
-                                            FieldstrengthEy, /*!< IN: Y axis data */
-                                            FieldstrengthEz  /*!< IN: Z axis data */
-                                            );
+        H5Block3dWriteVector3dFieldFloat64(
+                file,            /*!< IN: file handle */
+                "Efield",        /*!< IN: name of dataset to write */
+                FieldstrengthEx, /*!< IN: X axis data */
+                FieldstrengthEy, /*!< IN: Y axis data */
+                FieldstrengthEz  /*!< IN: Z axis data */
+        );
         H5Block3dSetFieldSpacing(file, "Efield", stepEx, stepEy, stepEz);
-        H5Block3dSetFieldOrigin (file, "Efield", sEx[0], sEy[0], sEz[0]);
+        H5Block3dSetFieldOrigin(file, "Efield", sEx[0], sEy[0], sEz[0]);
     }
 
     std::cout << "number Bdata " << m << std::endl;
 
     if (hfield) {
-
         h5_float64_t* sHx = new h5_float64_t[m];
         h5_float64_t* sHy = new h5_float64_t[m];
         h5_float64_t* sHz = new h5_float64_t[m];
@@ -198,9 +199,9 @@ int main(int argc,char *argv[]) {
         }
         finH.close();
 
-        h5_float64_t stepHx = (sHx[m-1] - sHx[0]) / (HgridPx - 1);
-        h5_float64_t stepHy = (sHy[m-1] - sHy[0]) / (HgridPy - 1);
-        h5_float64_t stepHz = (sHz[m-1] - sHz[0]) / (HgridPz - 1);
+        h5_float64_t stepHx = (sHx[m - 1] - sHx[0]) / (HgridPx - 1);
+        h5_float64_t stepHy = (sHy[m - 1] - sHy[0]) / (HgridPy - 1);
+        h5_float64_t stepHz = (sHz[m - 1] - sHz[0]) / (HgridPz - 1);
 
         std::cout << "HgridPx " << HgridPx << " stepHx " << stepHx << std::endl;
         std::cout << "HgridPy " << HgridPy << " stepHy " << stepHy << std::endl;
@@ -209,29 +210,35 @@ int main(int argc,char *argv[]) {
         for (int i = 0; i < HgridPz; i++) {
             for (int j = 0; j < HgridPy; j++) {
                 for (int k = 0; k < HgridPx; k++) {
-                    FieldstrengthHx[k + j * HgridPx + i * HgridPx * HgridPy] = static_cast<h5_float64_t>((Hx[i + j * HgridPz + k * HgridPz * HgridPy]));
-                    FieldstrengthHy[k + j * HgridPx + i * HgridPx * HgridPy] = static_cast<h5_float64_t>((Hy[i + j * HgridPz + k * HgridPz * HgridPy]));
-                    FieldstrengthHz[k + j * HgridPx + i * HgridPx * HgridPy] = static_cast<h5_float64_t>((Hz[i + j * HgridPz + k * HgridPz * HgridPy]));
+                    FieldstrengthHx[k + j * HgridPx + i * HgridPx * HgridPy] =
+                            static_cast<h5_float64_t>(
+                                    (Hx[i + j * HgridPz + k * HgridPz * HgridPy]));
+                    FieldstrengthHy[k + j * HgridPx + i * HgridPx * HgridPy] =
+                            static_cast<h5_float64_t>(
+                                    (Hy[i + j * HgridPz + k * HgridPz * HgridPy]));
+                    FieldstrengthHz[k + j * HgridPx + i * HgridPx * HgridPy] =
+                            static_cast<h5_float64_t>(
+                                    (Hz[i + j * HgridPz + k * HgridPz * HgridPy]));
                 }
             }
         }
-        H5Block3dWriteVector3dFieldFloat64 (
-                                            file,            /*!< IN: file handle */
-                                            "Hfield",        /*!< IN: name of dataset to write */
-                                            FieldstrengthHx, /*!< IN: X axis data */
-                                            FieldstrengthHy, /*!< IN: Y axis data */
-                                            FieldstrengthHz  /*!< IN: Z axis data */
-                                            );
+        H5Block3dWriteVector3dFieldFloat64(
+                file,            /*!< IN: file handle */
+                "Hfield",        /*!< IN: name of dataset to write */
+                FieldstrengthHx, /*!< IN: X axis data */
+                FieldstrengthHy, /*!< IN: Y axis data */
+                FieldstrengthHz  /*!< IN: Z axis data */
+        );
         H5Block3dSetFieldSpacing(file, "Hfield", stepHx, stepHy, stepHz);
-        H5Block3dSetFieldOrigin (file, "Hfield", sHx[0], sHy[0], sHz[0]);
+        H5Block3dSetFieldOrigin(file, "Hfield", sHx[0], sHy[0], sHz[0]);
     }
 
-    H5WriteFileAttribFloat64 (
-                              file,                      /*!< [in] Handle to open file */
-                              "Resonance Frequency(Hz)", /*!< [in] Name of attribute */
-                              &freq,                     /*!< [in] Array of attribute values */
-                              1                          /*!< [in] Number of array elements */
-                              );
+    H5WriteFileAttribFloat64(
+            file,                      /*!< [in] Handle to open file */
+            "Resonance Frequency(Hz)", /*!< [in] Name of attribute */
+            &freq,                     /*!< [in] Array of attribute values */
+            1                          /*!< [in] Number of array elements */
+    );
     H5CloseFile(file);
 
     std::cout << "Done bye ..." << std::endl;

@@ -156,11 +156,13 @@ namespace opalx::spacecharge {
                             for (size_t t = 0; t < geometryTimers.size(); ++t) {
                                 const size_t calls =
                                         t == geometryTimers.size() - 1 && ippl::Comm->size() == 1
-                                                ? 0 : 1;
+                                                ? 0
+                                                : 1;
                                 EXPECT_EQ(
                                         IpplTimings::getMeasurementCount(
                                                 IpplTimings::getTimer(geometryTimers[t])),
-                                        before[t] + calls) << geometryTimers[t];
+                                        before[t] + calls)
+                                        << geometryTimers[t];
                             }
                             const auto local   = solver.getRho()->getLayout().getLocalNDIndex();
                             const auto density = Kokkos::create_mirror_view_and_copy(

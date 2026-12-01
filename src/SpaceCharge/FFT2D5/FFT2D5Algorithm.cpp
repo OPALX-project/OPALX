@@ -239,8 +239,12 @@ namespace opalx::spacecharge {
             if (solveReferencePath_m.extent(0) < 2) return;
             const size_t leaves = resizePathGeometry();
             if (rebuildGeometry) {
-                fft2d5_detail::timed("2D5 Segments", [&] { buildPathSegments(leaves); });
-                fft2d5_detail::timed("2D5 Hierarchy", [&] { buildPathHierarchy(leaves); });
+                fft2d5_detail::timed("2D5 Segments", [&] {
+                    buildPathSegments(leaves);
+                });
+                fft2d5_detail::timed("2D5 Hierarchy", [&] {
+                    buildPathHierarchy(leaves);
+                });
             }
             projectedPositions_m.resize(particles_m.size());
             projectedSegments_m.resize(particles_m.size());
@@ -248,12 +252,10 @@ namespace opalx::spacecharge {
                     !rebuildGeometry && config_m.closedRing ? referencePath_m->length() : 0.;
             // Both timers are registered on every rank, including empty slabs.
             // Projection includes any per-container view resize and its device work.
-            fft2d5_detail::timed(
-                    rebuildGeometry ? "2D5 Project First" : "2D5 Project Post", [&] {
-                        for (size_t c = 0; c < particles_m.size(); ++c)
-                            if (context.trackingActive()[c])
-                                projectContainer(c, leaves, periodicLength);
-                    });
+            fft2d5_detail::timed(rebuildGeometry ? "2D5 Project First" : "2D5 Project Post", [&] {
+                for (size_t c = 0; c < particles_m.size(); ++c)
+                    if (context.trackingActive()[c]) projectContainer(c, leaves, periodicLength);
+            });
         });
     }
 
