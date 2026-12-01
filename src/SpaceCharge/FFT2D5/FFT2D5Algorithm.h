@@ -35,7 +35,8 @@ namespace opalx::spacecharge {
      * lab in the kernels, so no container changes frame.
      *
      * Particles outside the transverse box deposit nothing and get no transverse field, but get
-     * E_s. With several ranks the particles migrate to the rank owning their slices.
+     * E_s; invalid particles are skipped and get zero fields. With several ranks the particles
+     * migrate to the rank owning their slices.
      *
      * The path, grid and FFT plans are built by initialize() on the first solve, not by the
      * constructor: without REFPATHFNAME the path is the design path that the OrbitThreader
