@@ -1,3 +1,8 @@
+/**
+ * @file ParticleContainer.hpp
+ * @brief The particles of one BEAM: their attributes, charge and mass, reference particle and
+ *        frame.
+ */
 
 #ifndef OPAL_PARTICLE_CONTAINER_H
 #define OPAL_PARTICLE_CONTAINER_H
@@ -74,7 +79,7 @@ class ParticleContainer
               ippl::ParticleSpatialLayout<T, Dim, ippl::UniformCartesian<T, Dim>>,
               Kokkos::DefaultExecutionSpace::memory_space> {
     /**
-     * @brief Alias for the `ippl::ParticleBase` specialization this container inherits from.
+     * Alias for the `ippl::ParticleBase` specialization this container inherits from.
      *
      * The second template argument is a parameter pack of Kokkos view properties forwarded to
      * the optional `ID` attribute's storage. IPPL gates the `ID` attribute on
@@ -106,21 +111,24 @@ public:
 
     enum class QMStorageMode { SingleValue, Attributes };
 
-    /// Defines which type to use as a particle bin.
-    using bin_index_type = short int;  // Needed in AdaptBins class
+    /// Type of a particle's bin index; AdaptBins uses it.
+    using bin_index_type = short int;
 
     /// View types of Q and M values
     using qm_view_type = typename ippl::ParticleAttrib<double>::view_type;
 
-    /// Per-particle polarization vector type: 3D vector in double precision, |Pol| in [0, 1].
-    /// Double, like R and P, because Pol is rotated with every frame change (transformBunch)
-    /// and float storage would round it again at each rotation.
+    /**
+     * Per-particle polarization vector type: 3D vector in double precision, |Pol| in [0, 1].
+     * Double, like R and P, because Pol is rotated with every frame change (transformBunch) and
+     * float storage would round it again at each rotation.
+     */
     using spin_vector_type = ippl::Vector<double, 3>;
 
 public:
-    /// Charge view in [Cb].
-    /// In `SingleValue` mode this is a rank-1 view of length 1.
-    /// In `Attributes` mode this is the per-particle attribute view.
+    /**
+     * @brief Charge view (C): in `SingleValue` mode a view of length 1, in `Attributes` mode the
+     *        per-particle attribute view.
+     */
     qm_view_type getQView() const {
         if (qmStorageMode_m == QMStorageMode::Attributes) {
             return QAttr.getView();
@@ -128,9 +136,11 @@ public:
         return QView_m;
     }
 
-    /// Charge view in [Cb] over the full attribute storage.
-    /// In `Attributes` mode it also covers the ghost particles that a spatial-overlap layout
-    /// stores after the local ones, where `getQView()` ends at the local count.
+    /**
+     * @brief Charge view (C) over the full attribute storage. In `Attributes` mode it also covers
+     *        the ghost particles that a spatial-overlap layout stores after the local ones, where
+     *        getQView() ends at the local count.
+     */
     qm_view_type getQStorageView() const {
         if (qmStorageMode_m == QMStorageMode::Attributes) {
             return qm_view_type(QAttr.getView().data(), QAttr.size());
@@ -138,9 +148,10 @@ public:
         return QView_m;
     }
 
-    /// Mass view in [GeV].
-    /// In `SingleValue` mode this is a rank-1 view of length 1.
-    /// In `Attributes` mode this is the per-particle attribute view.
+    /**
+     * @brief Mass view (GeV): in `SingleValue` mode a view of length 1, in `Attributes` mode the
+     *        per-particle attribute view.
+     */
     qm_view_type getMView() const {
         if (qmStorageMode_m == QMStorageMode::Attributes) {
             return MAttr.getView();
@@ -148,38 +159,38 @@ public:
         return MView_m;
     }
 
-    /// timestep in [s]
+    /// Time step of each particle (s).
     ippl::ParticleAttrib<double> dt;
 
     // Not used anywhere; commented out so it is not stored and moved for every particle.
     // /// the scalar potential in [Cb/s]
     // ippl::ParticleAttrib<double> Phi;
 
-    /// the energy bin the particle is in
+    /// Energy bin of each particle.
     ippl::ParticleAttrib<bin_index_type> Bin;
 
-    /// particle momenta [\beta\gamma]
+    /// Momentum of each particle (beta gamma).
     typename Base::particle_position_type P;
 
-    /// electric field at particle position
+    /// Electric field at each particle.
     typename Base::particle_position_type E;
 
-    /// electric field for gun simulation with bins
-    // typename Base::particle_position_type Etmp; // TODO: might not need this...
+    // Not used: electric field for gun simulation with bins.
+    // typename Base::particle_position_type Etmp;
 
-    /// magnetic field at particle position
+    /// Magnetic field at each particle.
     typename Base::particle_position_type B;
 
-    /// particle deletion mask (indicates which particles are deleted every timestep)
+    /// Marks the particles that deleteInvalidParticles() deletes.
     ippl::ParticleAttrib<bool> InvalidMask;
 
-    /// Per-particle polarization vector (rest-frame Pauli expectation values along the same
-    /// axes as P, i.e. the bunch frame; |Pol| in [0, 1]). Registered only when spinEnabled_m
-    /// is true.
+    /**
+     * Polarization of each particle: rest-frame Pauli expectation values along the same axes as
+     * P, i.e. the bunch frame; |Pol| in [0, 1]. Registered only when spinEnabled_m is true.
+     */
     ippl::ParticleAttrib<spin_vector_type> Pol;
 
-    /// Returns true when per-particle spin storage was enabled at construction
-    /// (enabled per beam when the BEAM has POLARIZATION set).
+    /// @brief Whether Pol is stored and spin tracked (the BEAM has POLARIZATION set).
     bool hasSpin() const { return spinEnabled_m; }
 
     /// @brief Particle species of this container; UNNAMED until setSpecies().
@@ -189,7 +200,17 @@ public:
     void setSpecies(ParticleType species) { species_m = species; }
 
 public:
-    /// @param qmAttributes Store Q and M per particle (OPTION QM_MODE = ATTRIBUTES).
+    /**
+     * @brief Make an empty container on @p mesh and @p FL.
+     *
+     * @param mesh           Mesh of the bunch's CartesianDomain.
+     * @param FL             Field layout of the bunch's CartesianDomain.
+     * @param spinEnabled    Store Pol and track spin.
+     * @param layoutType     Spatial, or SpatialOverlap for P3M.
+     * @param overlapCutoff  P3M cutoff (m); only for SpatialOverlap.
+     * @param particleBC     Boundary condition for the particles.
+     * @param qmAttributes   Store Q and M per particle (OPTION QM_MODE = ATTRIBUTES).
+     */
     ParticleContainer(
             Mesh_t<Dim>& mesh, FieldLayout_t<Dim>& FL, bool spinEnabled = false,
             LayoutType layoutType = LayoutType::Spatial, T overlapCutoff = 0.0,
@@ -214,18 +235,15 @@ public:
 
     ~ParticleContainer() {}
 
-    /// Frame the local particle data is in now.
+    /// @brief Frame the local particle data is in now.
     const ParticleFrame& frame() const { return containerState_m->frame; }
 
     /**
      * @brief Move the local particle data into @p target with one transform, or none if it is
-     * already there.
-     *
-     * This is the only way particle data changes frame. It translates R and rotates P, E, B and
-     * Pol; it is rank-local. Build @p target from the current reference frame (see
-     * ParticleFrame).
-     *
-     * @param clearFields E and B are zeroed instead of rotated, also when no transform is needed.
+     *        already there. This is the only way particle data changes frame. It translates R and
+     *        rotates P, E, B and Pol; it is rank-local. Build @p target from the current
+     *        reference frame (see ParticleFrame). With @p clearFields, E and B are zeroed instead
+     *        of rotated, also when no transform is needed.
      */
     void enterFrame(const ParticleFrame& target, bool clearFields = false) {
         if (clearFields) {
@@ -236,10 +254,13 @@ public:
         containerState_m->frame = target;
     }
 
+    /// @brief Move the local particle data back into the reference frame.
     void enterReferenceFrame() { enterFrame(ParticleFrame()); }
 
-    /// Holds the container in @p frame and returns it to its reference frame when the scope
-    /// ends, also when an exception unwinds it.
+    /**
+     * @brief Holds the container in @p frame and returns it to its reference frame when the
+     *        scope ends, also when an exception unwinds it.
+     */
     class FrameScope {
     public:
         FrameScope(
@@ -254,7 +275,7 @@ public:
         ParticleContainer& container_m;
     };
 
-    /// @throws OpalException from @p where if the particle data is not in the reference frame.
+    /// @brief Stop with an error from @p where if the particle data is not in the reference frame.
     void requireReferenceFrame(const std::string& where) const {
         if (!frame().isReference())
             throw OpalException(
@@ -263,14 +284,15 @@ public:
     }
 
     /**
-     * @brief Bring the local particles from index @p first on, written in @p createdIn, into
-     * the current frame. The particles before @p first do not move.
-     *
-     * For emission: samplers append new particles in their own frame.
+     * @brief Bring the local particles from index @p first on, written in @p createdIn, into the
+     *        current frame. The particles before @p first do not move. For emission: samplers
+     *        append new particles in their own frame.
      */
     void adoptParticles(const ParticleFrame& createdIn, size_t first) {
         if (!(createdIn == frame())) transformBunch(createdIn.to(frame()), false, first);
     }
+
+    /// @brief The particle layout: the overlap layout for P3M, else the spatial layout.
     SpatialLayout_t& getPL() {
         return overlapLayout_m ? static_cast<SpatialLayout_t&>(*overlapLayout_m) : *spatialLayout_m;
     }
@@ -280,8 +302,10 @@ public:
                                : *spatialLayout_m;
     }
 
+    /// @brief Whether the container uses the overlap layout (P3M).
     bool hasP3MLayout() const { return overlapLayout_m != nullptr; }
 
+    /// @brief The overlap layout; stops with an error if the container does not use it.
     P3MLayout_t& getP3MLayout() {
         if (!overlapLayout_m) {
             throw OpalException(
@@ -300,6 +324,7 @@ public:
         return *overlapLayout_m;
     }
 
+    /// @brief Give the particle layout the new field layout @p FL and mesh @p mesh.
     void updateLayout(FieldLayout_t<Dim>& FL, Mesh_t<Dim>& mesh) {
         if (overlapLayout_m) {
             overlapLayout_m->updateLayout(FL, mesh);
@@ -309,14 +334,17 @@ public:
     }
 
     /**
-     * @brief Update the overlap layout and its P3M cutoff together.
-     * @param overlapCutoff Cutoff in metres, checked against the new rank regions; it takes
-     * effect at the next update().
+     * @brief Update the overlap layout and its P3M cutoff together. @p overlapCutoff (m) is
+     *        checked against the new rank regions and takes effect at the next update().
      */
     void updateLayout(FieldLayout_t<Dim>& FL, Mesh_t<Dim>& mesh, T overlapCutoff) {
         getP3MLayout().updateLayout(FL, mesh, overlapCutoff);
     }
 
+    /**
+     * @brief Send each particle to the rank whose region holds it; the overlap layout also
+     *        copies the ghost particles.
+     */
     void update() {
         if (overlapLayout_m) {
             overlapLayout_m->update(*this);
@@ -325,6 +353,10 @@ public:
         }
     }
 
+    /**
+     * @brief Register with @p handler and keep the slot it returns; the frame and the
+     *        unitless-position flag held so far move into it.
+     */
     void setBunchStateHandler(std::shared_ptr<BunchStateHandler> handler) {
         // We only keep the slot: per-container flags own their own sync, so
         // no back-reference to the handler is needed. The handler itself
@@ -336,11 +368,9 @@ public:
     }
 
     /**
-     * @brief Set the charge per particle of this container.
-     * @param q Charge value in [Cb].
-     *
-     * The container keeps @p q in both storage modes. In `QMStorageMode::Attributes` it is also
-     * assigned to every local particle; particles created later get it in createParticles().
+     * @brief Set the charge per particle of this container to @p q (C). The container keeps @p q
+     *        in both storage modes. In `QMStorageMode::Attributes` it is also assigned to every
+     *        local particle; particles created later get it in createParticles().
      */
     void setQ(double q) {
         Kokkos::deep_copy(QView_m, q);
@@ -354,23 +384,20 @@ public:
         }
     }
 
-    /// @brief Charge per particle [Cb] of this container, as set with setQ(), in both storage
-    ///        modes.
+    /// @brief Charge per particle (C) of this container, as set with setQ(), in both modes.
     double getChargePerParticle() const {
         double q = 0.0;
         Kokkos::deep_copy(q, Kokkos::subview(QView_m, 0));
         return q;
     }
 
-    /// @brief Get total charge [Cb] in this container.
+    /// @brief Total charge (C) of this container.
     double getTotalCharge() const { return getChargePerParticle() * this->getTotalNum(); }
 
     /**
-     * @brief Set the mass per particle of this container.
-     * @param m Mass value in [GeV].
-     *
-     * The container keeps @p m in both storage modes. In `QMStorageMode::Attributes` it is also
-     * assigned to every local particle; particles created later get it in createParticles().
+     * @brief Set the mass per particle of this container to @p m (GeV). The container keeps @p m
+     *        in both storage modes. In `QMStorageMode::Attributes` it is also assigned to every
+     *        local particle; particles created later get it in createParticles().
      */
     void setM(double m) {
         Kokkos::deep_copy(MView_m, m);
@@ -384,37 +411,38 @@ public:
         }
     }
 
-    /// @brief Mass per particle [GeV] of this container, as set with setM(), in both storage
-    ///        modes.
+    /// @brief Mass per particle (GeV) of this container, as set with setM(), in both modes.
     double getMassPerParticle() const {
         double m = 0.0;
         Kokkos::deep_copy(m, Kokkos::subview(MView_m, 0));
         return m;
     }
 
-    /// @brief Get total mass [GeV] in this container.
+    /// @brief Total mass (GeV) of this container.
     double getTotalMass() const { return getMassPerParticle() * this->getTotalNum(); }
 
-    /// @brief Get the reference particle position.
+    /// @brief The reference particle position.
     const Vector_t<double, Dim>& getRefPartR() const { return refPartR_m; }
 
-    /// @brief Set the reference particle position.
+    /// @brief Set the reference particle position to @p refPartR.
     void setRefPartR(const Vector_t<double, Dim>& refPartR) { refPartR_m = refPartR; }
 
-    /// @brief Get the reference particle momentum.
+    /// @brief The reference particle momentum.
     const Vector_t<double, Dim>& getRefPartP() const { return refPartP_m; }
 
-    /// @brief Set the reference particle momentum.
+    /// @brief Set the reference particle momentum to @p refPartP.
     void setRefPartP(const Vector_t<double, Dim>& refPartP) { refPartP_m = refPartP; }
 
-    /// @brief Set reference particle data; the container keeps its own copy.
+    /// @brief Set the reference particle data to a copy of @p ref.
     void setReference(const PartData& ref) { reference_m = ref; }
 
-    /// @brief Get reference particle data; nullptr until setReference() is called.
+    /// @brief The reference particle data; nullptr until setReference() is called.
     const PartData* getReference() const { return reference_m ? &*reference_m : nullptr; }
 
-    /// @brief Reference particle data; stops with an error from @p where if setReference() was
-    ///        not called.
+    /**
+     * @brief The reference particle data; stops with an error from @p where if setReference()
+     *        was not called.
+     */
     const PartData& requireReference(const std::string& where) const {
         if (!reference_m) {
             throw OpalException(where, "The particle container has no reference particle data.");
@@ -422,25 +450,26 @@ public:
         return *reference_m;
     }
 
-    /// @brief Set longitudinal position along design trajectory.
+    /// @brief Set the path length along the design trajectory to @p sPos (m).
     void set_sPos(double sPos) { sPos_m = sPos; }
 
-    /// @brief Get longitudinal position along design trajectory.
+    /// @brief The path length along the design trajectory (m).
     double get_sPos() const { return sPos_m; }
 
-    /// @brief Get local-to-lab coordinate transformation (const).
+    /// @brief The transform from the reference frame to the lab frame.
     const CoordinateSystemTrafo& getToLabTrafo() const { return toLabTrafo_m; }
 
-    /// @brief Redefine the reference frame; the particle data is declared to be in it.
+    /// @brief Set the reference frame to @p toLabTrafo; the particle data is declared to be in it.
     void setToLabTrafo(const CoordinateSystemTrafo& toLabTrafo) {
         requireReferenceFrame("ParticleContainer::setToLabTrafo");
         toLabTrafo_m = toLabTrafo;
     }
 
     /**
-     * @brief Advance reference/lab transform state and map bunch accordingly.
-     * @return The frame change applied to the bunch (old bunch frame to new bunch frame), so
-     *   containers that use this container's reference can apply the same change.
+     * @brief Move the reference frame onto the reference particle and the particles into the new
+     *        frame, and add the distance moved to the path length, with the sign of @p bunchDT.
+     *        Returns the frame change applied to the particles (old frame to new frame), so
+     *        containers that use this container's reference can apply the same change.
      */
     CoordinateSystemTrafo updateRefToLabCSTrafo(double bunchDT) {
         requireReferenceFrame("ParticleContainer::updateRefToLabCSTrafo");
@@ -458,13 +487,10 @@ public:
     }
 
     /**
-     * @brief Take over another container's reference particle, frame and path length.
-     *
-     * Used for a decay daughter container, which has no reference particle of its own. The
-     * particles are not moved; use this only when both containers already share a frame or
-     * this container is empty.
-     *
-     * @param root Container whose reference particle this container uses.
+     * @brief Take over the reference particle, frame and path length of @p root, the container
+     *        whose reference particle this one uses. Used for a decay daughter container, which
+     *        has no reference particle of its own. The particles are not moved; use this only
+     *        when both containers already share a frame or this container is empty.
      */
     void copyReferenceOf(const ParticleContainer& root) {
         requireReferenceFrame("ParticleContainer::copyReferenceOf");
@@ -475,14 +501,11 @@ public:
     }
 
     /**
-     * @brief Follow a frame change of the container whose reference particle this one uses.
-     *
-     * Applies @p update (the value returned by @p root's updateRefToLabCSTrafo, or the
-     * identity) to this container's particles, then copies @p root's reference particle,
-     * frame and path length. The particles' lab positions do not change.
-     *
-     * @param root Container whose reference particle this container uses.
-     * @param update Frame change @p root applied to its own particles in this step.
+     * @brief Follow a frame change of @p root, the container whose reference particle this one
+     *        uses. Applies @p update (the frame change @p root applied to its own particles in
+     *        this step, as returned by its updateRefToLabCSTrafo(), or the identity) to this
+     *        container's particles, then copies @p root's reference particle, frame and path
+     *        length. The particles' lab positions do not change.
      */
     void followFrameOf(const ParticleContainer& root, const CoordinateSystemTrafo& update) {
         requireReferenceFrame("ParticleContainer::followFrameOf");
@@ -490,7 +513,11 @@ public:
         copyReferenceOf(root);
     }
 
-    /// @brief Apply a fractional Boris step and update reference/lab transform state.
+    /**
+     * @brief Drift the reference particle over @p tau (s), set the path length to
+     *        @p pathLengthTarget and move the reference frame onto the reference particle. The
+     *        particles are not moved, so they move with the frame.
+     */
     void applyFractionalStep(double tau, double pathLengthTarget) {
         requireReferenceFrame("ParticleContainer::applyFractionalStep");
         const BorisPusher pusher;
@@ -596,12 +623,8 @@ public:
     }
 
     /**
-     * @brief Scale particle time-step weights by charge before scatter.
-     *
-     * Multiplies each local `dt[i]` by the corresponding charge used for deposition.
-     * In `QMStorageMode::Attributes`, the per-particle `QAttr(i)` is used.
-     * In `QMStorageMode::SingleValue`, the shared scalar `QView_m(0)` is used.
-     *
+     * @brief Multiply each local dt by the particle's charge before the scatter: by QAttr in
+     *        `QMStorageMode::Attributes`, by the shared value in `QMStorageMode::SingleValue`.
      */
     void scaleDtByCharge() {
         auto dtView       = dt.getView();
@@ -624,13 +647,7 @@ public:
         Kokkos::fence();
     }
 
-    /**
-     * @brief Restore original `dt` values after `scaleDtByCharge()`.
-     *
-     * Divides each local `dt[i]` by the same charge factor applied in
-     * `scaleDtByCharge()`.
-     *
-     */
+    /// @brief Divide each local dt by the charge again, undoing scaleDtByCharge().
     void unscaleDtByCharge() {
         auto dtView       = dt.getView();
         const size_type n = this->getLocalNum();
@@ -653,11 +670,8 @@ public:
     }
 
     /**
-     * @brief Transform positions to unitless coordinates using each particle's dt[i].
-     *
-     * Applies \f$ R'_i = R_i / (c \, dt_i) \f$. Requires valid non-zero dt values per particle.
-     *
-     * @throws OpalException if this container is already in unitless positions.
+     * @brief Divide each local position by c dt of its particle, R' = R / (c dt). Every particle
+     *        needs a non-zero dt.
      */
     void switchToUnitlessPositions() {
         if (containerState_m->unitlessPositions) {
@@ -675,13 +689,7 @@ public:
         containerState_m->setUnitlessPositions(true);
     }
 
-    /**
-     * @brief Restore physical positions from unitless form using each particle's dt[i].
-     *
-     * Applies \f$ R_i = R'_i \, c \, dt_i \f$.
-     *
-     * @throws OpalException if this container is not currently in unitless positions.
-     */
+    /// @brief Multiply each local position by c dt of its particle again, R = R' c dt.
     void switchOffUnitlessPositions() {
         if (!containerState_m->unitlessPositions) {
             throw OpalException(
@@ -697,23 +705,24 @@ public:
         Kokkos::fence();
         containerState_m->setUnitlessPositions(false);
     }
+
+    /// @brief Whether Q and M are stored once (SingleValue) or per particle (Attributes).
     QMStorageMode getQMStorageMode() const { return qmStorageMode_m; }
 
+    /// @brief Give the container the global processes (e.g. decay) in @p processes.
     void setGlobalProcesses(std::vector<std::unique_ptr<GlobalProcess>> processes) {
         globalProcesses_m = std::move(processes);
     }
 
+    /// @brief The global processes of this container.
     const std::vector<std::unique_ptr<GlobalProcess>>& getGlobalProcesses() const {
         return globalProcesses_m;
     }
 
     /**
-     * @brief Mark particles whose position lies outside the box [@p lower, @p upper].
-     *
-     * ORs the outside decision into InvalidMask; deletion is deferred to deleteInvalidParticles().
-     * Collective.
-     *
-     * @return Global number of newly marked particles (across all MPI ranks).
+     * @brief Mark the particles outside the box [@p lower, @p upper] in InvalidMask;
+     *        deleteInvalidParticles() deletes them later. Returns the number of newly marked
+     *        particles summed over all ranks. Collective.
      */
     size_type markParticlesOutside(
             const Vector_t<double, Dim>& lower, const Vector_t<double, Dim>& upper) {
@@ -744,13 +753,10 @@ public:
     }
 
     /**
-     * @brief Mark particles at or behind the plane z = @p planeZ that move backwards (P_z < 0),
-     *        with z and P_z read in the frame @p toPlaneFrame maps into.
-     *
-     * ORs into InvalidMask; the particles stay where they are.
-     *
-     * @param toPlaneFrame Transform from the particles' current frame into the plane's frame.
-     * @return Local number of newly marked particles (not reduced over MPI ranks).
+     * @brief Mark the particles at or behind the plane z = @p planeZ that move backwards
+     *        (P_z < 0) in InvalidMask; the particles stay where they are. z and P_z are read in
+     *        the plane's frame, which @p toPlaneFrame maps the current frame into. Returns the
+     *        number of newly marked particles on this rank only (not summed over the ranks).
      */
     size_type markBackwardParticles(const RigidTransform& toPlaneFrame, double planeZ) {
         auto Rview   = this->R.getView();
@@ -775,18 +781,11 @@ public:
     }
 
     /**
-     * @brief Create/allocate a specified number of particles.
-     *
-     * This function creates a given number of particles in the container. It's a wrapper around the
-     * non destructive IPPL particle create function, but will print out a warning if the create
-     * call led to unnecessary reallocation (i.e. if the new total number of particles exceeds the
-     * previous capacity). With per-particle storage (`QMStorageMode::Attributes`) the new
-     * particles get the charge and mass per particle of the container.
-     *
-     * @note The underlying `create` is a collective call, so all MPI ranks must call this function.
-     * IPPL automatically handles the short-circuit if internal capacity is sufficient.
-     *
-     * @param numParticles The number of particles to create.
+     * @brief Add @p numParticles particles on this rank, keeping the existing ones, and set
+     *        InvalidMask, dt, Bin, E, B and Pol of the new particles to zero. With
+     *        `QMStorageMode::Attributes` they get the container's charge and mass per particle.
+     *        Prints a warning if the particle arrays had to grow. Collective, since IPPL's
+     *        create() is: all ranks must call it.
      */
     void createParticles(size_type numParticles) {
         Inform m("ParticleContainer::createParticles");
@@ -799,7 +798,7 @@ public:
 
         // Initialize newly active slots.  Emitted particles are created after
         // the per-step field reset, so E/B must be explicitly cleared here.
-        /// \todo: can probably be removed later, after my flattop debugging
+        // TODO: can probably be removed later, after my flattop debugging
         auto invalid = InvalidMask.getView();
         auto dtView  = dt.getView();
         // auto phiView = Phi.getView();
@@ -858,6 +857,10 @@ public:
         }
     }
 
+    /**
+     * @brief Reserve room for @p numParticles particles in an empty container. Stops with an
+     *        error if the arrays are already allocated; createParticles() adds particles.
+     */
     void allocateParticles(size_type numParticles) {
         Inform m("ParticleContainer::allocateParticles");
 
@@ -879,6 +882,10 @@ public:
         m << level4 << std::setw(32) << "Size of underlying view:" << this->R.size() << endl;
     }
 
+    /**
+     * @brief Print per rank the share of particles and of allocated memory, titled with
+     *        @p label. Collective.
+     */
     void printRankLoadInfo(const std::string& label = "") const {
         const int nranks = ippl::Comm->size();
         const int rank   = ippl::Comm->rank();
@@ -958,12 +965,10 @@ public:
     }
 
     /**
-     * @brief Delete particles currently marked in InvalidMask.
-     *
-     * This is the only ParticleContainer function that is allowed to compact the
-     * IPPL particle arrays. All deletion producers must only update InvalidMask.
-     *
-     * @return Global number of particles deleted (across all MPI ranks).
+     * @brief Delete the particles marked in InvalidMask and clear the mask. This is the only
+     *        function that compacts the IPPL particle arrays; everything else only marks
+     *        particles. Returns the number of deleted particles summed over all ranks.
+     *        Collective.
      */
     size_type deleteInvalidParticles() {
         Inform m("ParticleContainer::deleteInvalidParticles");
@@ -1008,8 +1013,10 @@ public:
     }
 
 private:
-    /// Register the per-particle attributes with IPPL, so they are moved and deleted with the
-    /// particles. Q, M and Pol only when their storage is enabled.
+    /**
+     * @brief Register the per-particle attributes with IPPL, so they are moved and deleted with
+     *        the particles. Q, M and Pol only when their storage is enabled.
+     */
     void registerAttributes() {
         this->addAttribute(dt);
         // this->addAttribute(Phi);
@@ -1027,8 +1034,10 @@ private:
         }
     }
 
-    /// Translate R and rotate P, E, B and Pol of the local particles from index @p first on;
-    /// see enterFrame().
+    /**
+     * @brief Translate R and rotate P, E, B and Pol of the local particles from index @p first
+     *        on with @p trafo; E and B are left alone if @p fieldsCleared. See enterFrame().
+     */
     void transformBunch(
             const CoordinateSystemTrafo& trafo, bool fieldsCleared = false, size_t first = 0) {
         const size_t nLoc = this->getLocalNum();
@@ -1046,43 +1055,55 @@ private:
         }
     }
 
+    /// Particle layout without ghost particles; set unless the layout is SpatialOverlap.
     std::unique_ptr<SpatialLayout_t> spatialLayout_m;
+
+    /// Particle layout with ghost particles for P3M; set for SpatialOverlap.
     std::unique_ptr<P3MLayout_t> overlapLayout_m;
 
+    /// Whether Q and M are stored once or per particle (OPTION QM_MODE).
     QMStorageMode qmStorageMode_m = QMStorageMode::SingleValue;
 
-    /// Per-container state slot; standalone until `setBunchStateHandler` replaces it with a slot
-    /// allocated by the handler. Owned here as the only strong reference; the handler keeps a
-    /// weak_ptr, so destroying this container automatically releases the slot. The slot's own
-    /// methods handle MPI consistency, so no direct handler reference is needed.
+    /**
+     * Per-container state slot; standalone until `setBunchStateHandler` replaces it with a slot
+     * allocated by the handler. Owned here as the only strong reference; the handler keeps a
+     * weak_ptr, so destroying this container automatically releases the slot. The slot's own
+     * methods handle MPI consistency, so no direct handler reference is needed.
+     */
     std::shared_ptr<BunchStateHandler::ContainerState> containerState_m =
             std::make_shared<BunchStateHandler::ContainerState>();
 
-    // Single shared scalar mode stored as a length-1 Kokkos view.
+    /// Charge per particle (C) of the container, a view of length 1; kept in both modes.
     qm_view_type QView_m;
+
+    /// Mass per particle (GeV) of the container, a view of length 1; kept in both modes.
     qm_view_type MView_m;
 
-    // Per-particle attributes mode
+    /// Charge of each particle (C); registered only in `Attributes` mode.
     ippl::ParticleAttrib<double> QAttr;
+
+    /// Mass of each particle (GeV); registered only in `Attributes` mode.
     ippl::ParticleAttrib<double> MAttr;
 
-    // Whether the spin attribute is registered on this container.
+    /// Whether Pol is registered and spin tracked.
     bool spinEnabled_m = false;
 
-    // Particle species (PARTICLE of the BEAM).
+    /// Particle species (PARTICLE of the BEAM).
     ParticleType species_m = ParticleType::UNNAMED;
 
-    // Reference particle information
+    /// Reference particle position.
     Vector_t<double, Dim> refPartR_m;
+
+    /// Reference particle momentum.
     Vector_t<double, Dim> refPartP_m;
 
-    // Reference particle to lab transformation
+    /// Transform from the reference frame to the lab frame.
     CoordinateSystemTrafo toLabTrafo_m;
 
-    // Particle reference data (!= reference particle)
+    /// Charge, rest mass and start momentum of the species; empty until setReference().
     std::optional<PartData> reference_m;
 
-    // Distance along the beamline
+    /// Path length of the reference particle along the design trajectory (m).
     double sPos_m = 0.0;
 
     /// Global physics processes attached to this container.
