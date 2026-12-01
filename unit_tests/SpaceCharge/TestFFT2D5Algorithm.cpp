@@ -8,7 +8,6 @@
 #include "PartBunch/BunchStateHandler.h"
 #include "Physics/Physics.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
-#include "Utilities/Options.h"
 
 #include <array>
 #include <cmath>
@@ -174,6 +173,8 @@ namespace opalx::spacecharge {
                 values.pipeSizeY             = 1.0;
                 values.beamRadius            = 0.1;
                 values.referencePathFile     = pathFile_m.string();
+                // Serial slices (SLICEBATCH=0), the default when these tests were written.
+                values.sliceBatchSize = 0;
                 return values;
             }
 
@@ -306,14 +307,13 @@ namespace opalx::spacecharge {
         };
 
         TEST_F(FFT2D5AlgorithmTest, WarmupAndFirstPhysicalSolveHaveSeparateTimers) {
-            const int previousBatch  = Options::fft2d5BatchSize;
-            Options::fft2d5BatchSize = 8;
-            const auto positions     = sourcePositions();
+            const auto positions = sourcePositions();
             const Vector momentum(0., 0., .4);
             setPhysicalSource(positions, momentum, CoordinateSystemTrafo());
             std::array containers{particles_m.get()};
-            auto settings          = config(FFT2D5LongitudinalFieldMode::Open);
-            settings.grid.meshSize = {16, 16, 16};
+            auto settings           = config(FFT2D5LongitudinalFieldMode::Open);
+            settings.grid.meshSize  = {16, 16, 16};
+            settings.sliceBatchSize = 8;
             FFT2D5Algorithm solver(settings, containers, bunchState_m);
             const auto count = [](const char* name) {
                 return IpplTimings::getMeasurementCount(IpplTimings::getTimer(name));
@@ -348,7 +348,6 @@ namespace opalx::spacecharge {
             EXPECT_EQ(count("2D5 FFT Rho"), physicalFFT);
             EXPECT_EQ(count("2D5 Warmup"), warmup + 2);
             expectSourceRestored(positions, momentum);
-            Options::fft2d5BatchSize = previousBatch;
         }
 
         TEST_F(FFT2D5AlgorithmTest, LazyInitializationSkipsEmptySlices) {
@@ -591,18 +590,18 @@ namespace opalx::spacecharge {
                 settings.closedRing    = closed;
                 std::array containers{particles_m.get()};
                 FFT2D5Algorithm serial(settings, containers, bunchState_m);
-                ASSERT_EQ(Options::fft2d5BatchSize, 0);
+                ASSERT_EQ(settings.sliceBatchSize, 0);
                 const auto reference = serial.solve(context);
                 auto expectedE       = Kokkos::create_mirror(particles_m->E.getView());
                 auto expectedB       = Kokkos::create_mirror(particles_m->B.getView());
                 Kokkos::deep_copy(expectedE, particles_m->E.getView());
                 Kokkos::deep_copy(expectedB, particles_m->B.getView());
                 for (int batch : {1, 8, 32, 64}) {
-                    Options::fft2d5BatchSize = batch;
-                    FFT2D5Algorithm solver(settings, containers, bunchState_m);
+                    auto batched           = settings;
+                    batched.sliceBatchSize = batch;
+                    FFT2D5Algorithm solver(batched, containers, bunchState_m);
                     solver.ensureInitialized();
-                    Options::fft2d5BatchSize = 0;
-                    const auto result        = solver.solve(context);
+                    const auto result = solver.solve(context);
                     EXPECT_EQ(result.backendSolves, reference.backendSolves);
                     const auto actualE = Kokkos::create_mirror_view_and_copy(
                             Kokkos::HostSpace(), particles_m->E.getView());
