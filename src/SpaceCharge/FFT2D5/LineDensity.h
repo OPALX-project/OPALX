@@ -40,13 +40,11 @@ namespace opalx::spacecharge {
         /// Index k is global slice k.
         [[nodiscard]] const Profile& gradient() const { return gradient_m; }
 
-        /// g / (4 pi eps0) [m/F] with the geometry factor g of PIPEMODE.
+        /**
+         * @brief g / (4 pi eps0) [m/F] with the geometry factor g of PIPEMODE.
+         * @note The pipe radius in g is min(PIPESIZEX, PIPESIZEY), a full width of the grid.
+         */
         [[nodiscard]] static double coupling(const FFT2D5Config& config);
-
-        // Kernel launch sites; public because CUDA lambdas cannot be launched from private members.
-        void sumPlanes(const SliceGrid& grid);
-        void assembleProfile(const SliceGrid& grid);
-        void differentiate(const SliceGrid& grid);
 
     private:
         FFT2D5LongitudinalFieldMode mode_m;

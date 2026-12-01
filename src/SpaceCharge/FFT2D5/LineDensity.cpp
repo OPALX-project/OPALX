@@ -21,6 +21,85 @@ namespace opalx::spacecharge {
         constexpr double ParallelPlatesG0 = 0.67;
         constexpr double OpenG0           = 6.36;
 
+        /// Sum of every local plane, ghost cells included.
+        void sumPlanes(
+                const SliceGrid::ScalarField::view_type& rho, const LineDensity::Profile& sums) {
+            using Team       = Kokkos::TeamPolicy<>::member_type;
+            const bool xFast = rho.stride(0) < rho.stride(1);
+            const auto fast  = rho.extent(xFast ? 0 : 1);
+            const auto slow  = rho.extent(xFast ? 1 : 0);
+#ifdef KOKKOS_ENABLE_CUDA
+            constexpr int vectorLength = 32;
+#else
+            constexpr int vectorLength = 1;
+#endif
+            Kokkos::parallel_for(
+                    "LineDensity::sumPlanes",
+                    Kokkos::TeamPolicy<>(rho.extent(2), Kokkos::AUTO, vectorLength),
+                    KOKKOS_LAMBDA(const Team& team) {
+                        const std::size_t k = team.league_rank();
+                        double sum          = 0.0;
+                        Kokkos::parallel_reduce(
+                                Kokkos::TeamThreadRange(team, slow),
+                                [&](std::size_t row, double& rows) {
+                                    double value = 0.0;
+                                    Kokkos::parallel_reduce(
+                                            Kokkos::ThreadVectorRange(team, fast),
+                                            [&](std::size_t column, double& cells) {
+                                                cells +=
+                                                        rho(xFast ? column : row,
+                                                            xFast ? row : column, k);
+                                            },
+                                            value);
+                                    rows += value;
+                                },
+                                sum);
+                        Kokkos::single(Kokkos::PerTeam(team), [&] {
+                            sums(k) = sum;
+                        });
+                    });
+        }
+
+        /// Adds the local plane sums into sums(slice + 1) of the global slices they belong to.
+        void assembleProfile(
+                const LineDensity::Profile& planes, const LineDensity::Profile& sums, int first,
+                bool closed) {
+            const int slices      = static_cast<int>(sums.extent(0)) - 2;
+            const int localPlanes = static_cast<int>(planes.extent(0));
+            Kokkos::parallel_for(
+                    "LineDensity::assembleProfile", slices, KOKKOS_LAMBDA(int slice) {
+                        // Local plane p is global slice first + p - 1; ghosts wrap on a closed
+                        // ring.
+                        double sum = 0.0;
+                        for (int wrap = closed ? -1 : 0; wrap <= (closed ? 1 : 0); ++wrap) {
+                            const int p = slice - first + 1 + wrap * slices;
+                            if (p >= 0 && p < localPlanes) sum += planes(p);
+                        }
+                        sums(slice + 1) = sum;
+                    });
+        }
+
+        /// Boundary values, the cell area and the centred difference over 2 ds = @p twoDs.
+        void differentiate(
+                const LineDensity::Profile& sums, const LineDensity::Profile& lambda,
+                const LineDensity::Profile& gradient, bool closed, double area, double twoDs) {
+            const int slices = static_cast<int>(gradient.extent(0));
+            Kokkos::parallel_for(
+                    "LineDensity::differentiate", slices + 2, KOKKOS_LAMBDA(int k) {
+                        const auto value = [&](int index) {
+                            if (index == 0) return closed ? sums(slices) : 0.0;
+                            if (index == slices + 1) return closed ? sums(1) : 0.0;
+                            return double(sums(index));
+                        };
+                        // Separate statements: a fused multiply-add would round differently.
+                        const double lower = value(k) * area;
+                        lambda(k)          = lower;
+                        if (k >= slices) return;
+                        const double upper = value(k + 2) * area;
+                        gradient(k)        = (upper - lower) / twoDs;
+                    });
+        }
+
     }  // namespace
 
     LineDensity::LineDensity(const SliceGrid& grid, FFT2D5LongitudinalFieldMode mode)
@@ -33,14 +112,16 @@ namespace opalx::spacecharge {
 
     void LineDensity::update(const SliceGrid& grid) {
         if (mode_m == FFT2D5LongitudinalFieldMode::None) return;
-        sumPlanes(grid);
-        assembleProfile(grid);
+        sumPlanes(grid.chargeDensity().getView(), planeSums_m);
+        assembleProfile(planeSums_m, sums_m, grid.firstLocalSlice(), grid.closedRing());
         if (ippl::Comm->size() > 1) {
             Kokkos::deep_copy(hostSums_m, sums_m);
             ippl::Comm->allreduce(hostSums_m.data() + 1, grid.cells()[2], std::plus<double>());
             Kokkos::deep_copy(sums_m, hostSums_m);
         }
-        differentiate(grid);
+        differentiate(
+                sums_m, lineDensity_m, gradient_m, grid.closedRing(),
+                grid.spacing()[0] * grid.spacing()[1], 2.0 * grid.spacing()[2]);
     }
 
     double LineDensity::coupling(const FFT2D5Config& config) {
@@ -52,87 +133,6 @@ namespace opalx::spacecharge {
             g = ParallelPlatesG0 + 2 * std::log(4 * pipeRadius / Physics::pi / config.beamRadius);
         }
         return g / (4 * Physics::pi * Physics::epsilon_0);
-    }
-
-    void LineDensity::sumPlanes(const SliceGrid& grid) {
-        using Team       = Kokkos::TeamPolicy<>::member_type;
-        const auto rho   = grid.chargeDensity().getView();
-        const auto sums  = planeSums_m;
-        const bool xFast = rho.stride(0) < rho.stride(1);
-        const auto fast  = rho.extent(xFast ? 0 : 1);
-        const auto slow  = rho.extent(xFast ? 1 : 0);
-#ifdef KOKKOS_ENABLE_CUDA
-        constexpr int vectorLength = 32;
-#else
-        constexpr int vectorLength = 1;
-#endif
-        Kokkos::parallel_for(
-                "LineDensity::sumPlanes",
-                Kokkos::TeamPolicy<>(rho.extent(2), Kokkos::AUTO, vectorLength),
-                KOKKOS_LAMBDA(const Team& team) {
-                    const std::size_t k = team.league_rank();
-                    double sum          = 0.0;
-                    Kokkos::parallel_reduce(
-                            Kokkos::TeamThreadRange(team, slow),
-                            [&](std::size_t row, double& rows) {
-                                double value = 0.0;
-                                Kokkos::parallel_reduce(
-                                        Kokkos::ThreadVectorRange(team, fast),
-                                        [&](std::size_t column, double& cells) {
-                                            cells += rho(
-                                                    xFast ? column : row, xFast ? row : column, k);
-                                        },
-                                        value);
-                                rows += value;
-                            },
-                            sum);
-                    Kokkos::single(Kokkos::PerTeam(team), [&] {
-                        sums(k) = sum;
-                    });
-                });
-    }
-
-    void LineDensity::assembleProfile(const SliceGrid& grid) {
-        const auto planes     = planeSums_m;
-        const auto sums       = sums_m;
-        const int slices      = static_cast<int>(grid.cells()[2]);
-        const int first       = grid.firstLocalSlice();
-        const int localPlanes = static_cast<int>(planes.extent(0));
-        const bool closed     = grid.closedRing();
-        Kokkos::parallel_for(
-                "LineDensity::assembleProfile", slices, KOKKOS_LAMBDA(int slice) {
-                    // Local plane p is global slice first + p - 1; ghosts wrap on a closed ring.
-                    double sum = 0.0;
-                    for (int wrap = closed ? -1 : 0; wrap <= (closed ? 1 : 0); ++wrap) {
-                        const int p = slice - first + 1 + wrap * slices;
-                        if (p >= 0 && p < localPlanes) sum += planes(p);
-                    }
-                    sums(slice + 1) = sum;
-                });
-    }
-
-    void LineDensity::differentiate(const SliceGrid& grid) {
-        const auto sums     = sums_m;
-        const auto lambda   = lineDensity_m;
-        const auto gradient = gradient_m;
-        const int slices    = static_cast<int>(grid.cells()[2]);
-        const bool closed   = grid.closedRing();
-        const double area   = grid.spacing()[0] * grid.spacing()[1];
-        const double twoDs  = 2.0 * grid.spacing()[2];
-        Kokkos::parallel_for(
-                "LineDensity::differentiate", slices + 2, KOKKOS_LAMBDA(int k) {
-                    const auto value = [&](int index) {
-                        if (index == 0) return closed ? sums(slices) : 0.0;
-                        if (index == slices + 1) return closed ? sums(1) : 0.0;
-                        return double(sums(index));
-                    };
-                    // Separate statements: a fused multiply-add would round differently.
-                    const double lower = value(k) * area;
-                    lambda(k)          = lower;
-                    if (k >= slices) return;
-                    const double upper = value(k + 2) * area;
-                    gradient(k)        = (upper - lower) / twoDs;
-                });
     }
 
 }  // namespace opalx::spacecharge

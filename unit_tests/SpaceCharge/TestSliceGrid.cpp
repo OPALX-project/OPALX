@@ -428,6 +428,11 @@ namespace opalx::spacecharge {
 
         TEST_F(SliceGridTest, ChargeHalosAndFieldGhostsOnAnyRankCount) {
             constexpr std::size_t nx = 5, ny = 4, slices = 12;
+            const std::size_t ranks = ippl::Comm->size();
+            if (ranks > 1)
+                EXPECT_THROW(
+                        SliceGrid(gridConfig({nx, ny, 2 * ranks - 1}, 1, 1, true), 1),
+                        OpalException);
             for (const bool closed : {false, true}) {
                 SCOPED_TRACE(closed);
                 SliceGrid grid(gridConfig({nx, ny, slices}, 1, 1, closed), 1);
@@ -483,7 +488,7 @@ namespace opalx::spacecharge {
         TEST_F(SliceGridTest, LineDensityCountsEveryDepositOnceOnAnyRankCount) {
             const int ranks = ippl::Comm->size();
             for (const bool closed : {false, true}) {
-                for (int slices : {std::max(2, ranks), std::max(3, ranks + 1), 2 * ranks + 3}) {
+                for (int slices : {2 * ranks, 2 * ranks + 1, 2 * ranks + 3}) {
                     SCOPED_TRACE(
                             ::testing::Message() << "slices=" << slices << " closed=" << closed);
                     SliceGrid grid(gridConfig({5, 7, std::size_t(slices)}, 1, 1, closed), 1);
@@ -560,7 +565,6 @@ namespace opalx::spacecharge {
             for (const bool closed : {false, true}) {
                 SCOPED_TRACE(closed);
                 SliceGrid grid(gridConfig({8, 8, 16}, 1, 1, closed), 1);
-                const SlabMigration migration(grid);
                 auto state = std::make_shared<BunchStateHandler>();
                 ::ParticleContainer<double> particles(grid.mesh(), grid.layout());
                 particles.setBunchStateHandler(state);
@@ -581,7 +585,7 @@ namespace opalx::spacecharge {
                         local, Kokkos::subview(
                                        particles.R.getView(),
                                        std::make_pair(std::size_t(0), particles.getLocalNum())));
-                migration.migrate(particles, local, grid);
+                migrateToSlabs(particles, local, grid);
                 const auto r = Kokkos::create_mirror_view_and_copy(
                         Kokkos::HostSpace(), particles.R.getView());
                 const auto id = Kokkos::create_mirror_view_and_copy(

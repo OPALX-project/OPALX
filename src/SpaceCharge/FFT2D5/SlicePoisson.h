@@ -83,13 +83,6 @@ namespace opalx::spacecharge {
         KOKKOS_INLINE_FUNCTION static double cellAveragedGreensFunction(
                 double x, double y, double hx, double hy);
 
-        // Kernel launch sites; public because CUDA lambdas cannot be launched from private members.
-        void sampleGreensFunction();
-        void storeGreenSpectrum();
-        void transposeRowsToColumns(int count);
-        void transposeColumnsToRows(int count);
-        void multiplyGreenSpectrum(int count);
-
     private:
         struct PlanPair {
             int count          = 0;
