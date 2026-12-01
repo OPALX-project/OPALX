@@ -206,8 +206,12 @@ namespace opalx::spacecharge {
           coupling_m(LineDensity::coupling(config_m)),
           projections_m(particles_m.size()),
           timers_m(registerTimers()) {
-        *ippl::Info << "FFT2D5: SLICEBATCH " << config_m.sliceBatchSize
-                    << " (independent transverse slices)" << endl;
+        const auto& cells = grid_m.cells();
+        Inform m("FFT2D5Algorithm");
+        m << (config_m.closedRing ? "closed" : "open") << " reference path of " << path_m.length()
+          << " m in " << path_m.view().segments << " segments, grid " << cells[0] << " x "
+          << cells[1] << " x " << cells[2] << " cells, SLICEBATCH " << config_m.sliceBatchSize
+          << endl;
     }
 
     SpaceChargeSolveResult FFT2D5Algorithm::solve(const SpaceChargeSolveContext& context) {
