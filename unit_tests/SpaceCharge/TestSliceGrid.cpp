@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include "../TemporaryDirectory.h"
+#include "PartBunch/BunchStateHandler.h"
 #include "Physics/Physics.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
+#include "SpaceCharge/FFT2D5/LineDensity.h"
 #include "SpaceCharge/FFT2D5/SliceGrid.h"
 #include "SpaceCharge/FFT2D5/SliceKernels.h"
 #include "SpaceCharge/FFT2D5/SlicePoisson.h"
@@ -227,6 +230,92 @@ namespace opalx::spacecharge {
             EXPECT_DOUBLE_EQ(cell[2], 12e-9);
         }
 
+        TEST_F(SliceGridTest, LineDensityOfOneParticle) {
+            if (ippl::Comm->size() != 1) GTEST_SKIP() << "Hand values of one slab.";
+            struct Case {
+                double s;
+                bool closed;
+                std::vector<double> lambda;
+            };
+            for (const auto& c : std::vector<Case>{
+                         {3.0, false, {0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0}},
+                         {5.0, false, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0}},
+                         {5.5, true, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0}},
+                         {0.0, true, {1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1}}}) {
+                SCOPED_TRACE(c.s);
+                SliceGrid grid(gridConfig({12, 12, 12}, 6, 6, c.closed), 6);
+                LineDensity density(grid, Mode::Open);
+                depositAll<true>(grid, toDevice({Vector(0, 0, c.s)}), 8.0);
+                density.update(grid);
+                const auto lambda = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), density.lineDensity());
+                const auto gradient = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), density.gradient());
+                for (std::size_t k = 0; k < 14; ++k)
+                    EXPECT_EQ(lambda(k), c.lambda[k]) << k;
+                for (std::size_t k = 0; k < 12; ++k)
+                    EXPECT_EQ(gradient(k), c.lambda[k + 2] - c.lambda[k]) << k;
+            }
+        }
+
+        TEST_F(SliceGridTest, ParabolicLineDensityGivesCentredLinearLongitudinalField) {
+            if (ippl::Comm->size() != 1) GTEST_SKIP() << "Fills the whole profile on one rank.";
+            constexpr double lambda0 = 1e-9, halfLength = 3.0, dz = 0.5;
+            SliceGrid grid(gridConfig({4, 4, 12}, 2, 2, false), 6);
+            LineDensity density(grid, Mode::Open);
+            auto rho = grid.chargeDensity().getHostMirror();
+            Kokkos::deep_copy(rho, 0.0);
+            for (int k = 0; k < 12; ++k) {
+                const double zeta = (k + 0.5) * dz - halfLength;
+                rho(1, 1, 1 + k)  = lambda0 * (1 - zeta * zeta / (halfLength * halfLength)) / 0.25;
+            }
+            Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
+            density.update(grid);
+            const double coupling = LineDensity::coupling(gridConfig({4, 4, 12}, 2, 2, false));
+            for (const bool cic : {false, true}) {
+                const std::vector<double> probes =
+                        cic ? std::vector<double>{2.1, 3, 3.9}
+                            : std::vector<double>{2.25, 2.75, 3.25, 3.75};
+                const auto gradient =
+                        cic ? sampleAll<true>(density.gradient(), grid.geometry(), probes, false)
+                            : sampleAll<false>(density.gradient(), grid.geometry(), probes, false);
+                for (const double ps : {0.0, 0.4, 1.0}) {
+                    SCOPED_TRACE(::testing::Message() << "CIC=" << cic << ", ps=" << ps);
+                    const double slope = 6.36 * lambda0
+                                         / (2 * Physics::pi * Physics::epsilon_0 * (1 + ps * ps)
+                                            * halfLength * halfLength);
+                    double total = 0;
+                    for (std::size_t n = 0; n < probes.size(); ++n) {
+                        const double field = -coupling * gradient[n] / (1 + ps * ps);
+                        EXPECT_NEAR(field, slope * (probes[n] - halfLength), 1e-9);
+                        total += field;
+                    }
+                    EXPECT_NEAR(total, 0.0, 1e-9);
+                }
+            }
+        }
+
+        TEST_F(SliceGridTest, CouplingOfEachPipeModeAndNoneDoesNothing) {
+            auto config                  = gridConfig({4, 4, 12}, 0.03, 0.02, false);
+            config.beamRadius            = 0.004;
+            const double unit            = 1 / (4 * Physics::pi * Physics::epsilon_0);
+            config.longitudinalFieldMode = Mode::Open;
+            EXPECT_DOUBLE_EQ(LineDensity::coupling(config), 6.36 * unit);
+            config.longitudinalFieldMode = Mode::Cylindrical;
+            EXPECT_DOUBLE_EQ(LineDensity::coupling(config), (0.67 + 2 * std::log(5.0)) * unit);
+            config.longitudinalFieldMode = Mode::Plates;
+            EXPECT_DOUBLE_EQ(
+                    LineDensity::coupling(config), (0.67 + 2 * std::log(20 / Physics::pi)) * unit);
+            SliceGrid grid(gridConfig({4, 4, 12}, 2, 2, false), 6);
+            LineDensity none(grid, Mode::None);
+            Kokkos::deep_copy(grid.chargeDensity().getView(), 1.0);
+            none.update(grid);
+            const auto gradient =
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), none.gradient());
+            for (std::size_t k = 0; k < gradient.extent(0); ++k)
+                EXPECT_EQ(gradient(k), 0.0);
+        }
+
         TEST_F(SliceGridTest, NeutralSlicesAreSolvedAndVacatedSlicesCleared) {
             if (ippl::Comm->size() != 1) GTEST_SKIP() << "Hand-placed sources of one slab.";
             for (int capacity : {1, 8}) {
@@ -390,6 +479,65 @@ namespace opalx::spacecharge {
             }
         }
 
+        TEST_F(SliceGridTest, LineDensityCountsEveryDepositOnceOnAnyRankCount) {
+            const int ranks = ippl::Comm->size();
+            for (const bool closed : {false, true}) {
+                for (int slices : {std::max(2, ranks), std::max(3, ranks + 1), 2 * ranks + 3}) {
+                    SCOPED_TRACE(
+                            ::testing::Message() << "slices=" << slices << " closed=" << closed);
+                    SliceGrid grid(gridConfig({5, 7, std::size_t(slices)}, 1, 1, closed), 1);
+                    LineDensity density(grid, Mode::Open);
+                    const int first = grid.firstLocalSlice();
+                    auto rho        = grid.chargeDensity().getHostMirror();
+                    std::vector<double> sums(slices + 2, 0.0);
+                    for (std::size_t k = 0; k < rho.extent(2); ++k) {
+                        double sum = 0.0;
+                        for (std::size_t i = 0; i < rho.extent(0); ++i)
+                            for (std::size_t j = 0; j < rho.extent(1); ++j) {
+                                rho(i, j, k) =
+                                        .031
+                                                * (int((3 * i + 5 * j + 7 * k + ippl::Comm->rank())
+                                                       % 13)
+                                                   - 6)
+                                        + std::sin(.13 * i - .27 * j + .37 * k);
+                                sum += rho(i, j, k);
+                            }
+                        const int slice = globalSlice(int(k), first, slices, closed);
+                        if (slice >= 0) sums[slice + 1] += sum;
+                    }
+                    Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
+                    std::vector<double> global(sums.size(), 0.0);
+                    MPI_Allreduce(
+                            sums.data(), global.data(), int(sums.size()), MPI_DOUBLE, MPI_SUM,
+                            MPI_COMM_WORLD);
+                    if (closed) {
+                        global[0]          = global[slices];
+                        global[slices + 1] = global[1];
+                    }
+                    const double area = 0.2 / 7, dz = 1.0 / slices;
+                    double densityScale = 0.0, gradientScale = 0.0;
+                    for (double& value : global) {
+                        value *= area;
+                        densityScale = std::max(densityScale, std::abs(value));
+                    }
+                    for (int k = 0; k < slices; ++k)
+                        gradientScale = std::max(
+                                gradientScale, std::abs((global[k + 2] - global[k]) / (2 * dz)));
+                    density.update(grid);
+                    const auto lambda = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(), density.lineDensity());
+                    const auto gradient = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(), density.gradient());
+                    for (int k = 0; k < slices + 2; ++k)
+                        EXPECT_NEAR(lambda(k), global[k], densityScale * 1e-12 + 1e-25);
+                    for (int k = 0; k < slices; ++k)
+                        EXPECT_NEAR(
+                                gradient(k), (global[k + 2] - global[k]) / (2 * dz),
+                                gradientScale * 1e-12 + 1e-25);
+                }
+            }
+        }
+
         // Temporary: removed with the old implementation.
         void depositAndGatherWithOldStatics(
                 SliceGrid& grid, Vectors local, Kokkos::View<double***> rho,
@@ -514,6 +662,67 @@ namespace opalx::spacecharge {
             std::cout << "SliceGrid vs FFT2D5Poisson fields: max |difference| / max |E| = "
                       << difference / scale << std::endl;
             EXPECT_LE(difference, 1e-13 * scale);
+        }
+
+        // Temporary: removed with the old implementation.
+        TEST_F(SliceGridTest, CrossCheckLineDensityAgainstOldAlgorithm) {
+            if (ippl::Comm->size() != 1) GTEST_SKIP() << "The old one-rank sum needs one rank.";
+            opalx::test::TemporaryDirectory directory;
+            const auto path = directory.create("opalx-slice-grid", ippl::Comm->getCommunicator())
+                              / "path.dat";
+            {
+                std::ofstream file(path);
+                file << "s rx ry rz px py pz ex ey ez bx by bz ke t\n"
+                     << "0 0 0 0 0 0 1 0 0 0 0 0 0 0 0\n"
+                     << "6 0 0 6 0 0 1 0 0 0 0 0 0 0 0\n";
+            }
+            for (const bool closed : {false, true}) {
+                SCOPED_TRACE(closed);
+                auto config              = gridConfig({12, 12, 12}, 6, 6, closed);
+                config.referencePathFile = path.string();
+                SliceGrid grid(config, 6);
+                LineDensity density(grid, Mode::Open);
+                auto state = std::make_shared<BunchStateHandler>();
+                ::ParticleContainer<double> particles(grid.mesh(), grid.layout());
+                particles.setBunchStateHandler(state);
+                const std::array containers{&particles};
+                FFT2D5Algorithm old(config, containers, state);
+                old.ensureInitialized();
+                auto rho = grid.chargeDensity().getHostMirror();
+                std::mt19937 generator(17);
+                std::uniform_real_distribution<double> uniform(0.0, 1.0);
+                for (std::size_t i = 0; i < rho.extent(0); ++i)
+                    for (std::size_t j = 0; j < rho.extent(1); ++j)
+                        for (std::size_t k = 0; k < rho.extent(2); ++k)
+                            rho(i, j, k) = uniform(generator);
+                Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
+                density.update(grid);
+                if (closed) {
+                    for (std::size_t i = 0; i < rho.extent(0); ++i)
+                        for (std::size_t j = 0; j < rho.extent(1); ++j) {
+                            rho(i, j, 1) += rho(i, j, 13);
+                            rho(i, j, 12) += rho(i, j, 0);
+                        }
+                }
+                Kokkos::deep_copy(old.getRho()->getView(), rho);
+                old.calculateLineDensity();
+                for (const bool lambda : {true, false}) {
+                    const auto actual = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(),
+                            lambda ? density.lineDensity() : density.gradient());
+                    const auto expected = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(),
+                            lambda ? old.getLineDensity() : old.getLineDensityGradient());
+                    double scale = 0.0, difference = 0.0;
+                    for (std::size_t k = 0; k < actual.extent(0); ++k) {
+                        scale      = std::max(scale, std::abs(expected(k)));
+                        difference = std::max(difference, std::abs(actual(k) - expected(k)));
+                    }
+                    std::cout << "LineDensity vs old (" << (lambda ? "lambda" : "gradient")
+                              << ", closed=" << closed << "): " << difference / scale << std::endl;
+                    EXPECT_LE(difference, (closed ? 1e-13 : 0.0) * scale);
+                }
+            }
         }
 
     }  // namespace
