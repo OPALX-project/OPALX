@@ -117,12 +117,14 @@ namespace opalx::spacecharge {
             return uncovered;
         }
 
-        /// Deposits q dt_i / @p denominator per valid particle inside the transverse box.
+        /// Deposits q dt_i / @p denominator per valid particle inside the transverse box and
+        /// flags the planes it writes.
         template <bool Longitudinal>
         void depositContainer(
                 const Particles& particles, const Projection& cache, const SliceGrid& grid,
                 double denominator) {
             const auto rho      = grid.chargeDensity().getView();
+            const auto flags    = grid.chargedPlanes();
             const auto geometry = grid.geometry();
             const auto local    = cache.local;
             const auto invalid  = particles.InvalidMask.getView();
@@ -136,6 +138,7 @@ namespace opalx::spacecharge {
                         if (invalid(n) || !cicStencil(geometry, local(n), stencil)) return;
                         const double q = perParticle ? charges(n) : charges(0);
                         depositWeight<Longitudinal>(rho, stencil, q * dt(n) / denominator);
+                        markDepositPlanes<Longitudinal>(flags, stencil);
                     });
         }
 

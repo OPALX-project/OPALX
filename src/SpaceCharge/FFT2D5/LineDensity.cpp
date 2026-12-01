@@ -7,6 +7,7 @@
 
 #include "Physics/Physics.h"
 #include "SpaceCharge/FFT2D5/SliceGrid.h"
+#include "SpaceCharge/FFT2D5/SliceKernels.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,24 +23,26 @@ namespace opalx::spacecharge {
         // The paper's free-space value for its example bunch, used for every beam with OPEN.
         constexpr double OpenG0 = 6.36;
 
-        /// Sum of every local plane, ghost cells included.
+        /// Sum of every charged local plane, ghost cells included; zero for the other planes.
         void sumPlanes(
-                const SliceGrid::ScalarField::view_type& rho, const LineDensity::Profile& sums) {
+                const SliceGrid::ScalarField::view_type& rho, const SliceGrid::IndexView& flags,
+                const LineDensity::Profile& sums) {
             using Team       = Kokkos::TeamPolicy<>::member_type;
             const bool xFast = rho.stride(0) < rho.stride(1);
             const auto fast  = rho.extent(xFast ? 0 : 1);
             const auto slow  = rho.extent(xFast ? 1 : 0);
-#ifdef KOKKOS_ENABLE_CUDA
-            constexpr int vectorLength = 32;
-#else
-            constexpr int vectorLength = 1;
-#endif
             Kokkos::parallel_for(
                     "LineDensity::sumPlanes",
-                    Kokkos::TeamPolicy<>(rho.extent(2), Kokkos::AUTO, vectorLength),
+                    Kokkos::TeamPolicy<>(rho.extent(2), Kokkos::AUTO, PlaneVectorLength),
                     KOKKOS_LAMBDA(const Team& team) {
                         const std::size_t k = team.league_rank();
                         double sum          = 0.0;
+                        if (flags(k) == 0) {
+                            Kokkos::single(Kokkos::PerTeam(team), [&] {
+                                sums(k) = 0.0;
+                            });
+                            return;
+                        }
                         Kokkos::parallel_reduce(
                                 Kokkos::TeamThreadRange(team, slow),
                                 [&](std::size_t row, double& rows) {
@@ -113,7 +116,7 @@ namespace opalx::spacecharge {
 
     void LineDensity::update(const SliceGrid& grid) {
         if (mode_m == FFT2D5LongitudinalFieldMode::None) return;
-        sumPlanes(grid.chargeDensity().getView(), planeSums_m);
+        sumPlanes(grid.chargeDensity().getView(), grid.chargedPlanes(), planeSums_m);
         assembleProfile(planeSums_m, sums_m, grid.firstLocalSlice(), grid.closedRing());
         if (ippl::Comm->size() > 1) {
             Kokkos::deep_copy(hostSums_m, sums_m);

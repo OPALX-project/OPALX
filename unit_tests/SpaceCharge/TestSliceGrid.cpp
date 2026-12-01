@@ -50,11 +50,13 @@ namespace opalx::spacecharge {
         void depositAll(SliceGrid& grid, const Vectors& local, double weight) {
             const auto geometry = grid.geometry();
             const auto rho      = grid.chargeDensity().getView();
+            const auto flags    = grid.chargedPlanes();
             Kokkos::parallel_for(
                     "depositAll", local.extent(0), KOKKOS_LAMBDA(std::size_t n) {
                         CicStencil stencil;
-                        if (cicStencil(geometry, local(n), stencil))
-                            depositWeight<Longitudinal>(rho, stencil, weight);
+                        if (!cicStencil(geometry, local(n), stencil)) return;
+                        depositWeight<Longitudinal>(rho, stencil, weight);
+                        markDepositPlanes<Longitudinal>(flags, stencil);
                     });
         }
 
@@ -297,7 +299,9 @@ namespace opalx::spacecharge {
                         rho(8, 7, plane) = -1.0;
                     }
                     Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
-                    Kokkos::deep_copy(grid.electricField().getView(), Vector(7.0));
+                    Kokkos::deep_copy(grid.chargedPlanes(), 0);
+                    if (plane > 0)
+                        Kokkos::deep_copy(Kokkos::subview(grid.chargedPlanes(), plane), 1);
                     grid.solveTransverse(poisson, 1.0);
                     auto field = Kokkos::create_mirror(grid.electricField().getView());
                     Kokkos::deep_copy(field, grid.electricField().getView());
@@ -348,6 +352,7 @@ namespace opalx::spacecharge {
                     for (std::size_t j = 1; j <= ny; ++j)
                         rho(i, j, k) = (i + j) % 3 == 0 ? 0.0 : uniform(generator);
             Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
+            Kokkos::deep_copy(grid.chargedPlanes(), 1);
             const auto potential = [&](int i, int j, std::size_t k) {
                 double sum = 0.0;
                 for (std::size_t a = 1; a <= nx; ++a)
@@ -423,6 +428,7 @@ namespace opalx::spacecharge {
                                            : k == 0 || k == local + 1    ? 1000.0 * (1 + i + 7 * j)
                                                                          : 1.0 + i + 7 * j;
                 Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
+                Kokkos::deep_copy(grid.chargedPlanes(), 1);
                 grid.foldOrExchangeChargeHalos();
                 Kokkos::deep_copy(rho, grid.chargeDensity().getView());
                 for (std::size_t i = 1; i <= nx; ++i)
@@ -455,6 +461,70 @@ namespace opalx::spacecharge {
             }
         }
 
+        template <class View>
+        auto hostCopy(const View& view) {
+            auto host = Kokkos::create_mirror(Kokkos::HostSpace(), view);
+            Kokkos::deep_copy(host, view);
+            return host;
+        }
+
+        template <class Host>
+        bool planeHoldsCharge(const Host& rho, std::size_t k) {
+            for (std::size_t i = 0; i < rho.extent(0); ++i)
+                for (std::size_t j = 0; j < rho.extent(1); ++j)
+                    if (rho(i, j, k) != 0.0) return true;
+            return false;
+        }
+
+        /// Grid work is limited to charged planes: a reused grid must equal a fresh one.
+        TEST_F(SliceGridTest, ReusedGridEqualsFreshGridAndFlagsChargedPlanes) {
+            constexpr std::size_t slices = 12;
+            constexpr double dz          = 1.0 / slices;
+            // The first and last deposits reach the ghost planes before 0 and after the length.
+            const std::vector<std::vector<Vector>> deposits{
+                    {{0.1, -0.05, 0.2 * dz}, {-0.2, 0.15, 0.6 * dz}},
+                    {{0.1, -0.05, 0.45}, {-0.2, 0.15, 0.52}},
+                    {{0.1, -0.05, 1 - 0.2 * dz}, {0.3, 0.2, 1 - 0.7 * dz}},
+                    {{0.4, 0.4, 0.3}}};
+            for (const bool closed : {false, true}) {
+                const auto config = gridConfig({6, 5, slices}, 1, 1, closed);
+                SliceGrid reused(config, 1);
+                SlicePoisson poisson(6, 5, 1.0 / 6, 1.0 / 5, 4);
+                for (std::size_t d = 0; d < deposits.size(); ++d) {
+                    SCOPED_TRACE(::testing::Message() << "closed " << closed << ", deposit " << d);
+                    SliceGrid fresh(config, 1);
+                    for (SliceGrid* grid : {&reused, &fresh}) {
+                        grid->clear();
+                        depositAll<true>(*grid, toDevice(deposits[d]), 1.0);
+                        const auto before = hostCopy(grid->chargeDensity().getView());
+                        grid->foldOrExchangeChargeHalos();
+                        const auto after = hostCopy(grid->chargeDensity().getView());
+                        const auto flags = hostCopy(grid->chargedPlanes());
+                        for (std::size_t k = 0; k < flags.extent(0); ++k)
+                            EXPECT_EQ(
+                                    flags(k) != 0,
+                                    planeHoldsCharge(before, k) || planeHoldsCharge(after, k))
+                                    << "plane " << k;
+                        grid->solveTransverse(poisson, 1.0);
+                        grid->fillFieldGhosts();
+                    }
+                    const auto rho        = hostCopy(reused.chargeDensity().getView());
+                    const auto freshRho   = hostCopy(fresh.chargeDensity().getView());
+                    const auto field      = hostCopy(reused.electricField().getView());
+                    const auto freshField = hostCopy(fresh.electricField().getView());
+                    std::size_t differing = 0;
+                    for (std::size_t i = 0; i < rho.extent(0); ++i)
+                        for (std::size_t j = 0; j < rho.extent(1); ++j)
+                            for (std::size_t k = 0; k < rho.extent(2); ++k) {
+                                differing += rho(i, j, k) != freshRho(i, j, k);
+                                for (unsigned c = 0; c < 3; ++c)
+                                    differing += field(i, j, k)[c] != freshField(i, j, k)[c];
+                            }
+                    EXPECT_EQ(differing, 0u);
+                }
+            }
+        }
+
         TEST_F(SliceGridTest, LineDensityCountsEveryDepositOnceOnAnyRankCount) {
             const int ranks = ippl::Comm->size();
             for (const bool closed : {false, true}) {
@@ -482,6 +552,7 @@ namespace opalx::spacecharge {
                         if (slice >= 0) sums[slice + 1] += sum;
                     }
                     Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
+                    Kokkos::deep_copy(grid.chargedPlanes(), 1);
                     std::vector<double> global(sums.size(), 0.0);
                     MPI_Allreduce(
                             sums.data(), global.data(), int(sums.size()), MPI_DOUBLE, MPI_SUM,

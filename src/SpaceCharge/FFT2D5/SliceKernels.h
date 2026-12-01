@@ -89,6 +89,35 @@ namespace opalx::spacecharge {
         }
     }
 
+    /// Vector lanes per team of the per-plane kernels: a warp on CUDA, one elsewhere.
+#ifdef KOKKOS_ENABLE_CUDA
+    inline constexpr int PlaneVectorLength = 32;
+#else
+    inline constexpr int PlaneVectorLength = 1;
+#endif
+
+    /// Set @p flags(plane) to 1; many threads may mark the same plane concurrently.
+    template <class FlagView>
+    KOKKOS_INLINE_FUNCTION void markPlane(const FlagView& flags, int plane) {
+        // Most callers find the plane marked already; the load avoids contended stores.
+        if (Kokkos::atomic_load(&flags(plane)) == 0) Kokkos::atomic_store(&flags(plane), 1);
+    }
+
+    /**
+     * @brief Mark the planes that depositWeight() writes for @p stencil.
+     * @param flags One int per local plane, ghost planes included.
+     */
+    template <bool Longitudinal, class FlagView>
+    KOKKOS_INLINE_FUNCTION void markDepositPlanes(
+            const FlagView& flags, const CicStencil& stencil) {
+        if constexpr (Longitudinal) {
+            markPlane(flags, stencil.index[2] - 1);
+            markPlane(flags, stencil.index[2]);
+        } else {
+            markPlane(flags, stencil.containingPlane());
+        }
+    }
+
     /**
      * @brief Interpolate @p field with the stencil weights; the adjoint of depositWeight().
      * @tparam Longitudinal False reads only the slice containing the particle.

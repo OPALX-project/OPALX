@@ -17,8 +17,8 @@ namespace opalx::spacecharge {
     /**
      * @brief lambda(s) = integral of rho dx dy [C/m] per slice and d lambda / ds [C/m^2].
      *
-     * Every rank holds the whole profile. update() sums the deposited planes of the grid,
-     * ghost planes and transverse ghost cells included, before
+     * Every rank holds the whole profile. update() sums the charged planes of the grid (the
+     * others contribute zero), ghost planes and transverse ghost cells included, before
      * SliceGrid::foldOrExchangeChargeHalos(): a ghost plane counts for the slice it represents,
      * wrapped on a closed ring and dropped beyond the ends of an open path, so each deposited
      * weight is counted once on any number of ranks. The derivative is the centred difference; the

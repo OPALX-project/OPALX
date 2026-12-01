@@ -313,6 +313,7 @@ namespace opalx::spacecharge {
                     for (std::size_t k = 0; k < host.extent(2); ++k)
                         host(i, j, k) = density(i, j, k);
             Kokkos::deep_copy(view, host);
+            Kokkos::deep_copy(solver.grid().chargedPlanes(), 1);
         }
 
         // Analytic density removes particle noise; straight and circular paths, mesh convergence.
@@ -635,6 +636,45 @@ namespace opalx::spacecharge {
             }
             expectNear(labFields(*inactive, true)[0], Vector(7.0), 0.0);
             expectNear(labFields(*inactive, false)[0], Vector(9.0), 0.0);
+        }
+
+        TEST_F(FFT2D5AlgorithmTest, ReusedSolverEqualsFreshSolverAfterTheBunchMoves) {
+            const Vectors seam{{0.5, 0, 0.05}, {-0.5, 0.2, 5.98}, {0.1, -0.3, 0.2}};
+            const Vectors middle{{0.5, 0, 2.9}, {-0.5, 0.2, 3.3}, {0.1, -0.3, 3.1}};
+            for (const bool closed : {true, false}) {
+                for (const bool seamFirst : {true, false}) {
+                    SCOPED_TRACE(
+                            ::testing::Message()
+                            << "closed " << closed << ", seam first " << seamFirst);
+                    const auto values = config({12, 12, 12}, 6, Mode::Open, closed);
+                    FFT2D5Algorithm reused(values, std::array{particles_m.get()}, state_m);
+                    setSource(*particles_m, seamFirst ? seam : middle, {Vector(0, 0, 0.4)});
+                    (void)reused.solve(context());
+                    setSource(*particles_m, seamFirst ? middle : seam, {Vector(0, 0, 0.4)});
+                    (void)reused.solve(context());
+                    const auto e = labFields(*particles_m, true),
+                               b = labFields(*particles_m, false);
+                    FFT2D5Algorithm fresh(values, std::array{particles_m.get()}, state_m);
+                    (void)fresh.solve(context());
+                    const auto freshE = labFields(*particles_m, true),
+                               freshB = labFields(*particles_m, false);
+                    for (std::size_t n = 0; n < e.size(); ++n) {
+                        expectNear(e[n], freshE[n], 0.0);
+                        expectNear(b[n], freshB[n], 0.0);
+                    }
+                    const auto grid = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(), reused.grid().electricField().getView());
+                    const auto freshGrid = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(), fresh.grid().electricField().getView());
+                    std::size_t differing = 0;
+                    for (std::size_t i = 0; i < grid.extent(0); ++i)
+                        for (std::size_t j = 0; j < grid.extent(1); ++j)
+                            for (std::size_t k = 0; k < grid.extent(2); ++k)
+                                for (unsigned c = 0; c < 3; ++c)
+                                    differing += grid(i, j, k)[c] != freshGrid(i, j, k)[c];
+                    EXPECT_EQ(differing, 0u);
+                }
+            }
         }
 
         TEST_F(FFT2D5AlgorithmTest, BatchSizesGiveIdenticalFields) {
