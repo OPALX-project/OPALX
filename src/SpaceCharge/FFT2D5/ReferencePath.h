@@ -127,25 +127,43 @@ namespace opalx::spacecharge {
                 best.segment};
     }
 
-    /// Depth-first search, nearer child first; false if the 64-entry stack would overflow.
+    /**
+     * Depth-first search, nearer child first. A stack entry holds a node and the squared distance
+     * to its box, computed when its parent pushed it (the root enters with 0), so that a node's
+     * box is read once, by its parent. A child beyond the current bound is not pushed, and an
+     * entry is pruned against the bound when popped. False if the 64-entry stack would overflow.
+     */
     KOKKOS_INLINE_FUNCTION bool PathView::searchTree(
             const Vector& position, Candidate& best) const {
         const double allowance = roundoffAllowance(position);
-        std::size_t stack[64];
-        unsigned top = 0;
-        stack[top++] = 1;
+        std::size_t nodes[64];
+        double distances[64];
+        unsigned top    = 0;
+        const auto push = [&](std::size_t node, double distance2) {
+            if (distance2 > best.distance2 + allowance) return;
+            nodes[top]       = node;
+            distances[top++] = distance2;
+        };
+        push(1, 0.0);
         while (top != 0) {
-            const std::size_t node = stack[--top];
-            if (boxDistance2(node, position) > best.distance2 + allowance) continue;
+            --top;
+            const std::size_t node = nodes[top];
+            if (distances[top] > best.distance2 + allowance) continue;
             if (node >= leaves) {
                 if (node - leaves < segments) evaluate(node - leaves, position, best);
                 continue;
             }
             if (top + 2 > 64) return false;
             const std::size_t left = 2 * node, right = left + 1;
-            const bool leftFirst = boxDistance2(left, position) <= boxDistance2(right, position);
-            stack[top++]         = leftFirst ? right : left;
-            stack[top++]         = leftFirst ? left : right;
+            const double toLeft  = boxDistance2(left, position);
+            const double toRight = boxDistance2(right, position);
+            if (toLeft <= toRight) {
+                push(right, toRight);
+                push(left, toLeft);
+            } else {
+                push(left, toLeft);
+                push(right, toRight);
+            }
         }
         return true;
     }
