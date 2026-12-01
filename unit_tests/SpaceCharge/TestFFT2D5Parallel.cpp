@@ -12,7 +12,6 @@
 #include "PartBunch/BunchStateHandler.h"
 #include "Physics/Physics.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
-#include "Utilities/Options.h"
 
 namespace opalx::spacecharge {
     namespace {
@@ -40,8 +39,6 @@ namespace opalx::spacecharge {
                     << "1 0 0 1 0 0 1 0 0 0 0 0 0 0 0\n";
             }
             MPI_Barrier(MPI_COMM_WORLD);
-            const int previousBatch  = Options::fft2d5BatchSize;
-            Options::fft2d5BatchSize = 8;
             for (bool closed : {false, true})
                 for (bool cicZ : {false, true})
                     for (bool sparse : {false, true}) {
@@ -90,6 +87,7 @@ namespace opalx::spacecharge {
                         cfg.scatterLongitudinally     = cicZ;
                         cfg.longitudinalFieldMode     = FFT2D5LongitudinalFieldMode::Open;
                         cfg.referencePathFile         = path.string();
+                        cfg.sliceBatchSize            = 8;
                         std::array containers{&pc};
                         FFT2D5Algorithm solver(cfg, containers, state);
                         SpaceChargeStepState step;
@@ -224,7 +222,6 @@ namespace opalx::spacecharge {
                             }
                         }
                     }
-            Options::fft2d5BatchSize = previousBatch;
             MPI_Barrier(MPI_COMM_WORLD);
             if (ippl::Comm->rank() == 0) std::filesystem::remove(path);
         }
@@ -238,9 +235,7 @@ namespace opalx::spacecharge {
                         << "1 0 0 1 0 0 1 0 0 0 0 0 0 0 0\n";
                 }
                 MPI_Barrier(MPI_COMM_WORLD);
-                const int ranks          = ippl::Comm->size();
-                const int previousBatch  = Options::fft2d5BatchSize;
-                Options::fft2d5BatchSize = 4;
+                const int ranks = ippl::Comm->size();
                 for (bool closed : {false, true}) {
                     for (int planes : {std::max(2, ranks), std::max(3, ranks + 1), 2 * ranks + 3}) {
                         SCOPED_TRACE(
@@ -263,6 +258,7 @@ namespace opalx::spacecharge {
                         cfg.closedRing                = closed;
                         cfg.longitudinalFieldMode     = FFT2D5LongitudinalFieldMode::Open;
                         cfg.referencePathFile         = path.string();
+                        cfg.sliceBatchSize            = 4;
                         std::array containers{&pc};
                         FFT2D5Algorithm solver(cfg, containers, state);
                         // Initialize without full-solve halo exchange: IPPL's halo
@@ -343,7 +339,6 @@ namespace opalx::spacecharge {
                         }
                     }
                 }
-                Options::fft2d5BatchSize = previousBatch;
                 MPI_Barrier(MPI_COMM_WORLD);
                 if (ippl::Comm->rank() == 0) std::filesystem::remove(path);
             } catch (const OpalException& error) {
