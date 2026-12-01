@@ -3,6 +3,7 @@ set (_SRCS
     ReferencePath.cpp
     FFT2D5FieldStorage.cpp
     FFT2D5Poisson.cpp
+    SlicePoisson.cpp
     )
 
 set (_PRIVATE_HDRS
@@ -11,6 +12,7 @@ set (_PRIVATE_HDRS
     ReferencePath.h
     FFT2D5FieldStorage.h
     FFT2D5Poisson.h
+    SlicePoisson.h
     )
 
 target_sources(opalx_run PRIVATE ${_SRCS} ${_PRIVATE_HDRS})
