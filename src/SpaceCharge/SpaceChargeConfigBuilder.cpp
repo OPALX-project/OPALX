@@ -275,7 +275,8 @@ namespace opalx::spacecharge {
         grid.boundingBoxIncreasePercent = FieldSolverCmd::getBoxIncr(fieldSolver);
 
         if (solverType == FieldSolverCmdType::FFT2D5) {
-            if (ippl::Comm->size() > 1 && !grid.decomposition[2]) {
+            // Asks IPPL for the rank count only without PARFFTZ, so the default needs no MPI.
+            if (!grid.decomposition[2] && ippl::Comm->size() > 1) {
                 throw OpalException(
                         "buildSpaceChargeConfig", "Multiple FFT2D5 ranks require PARFFTZ=TRUE.");
             }
