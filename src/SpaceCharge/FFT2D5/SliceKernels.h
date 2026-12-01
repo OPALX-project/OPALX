@@ -32,6 +32,11 @@ namespace opalx::spacecharge {
         ippl::Vector<int, 3> index;
         ippl::Vector<double, 3> lower;
         ippl::Vector<double, 3> upper;
+
+        /// The plane of the slice that contains the particle: index[2] - 1 or index[2].
+        KOKKOS_INLINE_FUNCTION int containingPlane() const {
+            return upper[2] >= 0.5 ? index[2] : index[2] - 1;
+        }
     };
 
     /**
@@ -57,7 +62,8 @@ namespace opalx::spacecharge {
 
     /**
      * @brief Add @p weight to @p rho with the stencil weights.
-     * @tparam Longitudinal False puts the whole weight into the plane stencil.index[2].
+     * @tparam Longitudinal False puts the whole weight into the slice containing the particle,
+     *         CicStencil::containingPlane().
      */
     template <bool Longitudinal, class ScalarView>
     KOKKOS_INLINE_FUNCTION void depositWeight(
@@ -75,14 +81,18 @@ namespace opalx::spacecharge {
             Kokkos::atomic_add(&rho(x - 1, y, z), lo[0] * hi[1] * hi[2] * weight);
             Kokkos::atomic_add(&rho(x, y, z), hi[0] * hi[1] * hi[2] * weight);
         } else {
-            Kokkos::atomic_add(&rho(x - 1, y - 1, z), lo[0] * lo[1] * weight);
-            Kokkos::atomic_add(&rho(x, y - 1, z), hi[0] * lo[1] * weight);
-            Kokkos::atomic_add(&rho(x - 1, y, z), lo[0] * hi[1] * weight);
-            Kokkos::atomic_add(&rho(x, y, z), hi[0] * hi[1] * weight);
+            const int plane = stencil.containingPlane();
+            Kokkos::atomic_add(&rho(x - 1, y - 1, plane), lo[0] * lo[1] * weight);
+            Kokkos::atomic_add(&rho(x, y - 1, plane), hi[0] * lo[1] * weight);
+            Kokkos::atomic_add(&rho(x - 1, y, plane), lo[0] * hi[1] * weight);
+            Kokkos::atomic_add(&rho(x, y, plane), hi[0] * hi[1] * weight);
         }
     }
 
-    /// Interpolate @p field with the stencil weights; the adjoint of depositWeight().
+    /**
+     * @brief Interpolate @p field with the stencil weights; the adjoint of depositWeight().
+     * @tparam Longitudinal False reads only the slice containing the particle.
+     */
     template <bool Longitudinal, class VectorView>
     KOKKOS_INLINE_FUNCTION ippl::Vector<double, 3> gatherField(
             const VectorView& field, const CicStencil& stencil) {
@@ -100,10 +110,11 @@ namespace opalx::spacecharge {
             result += lo[0] * hi[1] * hi[2] * field(x - 1, y, z);
             result += hi[0] * hi[1] * hi[2] * field(x, y, z);
         } else {
-            result = lo[0] * lo[1] * field(x - 1, y - 1, z);
-            result += hi[0] * lo[1] * field(x, y - 1, z);
-            result += lo[0] * hi[1] * field(x - 1, y, z);
-            result += hi[0] * hi[1] * field(x, y, z);
+            const int plane = stencil.containingPlane();
+            result          = lo[0] * lo[1] * field(x - 1, y - 1, plane);
+            result += hi[0] * lo[1] * field(x, y - 1, plane);
+            result += lo[0] * hi[1] * field(x - 1, y, plane);
+            result += hi[0] * hi[1] * field(x, y, plane);
         }
         return result;
     }
@@ -111,7 +122,8 @@ namespace opalx::spacecharge {
     /**
      * @brief Value of a per-slice profile (index = global slice) at path coordinate @p s [m].
      *
-     * Linear between slice centres for Longitudinal, else the value of the slice containing s.
+     * Linear between slice centres for Longitudinal, else the value of the slice containing s,
+     * the slice that depositWeight() and gatherField() use.
      * Indices wrap on a closed ring and are clamped at the ends of an open path.
      */
     template <bool Longitudinal, class ProfileView>

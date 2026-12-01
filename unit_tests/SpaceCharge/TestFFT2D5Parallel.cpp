@@ -35,7 +35,7 @@ namespace opalx::spacecharge {
             static void TearDownTestSuite() { ippl::finalize(); }
         };
 
-        /// Charge density of CIC (cicZ) or single-slice deposits at cell-centred x and y.
+        /// Charge density of CIC (cicZ) or containing-slice deposits at cell-centred x and y.
         Grid expectedDensity(const std::vector<V>& sources, bool closed, bool cicZ) {
             Grid rho{};
             for (const auto& r : sources) {
@@ -45,7 +45,7 @@ namespace opalx::spacecharge {
                 const int left    = int(std::floor(cell));
                 const double f    = cell - left;
                 for (int side = 0; side < (cicZ ? 2 : 1); ++side) {
-                    int k          = cicZ ? left + side : int(std::floor(r[2] / dz + .5));
+                    int k          = cicZ ? left + side : int(std::floor(r[2] / dz));
                     const double w = cicZ ? (side ? f : 1. - f) : 1.;
                     if (closed) k = (k % nz + nz) % nz;
                     if (k >= 0 && k < nz) rho[index(i, j, k)] += q * w / (dx * dx * dz);
@@ -197,7 +197,7 @@ namespace opalx::spacecharge {
                                     if (closed) k = (k % nz + nz) % nz;
                                     return k >= 0 && k < nz ? values[index(i, j, k)] : 0.;
                                 };
-                                const int plane = int(std::floor(r[2] / dz + .5));
+                                const int plane = int(std::floor(r[2] / dz));
                                 const double expectedX =
                                         cicZ ? (1. - fraction) * sample(ex, left)
                                                         + fraction * sample(ex, left + 1)

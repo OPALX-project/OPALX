@@ -9,6 +9,7 @@
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <fstream>
@@ -424,6 +425,29 @@ namespace opalx::spacecharge {
                     EXPECT_NEAR(total, 0.0, 1e-9);
                 }
             }
+        }
+
+        // Without longitudinal scatter, charge symmetric about a slice centre gives a line
+        // density symmetric about that slice and longitudinal fields that cancel on average.
+        TEST_F(FFT2D5AlgorithmTest, SliceModeKeepsSymmetricChargeCentred) {
+            constexpr double dz = 0.25, centre = (12 + 0.5) * dz;
+            Vectors probes;
+            for (const double offset : {0.2, 0.4, 1.3, 2.1})
+                for (const double sign : {-1.0, 1.0})
+                    probes.emplace_back(0, 0, centre + sign * offset * dz);
+            setSource(*particles_m, probes, {Vector(0, 0, 0.4)});
+            auto values                  = config({4, 4, 24}, 2);
+            values.scatterLongitudinally = false;
+            FFT2D5Algorithm solver(values, std::array{particles_m.get()}, state_m);
+            (void)solver.solve(context());
+            const auto e = labFields(*particles_m, true);
+            double sum = 0.0, largest = 0.0;
+            for (const auto& field : e) {
+                sum += field[2];
+                largest = std::max(largest, std::abs(field[2]));
+            }
+            ASSERT_GT(largest, 0.0);
+            EXPECT_LE(std::abs(sum), 1e-12 * largest);
         }
 
         TEST_F(FFT2D5AlgorithmTest, LongitudinalFieldAcrossTheRingSeamAndAtOpenEnds) {
