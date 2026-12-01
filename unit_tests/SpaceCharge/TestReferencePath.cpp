@@ -309,6 +309,7 @@ namespace opalx::spacecharge {
                     (void)ReferencePath::load((file_m.parent_path() / "missing").string()),
                     OpalException);
             EXPECT_THROW((void)load({{0, 0, 0}, {0, 0, 1}}, true), OpalException);
+            EXPECT_THROW((void)load({}), OpalException);
             EXPECT_THROW((void)load({{0, 0, 0}}), OpalException);
             EXPECT_THROW((void)load({{0, 0, 1}, {0, 0, 1}, {0, 0, 1}}), OpalException);
             const std::vector<Vector> points{{0, 0, 0}, {0, 0, 1}, {1, 0, 2}, {0, 0, 3}};

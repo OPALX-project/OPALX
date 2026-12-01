@@ -553,7 +553,24 @@ namespace opalx::spacecharge {
             FFT2D5Algorithm solver(
                     config({16, 16, 16}, 1), std::array{particles_m.get(), secondary.get()},
                     state_m);
+            const auto copy = [](const auto& view) {
+                auto host = Kokkos::create_mirror(Kokkos::HostSpace(), view);
+                Kokkos::deep_copy(host, view);
+                return host;
+            };
+            const auto positions = copy(secondary->R.getView());
+            const auto momenta   = copy(secondary->P.getView());
+            const auto steps     = copy(secondary->dt.getView());
             (void)solver.solve(context(2));
+            const auto r = copy(secondary->R.getView()), p = copy(secondary->P.getView());
+            const auto t = copy(secondary->dt.getView());
+            for (std::size_t n = 0; n < lab.size(); ++n) {
+                EXPECT_EQ(t(n), steps(n));
+                for (unsigned d = 0; d < 3; ++d) {
+                    EXPECT_EQ(r(n)[d], positions(n)[d]);
+                    EXPECT_EQ(p(n)[d], momenta(n)[d]);
+                }
+            }
             EXPECT_NEAR(depositedCharge(solver), 16e-12, 16e-25);
             for (const Particles* container : {particles_m.get(), secondary.get()}) {
                 const auto e = labFields(*container, true), b = labFields(*container, false);
