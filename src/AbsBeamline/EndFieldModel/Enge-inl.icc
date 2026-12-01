@@ -47,12 +47,15 @@ namespace endfieldmodel {
     template <class Config, class C>
     KOKKOS_INLINE_FUNCTION void Enge::functionPoint(
             const Config& config, double x, int n, C values) {
-        EngeWorkspace wsLow;
-        getEngeImpl(config, x - config.x0_m, n, wsLow);
-        EngeWorkspace wsHigh;
-        getEngeImpl(config, -x - config.x0_m, n, wsHigh);
-        double* engeLow  = wsLow.enge;
-        double* engeHigh = wsHigh.enge;
+        EngeWorkspace ws;
+        getEngeImpl(config, x - config.x0_m, n, ws);
+        // Only the completed derivatives survive the first edge. Reuse the
+        // polynomial/exponential scratch for the second edge on host and device.
+        double engeLow[EngeWorkspace::max_derivative + 1];
+        for (int i = 0; i <= n; ++i)
+            engeLow[i] = ws.enge[i];
+        getEngeImpl(config, -x - config.x0_m, n, ws);
+        double* engeHigh = ws.enge;
         values(0)        = -1 + (engeLow[0] + engeHigh[0]);
         for (int i = 1; i <= n; ++i) {
             if (i % 2 == 1)

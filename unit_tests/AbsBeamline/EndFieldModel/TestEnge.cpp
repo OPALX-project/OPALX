@@ -411,8 +411,15 @@ TEST_F(TestEnge, GeneralRecurrenceMatchesIndependentReferencesForEveryRequestedP
                 model.function(points, n, values);
                 const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), values);
                 for (size_t i = 0; i < positions.size(); ++i) {
-                    std::array<double, EngeConfig::max_derivative + 1> scalar{};
-                    model.function(hostPoints(i), n, scalar.data());
+                    // Reusing edge scratch must retain the complete first-edge
+                    // prefix and write exactly the requested output prefix.
+                    std::array<double, EngeConfig::max_derivative + 3> guarded;
+                    guarded.fill(12345.);
+                    double* scalar = guarded.data() + 1;
+                    model.function(hostPoints(i), n, scalar);
+                    EXPECT_DOUBLE_EQ(guarded.front(), 12345.);
+                    for (size_t k = n + 2; k < guarded.size(); ++k)
+                        EXPECT_DOUBLE_EQ(guarded[k], 12345.);
                     for (int k = 0; k <= n; ++k) {
                         SCOPED_TRACE(
                                 ::testing::Message()
