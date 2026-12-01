@@ -61,7 +61,7 @@ working tree, not a claim that an unfiltered new-checkout suite has been run.
 
 - OPALX starting commit: `89288ced694b96d0f50e71c69469f49ae57264e3`.
 - Tested IPPL commit: `78651d0ba01a831333bf515cf37c2349a2511135`, plus
-  `ippl-migration.patch` (SHA256
+  [`ippl-migration.patch`](../../../../cmake/patches/ippl-migration.patch) (SHA256
   `764b5261b1815b17e8e072276c6da49e8be68516cb341a835d3be6b5de4db0dd`).
 - Kokkos Kernels starting commit: `a77a71ebe3939db7f1d855e22511e605e08677ac`;
   the frozen build also has its existing CMake unused-variable cleanup.
@@ -86,11 +86,17 @@ Use `summary/` for the published report and tables; run outputs are under
 
 ## Dependency and run instructions
 
-The new count-mode calls in SpaceChargeFactory require the bundled IPPL patch;
-an unpatched IPPL at the recorded commit does not provide that API. The patch
-also completes asynchronous migration metadata copies before host consumption,
-independently of profiling fences. No IPPL repository publication or automatic
-FetchContent patching is included in this checkpoint.
+The new count-mode calls in SpaceChargeFactory require the bundled
+`cmake/patches/ippl-migration.patch`; an unpatched IPPL at the recorded commit
+does not provide that API. The patch also completes asynchronous migration
+metadata copies before host consumption, independently of profiling fences.
+OPALX now applies the complete patch to its fetched dependency during CMake
+configuration and accepts an already patched dependency on repeated runs.
+An incompatible or partially patched source stops configuration with a diagnostic.
+
+An explicit `FETCHCONTENT_SOURCE_DIR_IPPL` checkout is never modified by this
+step and must already contain the complete patch. This preserves the existing
+patched benchmark checkout and other user-managed IPPL sources.
 
 For a fresh reproduction, create a separate IPPL checkout at the recorded
 commit, then check/apply the patch there (do not reapply to the existing patched
@@ -99,8 +105,8 @@ benchmark checkout):
 ```sh
 git clone https://github.com/IPPL-framework/ippl.git /path/to/ippl-prab
 git -C /path/to/ippl-prab checkout 78651d0ba01a831333bf515cf37c2349a2511135
-git -C /path/to/ippl-prab apply --check /path/to/OPALX/unit_tests/SpaceCharge/benchmarks/prab-performance/ippl-migration.patch
-git -C /path/to/ippl-prab apply /path/to/OPALX/unit_tests/SpaceCharge/benchmarks/prab-performance/ippl-migration.patch
+git -C /path/to/ippl-prab apply --check /path/to/OPALX/cmake/patches/ippl-migration.patch
+git -C /path/to/ippl-prab apply /path/to/OPALX/cmake/patches/ippl-migration.patch
 ```
 
 Configure OPALX with the platform's existing dependencies/options and
