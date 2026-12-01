@@ -9,6 +9,7 @@
 #include "Utilities/OpalException.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace opalx::spacecharge {
     namespace {
@@ -81,7 +82,35 @@ namespace opalx::spacecharge {
             std::size_t ny;
         };
 
-        void foldGhostPlanes(const ScalarView& rho) {
+        /// Zero every plane whose flag is set and clear the flags; one team per plane.
+        void clearChargedPlanes(const ScalarView& rho, const SliceGrid::IndexView& flags) {
+            using Team       = Kokkos::TeamPolicy<>::member_type;
+            const bool xFast = rho.stride(0) < rho.stride(1);
+            const auto fast  = rho.extent(xFast ? 0 : 1);
+            const auto slow  = rho.extent(xFast ? 1 : 0);
+            Kokkos::parallel_for(
+                    "SliceGrid::clearChargedPlanes",
+                    Kokkos::TeamPolicy<>(rho.extent(2), Kokkos::AUTO, PlaneVectorLength),
+                    KOKKOS_LAMBDA(const Team& team) {
+                        const std::size_t k = team.league_rank();
+                        if (flags(k) == 0) return;
+                        Kokkos::parallel_for(
+                                Kokkos::TeamThreadRange(team, slow), [&](std::size_t row) {
+                                    Kokkos::parallel_for(
+                                            Kokkos::ThreadVectorRange(team, fast),
+                                            [&](std::size_t column) {
+                                                rho(xFast ? column : row, xFast ? row : column, k) =
+                                                        0.0;
+                                            });
+                                });
+                        Kokkos::single(Kokkos::PerTeam(team), [&] {
+                            flags(k) = 0;
+                        });
+                    });
+        }
+
+        /// Fold the two ghost planes into the opposite end planes, which inherit their flags.
+        void foldGhostPlanes(const ScalarView& rho, const SliceGrid::IndexView& flags) {
             const int last = static_cast<int>(rho.extent(2)) - 2;
             Kokkos::parallel_for(
                     "SliceGrid::foldGhostPlanes",
@@ -91,6 +120,24 @@ namespace opalx::spacecharge {
                         rho(i, j, last) += rho(i, j, 0);
                         rho(i, j, last + 1) = 0;
                         rho(i, j, 0)        = 0;
+                    });
+            Kokkos::parallel_for(
+                    "SliceGrid::foldPlaneFlags", 1, KOKKOS_LAMBDA(int) {
+                        flags(1)    = flags(1) | flags(last + 1);
+                        flags(last) = flags(last) | flags(0);
+                    });
+        }
+
+        /// Flag the end planes of the slab if the halo exchange put charge into them.
+        void markReceivedPlanes(const ScalarView& rho, const SliceGrid::IndexView& flags) {
+            const int last = static_cast<int>(rho.extent(2)) - 2;
+            Kokkos::parallel_for(
+                    "SliceGrid::markReceivedPlanes",
+                    Kokkos::MDRangePolicy<Kokkos::Rank<3>>(
+                            {0, 0, 0}, {rho.extent(0), rho.extent(1), std::size_t(2)}),
+                    KOKKOS_LAMBDA(std::size_t i, std::size_t j, std::size_t side) {
+                        const int plane = side == 0 ? 1 : last;
+                        if (rho(i, j, plane) != 0.0) markPlane(flags, plane);
                     });
         }
 
@@ -106,29 +153,30 @@ namespace opalx::spacecharge {
                     });
         }
 
-        /// Writes the local slices with charge in physical cells into @p indices; returns their
+        /// Writes the charged physical planes, as local slices, into @p indices; returns their
         /// number, read on the host.
         int findActiveSlices(
-                const ScalarView& rho, const SliceGrid::IndexView& flags,
-                const SliceGrid::IndexView& indices) {
-            Kokkos::deep_copy(flags, 0);
-            Kokkos::parallel_for(
-                    "SliceGrid::markActiveSlices",
-                    Kokkos::MDRangePolicy<Kokkos::Rank<3>>(
-                            {1, 1, 1}, {rho.extent(0) - 1, rho.extent(1) - 1, rho.extent(2) - 1}),
-                    KOKKOS_LAMBDA(std::size_t i, std::size_t j, std::size_t k) {
-                        if (rho(i, j, k) != 0.0) Kokkos::atomic_store(&flags(k - 1), 1);
-                    });
+                const SliceGrid::IndexView& flags, const SliceGrid::IndexView& indices) {
             int count = 0;
             Kokkos::parallel_scan(
-                    "SliceGrid::compactActiveSlices", flags.extent(0),
-                    KOKKOS_LAMBDA(int k, int& offset, bool final) {
-                        if (flags(k) == 0) return;
-                        if (final) indices(offset) = k;
+                    "SliceGrid::compactActiveSlices", indices.extent(0),
+                    KOKKOS_LAMBDA(int slice, int& offset, bool final) {
+                        if (flags(slice + 1) == 0) return;
+                        if (final) indices(offset) = slice;
                         ++offset;
                     },
                     count);
             return count;
+        }
+
+        /// Zero the field in the first @p count of @p slices, transverse ghosts included.
+        void zeroSlices(const VectorView& field, const SliceGrid::IndexView& slices, int count) {
+            Kokkos::parallel_for(
+                    "SliceGrid::zeroSlices",
+                    PlanePolicy({0, 0, 0}, {field.extent(0), field.extent(1), std::size_t(count)}),
+                    KOKKOS_LAMBDA(std::size_t i, std::size_t j, std::size_t b) {
+                        field(i, j, slices(b) + 1) = SliceGrid::Vector3(0.0);
+                    });
         }
 
         /// Source rho * coupling in the lower quadrant of each doubled plane, zero elsewhere.
@@ -189,8 +237,9 @@ namespace opalx::spacecharge {
           layout_m(MPI_COMM_WORLD, domain_m, config.grid.decomposition, config.closedRing),
           chargeDensity_m(mesh_m, layout_m),
           electricField_m(mesh_m, layout_m),
-          sliceFlags_m("SliceGrid::sliceFlags", localSlices()),
-          activeSlices_m("SliceGrid::activeSlices", localSlices()) {}
+          chargedPlanes_m("SliceGrid::chargedPlanes", localSlices() + 2),
+          activeSlices_m("SliceGrid::activeSlices", localSlices()),
+          writtenSlices_m("SliceGrid::writtenSlices", localSlices()) {}
 
     std::size_t SliceGrid::localSlices() const { return layout_m.getLocalNDIndex()[2].length(); }
 
@@ -210,16 +259,17 @@ namespace opalx::spacecharge {
         return grid;
     }
 
-    void SliceGrid::clear() { Kokkos::deep_copy(chargeDensity_m.getView(), 0.0); }
+    void SliceGrid::clear() { clearChargedPlanes(chargeDensity_m.getView(), chargedPlanes_m); }
 
     void SliceGrid::foldOrExchangeChargeHalos() {
         if (ippl::Comm->size() == 1) {
-            if (closedRing_m) foldGhostPlanes(chargeDensity_m.getView());
+            if (closedRing_m) foldGhostPlanes(chargeDensity_m.getView(), chargedPlanes_m);
             return;
         }
         // The periodic layout would also wrap transverse ghost charge into the opposite faces.
         if (closedRing_m) zeroTransverseGhosts(chargeDensity_m.getView());
         chargeDensity_m.accumulateHalo();
+        markReceivedPlanes(chargeDensity_m.getView(), chargedPlanes_m);
     }
 
     void SliceGrid::fillFieldGhosts() {
@@ -233,8 +283,7 @@ namespace opalx::spacecharge {
     }
 
     SliceGrid::ActiveSlices SliceGrid::activeSlices() {
-        const int count = findActiveSlices(chargeDensity_m.getView(), sliceFlags_m, activeSlices_m);
-        return {activeSlices_m, count};
+        return {activeSlices_m, findActiveSlices(chargedPlanes_m, activeSlices_m)};
     }
 
     void SliceGrid::solveTransverse(SlicePoisson& poisson, double coupling) {
@@ -242,7 +291,7 @@ namespace opalx::spacecharge {
             throw OpalException(
                     "SliceGrid::solveTransverse", "The slice solver does not match the grid.");
         }
-        Kokkos::deep_copy(electricField_m.getView(), Vector3(0.0));
+        zeroSlices(electricField_m.getView(), writtenSlices_m, writtenCount_m);
         const ActiveSlices active = activeSlices();
         const double inv2dx = 1.0 / (2 * spacing_m[0]), inv2dy = 1.0 / (2 * spacing_m[1]);
         for (int first = 0; first < active.count; first += poisson.capacity()) {
@@ -253,6 +302,8 @@ namespace opalx::spacecharge {
             poisson.convolve(batch.count);
             writeFields(poisson.planes(), electricField_m.getView(), batch, inv2dx, inv2dy);
         }
+        std::swap(writtenSlices_m, activeSlices_m);
+        writtenCount_m = active.count;
     }
 
 }  // namespace opalx::spacecharge
