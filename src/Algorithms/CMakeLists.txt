@@ -10,7 +10,13 @@ set (_SRCS
     PassiveRingProbe.cpp
     CyclotronProbeRecorder.cpp
     OneTurnMap.cpp
+    ClosedOrbitInitialState.cpp
     ClosedOrbitSolver.cpp
+    MatchedCovariance.cpp
+    MatchedDistributionCovariance.cpp
+    SpaceChargeMap.cpp
+    SpaceChargeTransport.cpp
+    TransverseKvMatcher.cpp
     LinearMapEigenAnalysis.cpp
     TpsClosedOrbitMap.cpp
     TpsLinearMapAlgebra.cpp
@@ -57,6 +63,12 @@ set (HDRS
     OrbitThreaderDiagnostics.h
     ParallelTracker.h
     ClosedOrbitInitialState.h
+    ClosedOrbitOptics.h
+    MatchedCovariance.h
+    MatchedDistributionCovariance.h
+    SpaceChargeMap.h
+    SpaceChargeTransport.h
+    TransverseKvMatcher.h
     TrackReferenceStep.h
     PartData.h
     PolynomialTimeDependence.h

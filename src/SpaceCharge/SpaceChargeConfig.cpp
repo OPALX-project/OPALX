@@ -255,6 +255,12 @@ namespace opalx::spacecharge {
                         validateCartesian(selected);
                     } else if constexpr (std::is_same_v<Config, FFT2D5Config>) {
                         validateFFT2D5(selected);
+                    } else if constexpr (std::is_same_v<Config, CoastingKvConfig>) {
+                        validateGrid(selected.grid);
+                        if (!std::isfinite(selected.current) || selected.current < 0)
+                            throw OpalException(
+                                    "validateSpaceChargeConfig",
+                                    "KV CURRENT must be finite and nonnegative [A].");
                     } else {
                         static_assert(
                                 std::is_same_v<Config, void>, "Add validation for this algorithm");

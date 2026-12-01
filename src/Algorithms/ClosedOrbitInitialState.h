@@ -4,10 +4,14 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <string>
+#include <vector>
 #include "Algorithms/CoordinateSystemTrafo.h"
 #include "Algorithms/PartData.h"
 #include "Utilities/OpalException.h"
+
+class Beamline;
 
 /** Immutable-by-value COF launch snapshot, in laboratory metres and p/(mc).
  * section maps laboratory coordinates to the COF Poincare section. The bunch
@@ -21,6 +25,18 @@ struct ClosedOrbitInitialState {
     CoordinateSystemTrafo section;
     double time = 0, massEV = 0, chargeE = 0;
     std::string line, species, json;
+
+    /** Capture/compare the live static-magnetic lattice at the COF/TRACK handoff.
+     * Compares ordered native configuration values, including nested placement,
+     * apertures, field strengths and fringe models. Occurrence cloning, diagnostic
+     * output settings, preparation-assigned member tags and runtime map caches do not change the
+     * signature. The outer sequence topology remains part of the comparison. Immutable loaded map
+     * identity is pinned by plain-memory tokens in the snapshot; changing a cached file alone does
+     * not reload it. This process-local signature is not serialized as physics data.
+     * Unsupported field models fail closed until their configuration is covered.
+     */
+    void captureLattice(const Beamline& lattice);
+    void validateLattice(const Beamline& lattice) const;
 
     /// Validate species, charge, mass and reference momentum without changing BEAM.
     void validate(
@@ -39,6 +55,11 @@ struct ClosedOrbitInitialState {
                     "INITIALORBIT", "COF lattice, species or energy does not match TRACK.");
     }
 
+private:
+    std::string latticeConfiguration_m;
+    std::vector<std::shared_ptr<const void>> latticeTokens_m;
+
+public:
     /// Laboratory-to-orbit rigid frame; forward momentum fixes its transverse roll.
     CoordinateSystemTrafo frame() const {
         const ippl::Vector<double, 3> p = section.rotateTo(momentum);

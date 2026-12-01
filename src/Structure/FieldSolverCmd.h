@@ -30,7 +30,15 @@
 
 #include "Ippl.h"
 
-enum class FieldSolverCmdType : short { NONE = -1, FFT = 0, OPEN = 1, CG = 2, P3M = 3, FFT2D5 = 4 };
+enum class FieldSolverCmdType : short {
+    NONE   = -1,
+    FFT    = 0,
+    OPEN   = 1,
+    CG     = 2,
+    P3M    = 3,
+    FFT2D5 = 4,
+    KV     = 5
+};
 
 // The attributes of class FieldSolverCmd.
 namespace FIELDSOLVER {
@@ -61,11 +69,16 @@ namespace FIELDSOLVER {
         PIPESIZEY,      // Size of the pipe in meters in the vertical direction [FFT2D5 only]
         REFPATHFNAME,   // Reference path file name [FFT2D5 only]
         SCATTERLONGITUDINALLY,  // Scatter charge between longitudinal slices [FFT2D5 only]
+        CURRENT,                // Explicit coasting current magnitude [A], KV only.
         SIZE
     };
 }
 
-/** @brief Parsed FIELDSOLVER attributes; solver compatibility is validated in SpaceCharge. */
+/** @brief Parsed FIELDSOLVER attributes; compatibility is validated in SpaceCharge.
+ * TYPE=KV selects the transverse infinite-coasting linear RMS closure. CURRENT is
+ * an explicit magnitude [A], equal to the source KV MATCH current. It is independent
+ * of BCHARGE and longitudinal sample widths. Mesh/PIC/pipe/image controls are rejected.
+ */
 class FieldSolverCmd : public Definition {
 public:
     /// Exemplar constructor.
@@ -80,6 +93,7 @@ public:
     static FieldSolverCmd* find(const std::string& name);
 
     std::string getType() const;
+    double getCoastingCurrent() const;
     std::string getBinsName() const;
     BinningCmd* getBinningCmd() const;
     std::string getGreensFunction() const;

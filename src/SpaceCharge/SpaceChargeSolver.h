@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <utility>
 
 namespace opalx::spacecharge {
 
@@ -37,8 +38,26 @@ namespace opalx::spacecharge {
         SpaceChargeSolver(SpaceChargeSolver&&)                 = delete;
         SpaceChargeSolver& operator=(SpaceChargeSolver&&)      = delete;
 
-        /** @brief Validate per-container activity and dispatch one tracker step. */
-        void solve(const SpaceChargeSolveContext& context) {
+        /** Dispatch one population-ready step, preparing context only when needed.
+         * MINBINEMITTED delays ordinary emission/PIC solvers. Instantaneous
+         * analytic solvers bypass it and enforce their own covariance requirements.
+         * @return False only when the emission-population gate delayed the solve.
+         */
+        template <class PrepareContext>
+        bool solveForPopulation(
+                std::size_t population, std::size_t minimumEmitted, PrepareContext&& prepare) {
+            if (population <= minimumEmitted && algorithm_m->requiresEmissionPopulation())
+                return false;
+            dispatch(std::forward<PrepareContext>(prepare)());
+            return true;
+        }
+
+        [[nodiscard]] int reportedBinCount() const { return reportedBinCount_m; }
+        [[nodiscard]] std::size_t backendSolveCount() const { return backendSolveCount_m; }
+        [[nodiscard]] std::size_t redistributionCount() const { return redistributionCount_m; }
+
+    private:
+        void dispatch(const SpaceChargeSolveContext& context) {
             if (context.trackingActive().size() != particleContainerCount_m) {
                 throw OpalException(
                         "SpaceChargeSolver::solve",
@@ -51,11 +70,6 @@ namespace opalx::spacecharge {
             reportedBinCount_m = result.reportedBins;
         }
 
-        [[nodiscard]] int reportedBinCount() const { return reportedBinCount_m; }
-        [[nodiscard]] std::size_t backendSolveCount() const { return backendSolveCount_m; }
-        [[nodiscard]] std::size_t redistributionCount() const { return redistributionCount_m; }
-
-    private:
         std::unique_ptr<SpaceChargeAlgorithm> algorithm_m;
         std::size_t particleContainerCount_m = 0;
         std::size_t backendSolveCount_m      = 0;

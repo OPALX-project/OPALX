@@ -81,6 +81,29 @@ namespace opalx::spacecharge {
             EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
         }
 
+        TEST(SpaceChargeConfigTest, CoastingKvNeedsExplicitCurrentAndRejectsMeshModels) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("KV");
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(*parsed.findAttribute("CURRENT"), 1000);
+            const auto config = buildSpaceChargeConfig(parsed, {});
+            ASSERT_TRUE(std::holds_alternative<CoastingKvConfig>(config));
+            EXPECT_DOUBLE_EQ(std::get<CoastingKvConfig>(config).current, 1000);
+            EXPECT_EQ(makeCartesianDomainConfig(config).layoutType, ParticleLayoutType::Spatial);
+            for (const char* name : {"RCUT", "RCUT_CELLS", "REPEAT_SPACING", "NX"}) {
+                TestableFieldSolverCmd invalid;
+                invalid.setType("KV");
+                Attributes::setReal(*invalid.findAttribute("CURRENT"), 1000);
+                ASSERT_NE(invalid.findAttribute(name), nullptr);
+                Attributes::setReal(*invalid.findAttribute(name), 1);
+                EXPECT_THROW((void)buildSpaceChargeConfig(invalid, {}), OpalException);
+            }
+            Attributes::setReal(*parsed.findAttribute("CURRENT"), -1);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            parsed.setType("NONE");
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+        }
+
         TEST(SpaceChargeConfigTest, DerivesP3MParticleLayoutAndBoundaryMode) {
             SpaceChargeConfig open = p3mConfig(FieldBoundaryCondition::Open);
             validateSpaceChargeConfig(open);

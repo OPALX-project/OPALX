@@ -1,22 +1,13 @@
 // Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
 #include "Track/CofCmd.h"
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <cerrno>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <filesystem>
 #include <iomanip>
 #include <limits>
-#include <locale>
 #include <memory>
-#include <random>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -34,10 +25,15 @@
 #include "PartBunch/CartesianDomainConfig.h"
 #include "Structure/Beam.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/ResultJson.h"
 #include "Utility/Inform.h"
 
 extern Inform* gmsg;
 namespace {
+    using opalx::report::ResultJsonWriter;
+    // Parser actions and host optics are serialized. Keep identity across named
+    // object replacement/cloning, not just repeated calls on the same object.
+    std::uint64_t cofGeneration = 0;
     enum Outer {
         LINE,
         BEAM,
@@ -68,191 +64,11 @@ namespace {
     void require(bool ok, const std::string& message) {
         if (!ok) throw OpalException("COF", message);
     }
-    // Small streaming writer for the COF export: JSON escaping, finite numbers,
-    // classic-locale round-trip precision and two-space indentation.
-    class CofJsonWriter {
-        std::ostringstream out;
-        std::vector<bool> first;
-
-        void quoted(const std::string& text) {
-            constexpr char hex[] = "0123456789abcdef";
-            out << '"';
-            for (unsigned char c : text) {
-                if (c == '"' || c == '\\')
-                    out << '\\' << c;
-                else if (c < 0x20)
-                    out << "\\u00" << hex[c >> 4] << hex[c & 15];
-                else
-                    out << c;
-            }
-            out << '"';
-        }
-        void prefix(const char* key) {
-            if (!first.empty()) {
-                if (!first.back()) out << ',';
-                out << '\n' << std::string(2 * first.size(), ' ');
-                first.back() = false;
-            }
-            if (key) {
-                quoted(key);
-                out << ": ";
-            }
-        }
-        void finite(double value) {
-            require(std::isfinite(value), "Cannot serialize a nonfinite COF result.");
-            out << value;
-        }
-        template <class F>
-        void container(const char* key, char open, char close, F contents) {
-            prefix(key);
-            out << open;
-            first.push_back(true);
-            contents();
-            const bool empty = first.back();
-            first.pop_back();
-            if (!empty) out << '\n' << std::string(2 * first.size(), ' ');
-            out << close;
-        }
-
-    public:
-        CofJsonWriter() {
-            out.imbue(std::locale::classic());
-            out << std::setprecision(std::numeric_limits<double>::max_digits10);
-        }
-        template <class F>
-        void object(const char* key, F contents) {
-            container(key, '{', '}', contents);
-        }
-        template <class F>
-        void array(const char* key, F contents) {
-            container(key, '[', ']', contents);
-        }
-        void text(const char* key, const std::string& value) {
-            prefix(key);
-            quoted(value);
-        }
-        void number(const char* key, double value) {
-            prefix(key);
-            finite(value);
-        }
-        void boolean(const char* key, bool value) {
-            prefix(key);
-            out << (value ? "true" : "false");
-        }
-        void null(const char* key) {
-            prefix(key);
-            out << "null";
-        }
-        template <class Values>
-        void numbers(const char* key, const Values& values) {
-            prefix(key);
-            out << '[';
-            bool comma = false;
-            for (double value : values) {
-                if (comma) out << ", ";
-                finite(value);
-                comma = true;
-            }
-            out << ']';
-        }
-        std::string str() const { return out.str() + '\n'; }
-    };
     std::string lowerCase(std::string text) {
         std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
             return std::tolower(c);
         });
         return text;
-    }
-    // Protect the top-level deck and every disk input opened during this run.
-    // Canonical paths cover spelling/symlink aliases; equivalent also covers hard links.
-    void validateOutput(const std::string& output) {
-        namespace fs = std::filesystem;
-        std::error_code error;
-        const auto destination = fs::weakly_canonical(output, error);
-        require(!error, "Cannot resolve COF OUTPUT " + output + ": " + error.message());
-        const bool destinationExists = fs::exists(output, error);
-        require(!error, "Cannot inspect COF OUTPUT " + output + ": " + error.message());
-        auto inputs          = OpalData::getInstance()->getInputFiles();
-        const auto mainInput = OpalData::getInstance()->getInputFn();
-        if (!mainInput.empty()) inputs.push_back(mainInput);
-        for (const auto& input : inputs) {
-            const auto source = fs::weakly_canonical(input, error);
-            require(!error, "Cannot resolve COF input " + input + ": " + error.message());
-            const auto message = "COF OUTPUT resolves to an input file: " + output;
-            require(destination != source, message);
-            if (destinationExists) {
-                const bool sourceExists = fs::exists(input, error);
-                require(!error, "Cannot inspect COF input " + input + ": " + error.message());
-                if (sourceExists) {
-                    const bool same = fs::equivalent(output, input, error);
-                    require(!error, "Cannot compare COF OUTPUT " + output + " with input " + input
-                                            + ": " + error.message());
-                    require(!same, message);
-                }
-            }
-        }
-    }
-    // Keep the previous result intact until a complete replacement is closed.
-    // Exclusive creation applies the umask without changing process-global state;
-    // the short sibling name does not consume the destination basename's NAME_MAX.
-    void writeResult(const std::string& output, const std::string& json) {
-        namespace fs    = std::filesystem;
-        const auto fail = [&](const char* operation, int error) {
-            throw OpalException(
-                    "COF",
-                    std::string(operation) + " COF OUTPUT " + output + ": " + std::strerror(error));
-        };
-        const fs::path directory = fs::path(output).parent_path();
-        std::random_device random;
-        fs::path temporary;
-        int fd = -1;
-        for (unsigned attempt = 0; attempt < 64; ++attempt) {
-            std::ostringstream name;
-            name << ".cof-" << std::hex << std::setfill('0') << std::setw(8)
-                 << static_cast<std::uint32_t>(random());
-            temporary = directory / name.str();
-            fd        = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
-            if (fd >= 0) break;
-            if (errno != EEXIST) fail("Cannot create temporary", errno);
-        }
-        require(fd >= 0, "Cannot create a unique temporary COF OUTPUT for " + output);
-        struct Cleanup {
-            const fs::path& path;
-            int descriptor;
-            bool remove = true;
-            ~Cleanup() {
-                if (descriptor >= 0) ::close(descriptor);
-                std::error_code ignored;
-                if (remove) fs::remove(path, ignored);
-            }
-        } cleanup{temporary, fd};
-        struct stat created;
-        if (::fstat(fd, &created) != 0) fail("Cannot inspect temporary", errno);
-        // Write privately, then restore the creation mode or existing destination mode.
-        if (::fchmod(fd, 0600) != 0) fail("Cannot secure temporary", errno);
-        std::unique_ptr<FILE, decltype(&std::fclose)> file(::fdopen(fd, "w"), &std::fclose);
-        if (!file) fail("Cannot open temporary", errno);
-        cleanup.descriptor = -1;  // The FILE now owns the descriptor.
-        if (std::fwrite(json.data(), 1, json.size(), file.get()) != json.size())
-            fail("Error writing", errno);
-        if (std::fflush(file.get()) != 0) fail("Error flushing", errno);
-        mode_t mode = created.st_mode & 0777;
-        struct stat existing;
-        if (::stat(output.c_str(), &existing) == 0) {
-            // chown can clear permission bits, so restore the mode afterwards.
-            if (existing.st_gid != created.st_gid
-                && ::fchown(fd, static_cast<uid_t>(-1), existing.st_gid) != 0)
-                fail("Cannot preserve group for", errno);
-            mode = existing.st_mode & 0777;
-        } else if (errno != ENOENT)
-            fail("Cannot inspect existing", errno);
-        if (::fchmod(fd, mode) != 0) fail("Cannot set permissions for", errno);
-        if (std::fclose(file.release()) != 0) fail("Error closing", errno);
-        validateOutput(output);  // Recheck aliases immediately before publication.
-        std::error_code error;
-        fs::rename(temporary, output, error);
-        require(!error, "Cannot replace COF OUTPUT " + output + ": " + error.message());
-        cleanup.remove = false;
     }
     struct Report {
         std::string details;
@@ -468,7 +284,7 @@ namespace {
         if (spectrum.stability == Stability::Stable) stability = "STABLE";
         if (spectrum.stability == Stability::Unstable) stability = "UNSTABLE";
         if (spectrum.stability == Stability::NonUnitCircle) stability = "NON_UNIT_CIRCLE";
-        CofJsonWriter json;
+        ResultJsonWriter json;
         json.object(nullptr, [&] {
             json.text("schema", "opalx.closed_orbits");
             json.number("schema_version", 1);
@@ -623,9 +439,10 @@ namespace {
     Report solveAndReport(
             BeamSequence& sequence, Beam& beam, OpalBeamline& lattice,
             const std::vector<std::shared_ptr<ElementBase>>& ordered, const Controls& c,
-            const RunSettings& s, ClosedOrbitInitialState& state) {
+            const RunSettings& s, ClosedOrbitOptics& snapshot, double& pathLength) {
+        auto& state = snapshot.launch;
         require(!ordered.empty(), "RING must contain magnetic/transport elements.");
-        if (!s.output.empty()) validateOutput(s.output);
+        if (!s.output.empty()) opalx::report::validateResultOutput("COF", s.output);
         std::ostringstream out;
         validateClosure(lattice, ordered, c, sequence.getOpalName(), beam.getOpalName(), out);
         ExternalFieldRayTracker tracker(lattice, beam.getReference(), c.integrator);
@@ -636,6 +453,7 @@ namespace {
             throw OpalException("COF", out.str());
         }
         const auto returned   = map(result.coordinates);
+        pathLength            = returned.ray.pathLength - returned.ray.pathLengthCorrection;
         const auto& reference = beam.getReference();
         const double drift    = (std::sqrt(1 + dot(returned.ray.momentum, returned.ray.momentum))
                               - reference.getGamma())
@@ -692,39 +510,64 @@ namespace {
         out << "Phase samples=" << fullTunes.samples
             << " maximum phase step_rad=" << fullTunes.maximumPhaseStep << '\n';
         setLaunchState(state, c, result.coordinates);
-        state.json = serializeResult(
+        Vector_t<double, 3> electric(0.0), magnetic(0.0);
+        lattice.getFieldAt(state.position, state.momentum, state.time, electric, magnetic);
+        const auto sectionField          = c.section.rotateTo(magnetic);
+        snapshot.transverseMagneticField = {sectionField[0], sectionField[1]};
+        snapshot.normalMagneticField     = sectionField[2];
+        require(std::isfinite(snapshot.normalMagneticField),
+                "Nonfinite section-normal magnetic field.");
+        snapshot.coordinates         = result.coordinates;
+        snapshot.residual            = result.residual;
+        snapshot.matrix              = result.matrix;
+        snapshot.scales              = s.solver.scales;
+        snapshot.relativeEnergyDrift = drift;
+        state.json                   = serializeResult(
                 state, c, s, beam.getOpalName(), result, reference, spectrum, fullTunes, returned,
                 drift);
-        if (!s.output.empty()) writeResult(s.output, state.json);
+        if (!s.output.empty()) opalx::report::writeResult("COF", s.output, state.json);
         return {out.str(), optics.str()};
     }
 
     // All ranks build the empty reference container once; scalar ray work and files
     // are rank-zero only. Broadcast diagnostic text before throwing on solver failure.
-    ClosedOrbitInitialState calculate(
-            BeamSequence& sequence, Beam& beam, const Controls& c, const RunSettings& s) {
+    ClosedOrbitOptics calculate(
+            BeamSequence& sequence, Beam& beam, const Controls& c, const RunSettings& s,
+            std::unique_ptr<PartBunch_t>& retainedBunch,
+            std::unique_ptr<OpalBeamline>& retainedLattice, const PartData& retainedReference,
+            double& pathLength) {
         sequence.prepareForTracking();
         // COF needs only empty particle storage for element initialization, not a solver.
         const opalx::spacecharge::CartesianDomainConfig3D domain;
-        PartBunch_t bunch({beam.getCharge()}, {beam.getMass()}, {&beam}, {0}, 1, "LF2", domain);
-        OpalBeamline lattice(
+        retainedBunch = std::make_unique<PartBunch_t>(
+                std::vector{beam.getCharge()}, std::vector{beam.getMass()}, std::vector{&beam},
+                std::vector<std::size_t>{0}, 1, "LF2", domain);
+        auto& bunch = *retainedBunch;
+        bunch.getParticleContainer()->setReference(&retainedReference);
+        retainedLattice = std::make_unique<OpalBeamline>(
                 sequence.fetchLine()->getOrigin3D(), sequence.fetchLine()->getInitialDirection());
+        auto& lattice = *retainedLattice;
         LatticeVisitor visitor(*sequence.fetchLine(), lattice, bunch, sequence.getOpalName());
         visitor.execute();
         lattice.prepareSections();
         int rank = 0;
         MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-        ClosedOrbitInitialState state;
-        state.section = c.section;
-        state.time    = c.tracking.time;
-        state.massEV  = beam.getReference().getM();
-        state.chargeE = beam.getReference().getQ();
-        state.line    = sequence.getOpalName();
-        state.species = beam.getParticleName();
+        ClosedOrbitOptics snapshot;
+        auto& state = snapshot.launch;
+        state.captureLattice(*sequence.fetchLine());
+        snapshot.command = s.commandName;
+        snapshot.scales  = s.solver.scales;
+        state.section    = c.section;
+        state.time       = c.tracking.time;
+        state.massEV     = beam.getReference().getM();
+        state.chargeE    = beam.getReference().getQ();
+        state.line       = sequence.getOpalName();
+        state.species    = beam.getParticleName();
         std::string error;
         Report report;
         if (rank == 0) try {
-                report = solveAndReport(sequence, beam, lattice, visitor.ordered, c, s, state);
+                report = solveAndReport(
+                        sequence, beam, lattice, visitor.ordered, c, s, snapshot, pathLength);
             } catch (const OpalException& ex) {
                 error = ex.what();
             } catch (const std::exception& ex) {
@@ -754,9 +597,43 @@ namespace {
             *gmsg << level5 << report.details << endl;
             *gmsg << level4 << report.optics << endl;
         }
-        return state;
+        // Broadcast typed optics directly; MATCH never reconstructs data from JSON.
+        std::array<double, 28> optics{};
+        if (rank == 0) {
+            for (unsigned i = 0; i < 4; ++i) {
+                optics[i]     = snapshot.coordinates[i];
+                optics[4 + i] = snapshot.residual[i];
+                for (unsigned j = 0; j < 4; ++j)
+                    optics[8 + 4 * i + j] = snapshot.matrix[i][j];
+            }
+            optics[24] = snapshot.normalMagneticField;
+            optics[25] = snapshot.relativeEnergyDrift;
+            optics[26] = snapshot.transverseMagneticField[0];
+            optics[27] = snapshot.transverseMagneticField[1];
+        }
+        MPI_Bcast(optics.data(), optics.size(), MPI_DOUBLE, 0, MPI_COMM_WORLD);
+        for (unsigned i = 0; i < 4; ++i) {
+            snapshot.coordinates[i] = optics[i];
+            snapshot.residual[i]    = optics[4 + i];
+            for (unsigned j = 0; j < 4; ++j)
+                snapshot.matrix[i][j] = optics[8 + 4 * i + j];
+        }
+        snapshot.normalMagneticField     = optics[24];
+        snapshot.relativeEnergyDrift     = optics[25];
+        snapshot.transverseMagneticField = {optics[26], optics[27]};
+        return snapshot;
     }
 }  // namespace
+
+// Keep the prepared occurrences and their empty initialization container alive.
+// Nothing here borrows a later BEAM definition or a mutable parser element.
+struct CofCmd::Runtime {
+    PartData reference;
+    std::unique_ptr<PartBunch_t> bunch;
+    std::unique_ptr<OpalBeamline> lattice;
+    Controls controls;
+    double pathLength = 0;
+};
 
 CofCmd::CofCmd()
     : Action(SIZE, "COF", "Find a fixed-energy closed orbit of a static magnetic RING.") {
@@ -800,6 +677,10 @@ CofCmd::CofCmd(const std::string& name, CofCmd* parent) : Action(name, parent) {
 CofCmd* CofCmd::clone(const std::string& name) { return new CofCmd(name, this); }
 void CofCmd::execute() {
     result_m.reset();
+    runtime_m.reset();
+    require(cofGeneration != std::numeric_limits<std::uint64_t>::max(),
+            "COF execution generation exhausted.");
+    const auto generation              = ++cofGeneration;
     OpalData::getInstance()->hasCofRun = true;
     require(!OpalData::getInstance()->inRestartRun(), "COF does not support restart mode.");
     auto* sequence = BeamSequence::find(Attributes::getString(itsAttr[LINE]));
@@ -865,12 +746,93 @@ void CofCmd::execute() {
         s.output = Attributes::getString(itsAttr[OUTPUT]);
         require(!s.output.empty(), "Explicit OUTPUT must not be empty.");
     }
-    result_m = calculate(*sequence, *beam, c, s);
+    auto runtime       = std::make_shared<Runtime>();
+    runtime->reference = reference;
+    runtime->controls  = c;
+    result_m           = calculate(
+            *sequence, *beam, c, s, runtime->bunch, runtime->lattice, runtime->reference,
+            runtime->pathLength);
+    runtime->bunch->getParticleContainer()->setReference(&runtime->reference);
+    runtime_m            = std::move(runtime);
+    result_m->generation = generation;
+}
+
+opalx::maps::TransverseKvMatcher::Result CofCmd::matchKv(
+        const std::string& name, double current, const std::array<double, 2>& emittances,
+        const opalx::maps::SpaceChargeTransportSettings& supplied,
+        const opalx::maps::TransverseKvMatcher::Settings& outer) {
+    const auto& source = findOptics(name);
+    auto* command      = dynamic_cast<CofCmd*>(OpalData::getInstance()->find(name));
+    require(command->runtime_m != nullptr, "Missing retained COF lattice.");
+    auto& runtime                           = *command->runtime_m;
+    auto settings                           = supplied;
+    settings.external.integrationMethod     = runtime.controls.integrator;
+    settings.external.requireIsolatedFields = true;
+    const auto localMomentum = source.launch.section.rotateTo(source.launch.momentum);
+    const double u           = euclidean_norm(localMomentum);
+    require(std::hypot(localMomentum[0], localMomentum[1]) <= 1e-12 * u,
+            "Coasting KV requires a reference-aligned COF section.");
+    ExternalFieldRayTracker tracker(
+            *runtime.lattice, runtime.reference, runtime.controls.integrator, true);
+    ExternalFieldRayTracker::State ray;
+    ray.position    = source.launch.position;
+    ray.momentum    = source.launch.momentum;
+    ray.time        = source.launch.time;
+    auto frame      = LinearTransferMapBuilder::initialFrame(*runtime.lattice, ray.momentum);
+    const auto axes = source.launch.section.getRotationMatrix();
+    frame.xAxis     = {axes(0, 0), axes(0, 1), axes(0, 2)};
+    frame.yAxis     = {axes(1, 0), axes(1, 1), axes(1, 2)};
+    frame.sAxis     = {axes(2, 0), axes(2, 1), axes(2, 2)};
+    std::vector<LinearTransferMapBuilder::ReferenceSample> samples;
+    const auto append = [&] {
+        frame                      = LinearTransferMapBuilder::transportFrame(frame, ray.momentum);
+        frame.position             = ray.position;
+        frame.momentum             = ray.momentum;
+        frame.time                 = ray.time;
+        frame.pathLength           = ray.pathLength;
+        frame.positionCorrection   = ray.positionCorrection;
+        frame.timeCorrection       = ray.timeCorrection;
+        frame.pathLengthCorrection = ray.pathLengthCorrection;
+        samples.push_back({frame});
+    };
+    append();
+    const auto first = frame;
+    for (unsigned step = 0; ray.pathLength - ray.pathLengthCorrection < runtime.pathLength;
+         ++step) {
+        require(step < runtime.controls.tracking.maxSteps,
+                "KV reference pass exhausted COF steps.");
+        const auto trial = tracker.advance(ray, runtime.controls.tracking.dt);
+        ray              = trial.pathLength - trial.pathLengthCorrection >= runtime.pathLength
+                                   ? tracker.advanceToPathLength(
+                                ray, runtime.controls.tracking.dt, runtime.pathLength)
+                                   : trial;
+        append();
+    }
+    require(euclidean_norm(Vector_t<double, 3>(first.xAxis - frame.xAxis)) <= 1e-12
+                    && euclidean_norm(Vector_t<double, 3>(first.yAxis - frame.yAxis)) <= 1e-12,
+            "KV requires identical transverse entrance/return axes; frame holonomy is "
+            "unsupported.");
+    LinearTransferMapBuilder builder(
+            *runtime.lattice, runtime.reference, runtime.controls.tracking.dt, settings.external);
+    const auto sourcePass = builder.build(std::move(samples), 0);
+    require(sourcePass.pass != nullptr, "Empty COF reference pass.");
+    const auto plan = opalx::maps::buildSpaceChargeTransportPlan(
+            *runtime.lattice, runtime.reference, *sourcePass.pass, runtime.controls.tracking.dt,
+            settings, name + ":" + std::to_string(source.generation));
+    const opalx::maps::TransverseKvMatcher matcher(plan, "COF directed one-turn section " + name);
+    return matcher.match(current, emittances, outer);
 }
 
 const ClosedOrbitInitialState& CofCmd::findResult(const std::string& name) {
     auto* command = dynamic_cast<CofCmd*>(OpalData::getInstance()->find(name));
     require(command && command->result_m.has_value(),
             "INITIALORBIT must name a successfully executed COF: " + name);
+    return command->result_m->launch;
+}
+
+const ClosedOrbitOptics& CofCmd::findOptics(const std::string& name) {
+    auto* command = dynamic_cast<CofCmd*>(OpalData::getInstance()->find(name));
+    require(command && command->result_m.has_value(),
+            "ORBIT must name a successfully executed COF: " + name);
     return *command->result_m;
 }

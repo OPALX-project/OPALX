@@ -127,6 +127,8 @@ void OpalSBend::update() {
     const bool hasHapert = !itsAttr[HAPERT].defaultUsed();
     const double hgap    = Attributes::getReal(itsAttr[HGAP]);
     const double hapert  = Attributes::getReal(itsAttr[HAPERT]);
+    if (!std::isfinite(hgap) || hgap < 0)
+        throw OpalException("OpalSBend::update", "HGAP must be finite and nonnegative.");
 
     if (hasApert && hasHapert) {
         throw OpalException(
@@ -135,11 +137,14 @@ void OpalSBend::update() {
                         + ": APERTURE and HAPERT cannot both be given. APERTURE sets both "
                           "half-apertures, HAPERT only the horizontal one.");
     }
-    if ((hasApert || hasHapert) && hgap <= 0.0) {
+    // HGAP=0 selects the ideal hard-edge field, not a physical zero-height
+    // chamber. In that model an explicit APERTURE supplies independent finite
+    // chamber bounds. HAPERT alone still needs a positive vertical pole gap.
+    if (hasHapert && hgap <= 0.0) {
         throw OpalException(
                 "OpalSBend::update",
                 getOpalName()
-                        + ": HAPERT/APERTURE requires a positive HGAP; the vertical aperture "
+                        + ": HAPERT requires a positive HGAP; the vertical aperture "
                           "is the half gap.");
     }
     if (hasHapert && hapert <= 0.0) {
@@ -147,7 +152,7 @@ void OpalSBend::update() {
     }
 
     auto aperture = bend->getAperture();
-    if (hasApert) {
+    if (hasApert && hgap > 0.0) {
         // Keep the deck's own shape and half-widths, but the chamber cannot be taller than
         // the poles it sits between. Equality is fine: flush with the pole faces.
         if (aperture.second[1] > hgap) {

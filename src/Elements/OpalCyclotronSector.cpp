@@ -27,12 +27,12 @@ CyclotronTrimCoil OpalTrimCoil::model() const {
 }
 OpalCyclotronSector::OpalCyclotronSector()
     : OpalElement(SIZE, "CYCLOTRONSECTOR", "PSI median-plane cyclotron magnetic sector.") {
-    itsAttr[FMAPFN]   = Attributes::makeString("FMAPFN", "PSI map filename.");
-    itsAttr[SYM]      = Attributes::makeReal("SYM", "Number of sectors.", 8);
-    itsAttr[RMIN]     = Attributes::makeReal("RMIN", "Map minimum radius [m].");
-    itsAttr[RMAX]     = Attributes::makeReal("RMAX", "Map maximum radius [m].");
-    itsAttr[VMIN]     = Attributes::makeReal("VMIN", "Minimum vertical coordinate [m].", -0.05);
-    itsAttr[VMAX]     = Attributes::makeReal("VMAX", "Maximum vertical coordinate [m].", 0.05);
+    itsAttr[FMAPFN] = Attributes::makeString("FMAPFN", "PSI map filename.");
+    itsAttr[SYM]  = Attributes::makeReal("SYM", "Number of sectors; 1 uses a full-circle map.", 8);
+    itsAttr[RMIN] = Attributes::makeReal("RMIN", "Map minimum radius [m].");
+    itsAttr[RMAX] = Attributes::makeReal("RMAX", "Map maximum radius [m].");
+    itsAttr[VMIN] = Attributes::makeReal("VMIN", "Minimum vertical coordinate [m].", -0.05);
+    itsAttr[VMAX] = Attributes::makeReal("VMAX", "Maximum vertical coordinate [m].", 0.05);
     itsAttr[BSCALE]   = Attributes::makeReal("BSCALE", "Base-map multiplier.", 1);
     itsAttr[TRIMCOIL] = Attributes::makeStringArray("TRIMCOIL", "Named trim-coil definitions.");
     registerOwnership();
@@ -51,8 +51,8 @@ void OpalCyclotronSector::update() {
     if (filename.empty()) return;  // exemplar
     auto map         = CyclotronSectorFieldMap::read(filename);
     const double sym = Attributes::getReal(itsAttr[SYM]);
-    if (!std::isfinite(sym) || sym < 2 || sym > 100000 || sym != std::round(sym))
-        throw OpalException("OpalCyclotronSector", "SYM must be an integer >=2.");
+    if (!std::isfinite(sym) || sym < 1 || sym > 100000 || sym != std::round(sym))
+        throw OpalException("OpalCyclotronSector", "SYM must be an integer >=1.");
     for (int a : {RMIN, RMAX}) {
         const double expected = a == RMIN ? map->rmin : map->rmin + (map->nr - 1) * map->dr;
         if (!itsAttr[a].defaultUsed()
