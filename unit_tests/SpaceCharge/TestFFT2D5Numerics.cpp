@@ -26,19 +26,17 @@
 #include <memory>
 #include <random>
 #include <string>
+#include "../BunchBeam.h"
+#include "../KeywordObjects.h"
 #include "../TemporaryDirectory.h"
-#include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
 #include "Ippl.h"
-#include "Lines/Line.h"
 #include "PartBunch/PartBunch.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Poisson.h"
 #include "SpaceCharge/SpaceChargeConfigBuilder.h"
 #include "Structure/Beam.h"
-#include "Structure/DataSink.h"
 #include "Structure/FieldSolverCmd.h"
-#include "Utilities/Options.h"
 #include "Utility/Inform.h"
 
 namespace {
@@ -119,6 +117,32 @@ namespace {
             Attributes::setBool(this->itsAttr[FIELDSOLVER::PARFFTX], parallelX);
             Attributes::setBool(this->itsAttr[FIELDSOLVER::PARFFTY], parallelY);
             Attributes::setBool(this->itsAttr[FIELDSOLVER::PARFFTZ], parallelZ);
+        }
+
+        // FieldSolverCmd has no setters for the FFT2D5 attributes.
+        void setPipeMode(const std::string& mode) {
+            Attributes::setPredefinedString(this->itsAttr[FIELDSOLVER::PIPEMODE], mode);
+        }
+        void setBeamRadius(const double radius) {
+            Attributes::setReal(this->itsAttr[FIELDSOLVER::BEAMR], radius);
+        }
+        void setClosedRing(const bool closedRing) {
+            Attributes::setBool(this->itsAttr[FIELDSOLVER::CLOSEDRING], closedRing);
+        }
+        void setScatterLongitudinally(const bool scatter) {
+            Attributes::setBool(this->itsAttr[FIELDSOLVER::SCATTERLONGITUDINALLY], scatter);
+        }
+        void setPipeSizeX(const double size) {
+            Attributes::setReal(this->itsAttr[FIELDSOLVER::PIPESIZEX], size);
+        }
+        void setPipeSizeY(const double size) {
+            Attributes::setReal(this->itsAttr[FIELDSOLVER::PIPESIZEY], size);
+        }
+        void setRefPathFileName(const std::string& fileName) {
+            Attributes::setString(this->itsAttr[FIELDSOLVER::REFPATHFNAME], fileName);
+        }
+        void setSliceBatch(const int batch) {
+            Attributes::setReal(this->itsAttr[FIELDSOLVER::SLICEBATCH], batch);
         }
     };
 
@@ -328,10 +352,6 @@ namespace {
             // Many OPAL writers assume `gmsg` is initialized (see SDDSWriter/StatWriter).
             // Unit tests normally don't set this up via Main().
             gmsg = new Inform(nullptr, -1);
-
-            // DataSink::DataSink() constructs HDF5 writers when enabled, but the unit
-            // test doesn't have an H5PartWrapper. Disable HDF5 for this test.
-            Options::enableHDF5 = false;
         }
 
         static void TearDownTestSuite() {
@@ -346,13 +366,10 @@ namespace {
         static constexpr size_t kDefaultNParticles = 64;
 
         void SetUp() override {
-            auto* opal           = OpalData::getInstance();
-            savedInput_m         = opal->getInputFn();
             const auto directory = outputDirectory_m.create(
                     "opalx-fft2d5-numerics", ippl::Comm->getCommunicator());
-            opal->storeInputFn((directory / "unit_test.opal").string());
-            // The default resolver uses the input basename; an absolute stem keeps both
-            // default-path and explicitly selected reference files inside this test's directory.
+            // REFPATHFNAME is required; the tests write the reference path to referencePath_m
+            // unless they select specifiedPath_m.
             referencePath_m = directory / "unit_test_DesignPath.dat";
             specifiedPath_m = directory / "Specified_DesignPath.dat";
             // Keep mesh small so scatter/solve/gather are quick.
@@ -362,23 +379,29 @@ namespace {
             fsCmd_m->setNY(ny);
             fsCmd_m->setNZ(nz);
             fsCmd_m->setParallelDimensions(true, true, true);
+            fsCmd_m->setRefPathFileName(referencePath_m.string());
+            // Serial slices (SLICEBATCH=0), the default when these tests were written.
+            fsCmd_m->setSliceBatch(0);
             fsCmd_m->execute();
 
-            dataSink_m     = std::make_shared<DataSink>();
-            beam_m         = std::make_shared<Beam>();
-            Beam* testBeam = Beam::find("UNNAMED_BEAM");
+            beam_m  = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
+            bunch_m = makeBunch();
+            pc_m    = bunch_m->getParticleContainer();
+        }
 
-            // qi/mi/lbt are used by rho scaling; but with NullSolver we mostly validate
-            // "no-throw" and deterministic zero E behavior.
-            bunch_m = std::make_shared<PartBunch_t>(
-                    /*qi=*/std::vector{1.0},
-                    /*mi=*/std::vector{1.0},
-                    /*beams=*/std::vector{testBeam},
-                    /*totalParticlesPerBeam=*/std::vector{kDefaultNParticles},
-                    /*lbt=*/1.0,
-                    /*integration_method=*/"LF2",
-                    makeCartesianDomainConfig(buildSpaceChargeConfig(*fsCmd_m, {})));
-            pc_m = bunch_m->getParticleContainer();
+        SpaceChargeConfig buildConfig() const {
+            return buildSpaceChargeConfig(
+                    opalx::test::valuesOf(*fsCmd_m), std::nullopt, {}, {}, 0, 0.05, 0.0);
+        }
+
+        // Charge and mass 1 per particle; the time step is the one the former PartBunch
+        // constructor set, 0.5 / NZ.
+        std::shared_ptr<PartBunch_t> makeBunch() const {
+            auto bunch = std::make_shared<PartBunch_t>(
+                    std::vector{opalx::test::bunchBeam(*beam_m, kDefaultNParticles, 1.0, 1.0)},
+                    /*lbt=*/1.0, makeCartesianDomainConfig(buildConfig()));
+            bunch->setdT(0.5 / FieldSolverCmd::getNZ(opalx::test::valuesOf(*fsCmd_m)));
+            return bunch;
         }
 
         void TearDown() override {
@@ -386,11 +409,9 @@ namespace {
             solver_m.reset();
             pc_m.reset();
             bunch_m.reset();
-            dataSink_m.reset();
             fsCmd_m.reset();
             beam_m.reset();
             ippl::Comm->barrier();
-            OpalData::getInstance()->storeInputFn(savedInput_m);
             outputDirectory_m.reset();
             ippl::Comm->barrier();
         }
@@ -441,21 +462,13 @@ namespace {
         void rebuildBunch() {
             solver_m.reset();
             pc_m.reset();
-            if (fsCmd_m->getType() == "FFT2D5") {
+            if (FieldSolverCmd::getType(opalx::test::valuesOf(*fsCmd_m)) == "FFT2D5") {
                 fsCmd_m->setParallelDimensions(false, false, false);
             }
             fsCmd_m->execute();
-            Beam* testBeam = Beam::find("UNNAMED_BEAM");
-            bunch_m        = std::make_shared<PartBunch_t>(
-                    /*qi=*/std::vector{1.0},
-                    /*mi=*/std::vector{1.0},
-                    /*beams=*/std::vector{testBeam},
-                    /*totalParticlesPerBeam=*/std::vector{kDefaultNParticles},
-                    /*lbt=*/1.0,
-                    /*integration_method=*/"LF2",
-                    makeCartesianDomainConfig(buildSpaceChargeConfig(*fsCmd_m, {})));
+            bunch_m     = makeBunch();
             pc_m        = bunch_m->getParticleContainer();
-            auto config = std::get<FFT2D5Config>(buildSpaceChargeConfig(*fsCmd_m, {}));
+            auto config = std::get<FFT2D5Config>(buildConfig());
             const std::array particles{pc_m.get()};
             solver_m = std::make_unique<FFT2D5Algorithm>(
                     config, particles, bunch_m->getBunchStateHandler());
@@ -736,12 +749,10 @@ namespace {
         opalx::test::TemporaryDirectory outputDirectory_m;
         std::filesystem::path referencePath_m;
         std::filesystem::path specifiedPath_m;
-        std::string savedInput_m;
         std::array<std::uint8_t, 1> activity_m{1};
         std::unique_ptr<FFT2D5Algorithm> solver_m;
         std::shared_ptr<TestableFieldSolverCmd> fsCmd_m;
-        std::shared_ptr<DataSink> dataSink_m;
-        std::shared_ptr<Beam> beam_m;
+        std::unique_ptr<Beam> beam_m;
         std::shared_ptr<PartBunch_t> bunch_m;
         std::shared_ptr<ParticleContainer_t> pc_m;
     };
@@ -756,7 +767,8 @@ namespace {
         fsCmd_m->setParallelDimensions(false, false, false);
 
         ASSERT_NO_THROW(fsCmd_m->execute());
-        const auto decomposition = fsCmd_m->getDomainDecomposition();
+        const auto decomposition =
+                FieldSolverCmd::getDomainDecomposition(opalx::test::valuesOf(*fsCmd_m));
         EXPECT_FALSE(decomposition[0]);
         EXPECT_FALSE(decomposition[1]);
         EXPECT_FALSE(decomposition[2]);
@@ -767,7 +779,7 @@ namespace {
         fsCmd_m->setParallelDimensions(true, false, false);
 
         EXPECT_NO_THROW(fsCmd_m->execute());
-        EXPECT_THROW((void)buildSpaceChargeConfig(*fsCmd_m, {}), OpalException);
+        EXPECT_THROW((void)buildConfig(), OpalException);
     }
 
     TEST_F(TestSolve2d5, Configuration_BinningRejected) {
@@ -776,7 +788,7 @@ namespace {
         fsCmd_m->setParallelDimensions(false, false, false);
 
         EXPECT_NO_THROW(fsCmd_m->execute());
-        EXPECT_THROW((void)buildSpaceChargeConfig(*fsCmd_m, {}), OpalException);
+        EXPECT_THROW((void)buildConfig(), OpalException);
     }
 
     TEST_F(TestSolve2d5, Configuration_MultipleRanksRequireZDecomposition) {
@@ -786,7 +798,7 @@ namespace {
         fsCmd_m->setType("FFT2D5");
         fsCmd_m->setParallelDimensions(false, false, false);
         EXPECT_NO_THROW(fsCmd_m->execute());
-        EXPECT_THROW((void)buildSpaceChargeConfig(*fsCmd_m, {}), OpalException);
+        EXPECT_THROW((void)buildConfig(), OpalException);
     }
 
     TEST_F(TestSolve2d5, LoadReferencePath_ReadFail) {
@@ -1248,12 +1260,12 @@ namespace {
             fsCmd_m->setNZ(12);
             fsCmd_m->setPipeSizeX(6);
             fsCmd_m->setPipeSizeY(6);
-            Options::fft2d5BatchSize = batch;
+            fsCmd_m->setSliceBatch(batch);
             rebuildBunch();
-            Options::fft2d5BatchSize = 0;
-            const auto rho           = solver_m->getRho()->getView();
-            const auto field         = solver_m->getEField()->getView();
-            auto source              = Kokkos::create_mirror_view(rho);
+            fsCmd_m->setSliceBatch(0);
+            const auto rho   = solver_m->getRho()->getView();
+            const auto field = solver_m->getEField()->getView();
+            auto source      = Kokkos::create_mirror_view(rho);
             Kokkos::deep_copy(source, 0.0);
             // This slice has zero signed total charge but a nonzero dipole field.
             source(3, 3, 4) = 1.0;
@@ -2435,7 +2447,7 @@ namespace {
         const auto info = solver->createDiagnostic<Info>(Info::Kind::ScatterCharge);
         solver->doRunSolver<Info>(context(), *info);
         // Check the charge distribution
-        expectTotalCharge(info->rhoView_m, bunch_m->dt_m, {0.0, 0.0, 100.0, 0.0, 0.0}, 1e-6);
+        expectTotalCharge(info->rhoView_m, bunch_m->getdT(), {0.0, 0.0, 100.0, 0.0, 0.0}, 1e-6);
     }
 
     TEST_F(TestSolve2d5, KvBeam_ChargeDensity) {

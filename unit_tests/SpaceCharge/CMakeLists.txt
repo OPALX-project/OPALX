@@ -3,6 +3,7 @@ message(STATUS "Adding unit tests found in ${_relPath}")
 
 add_opalx_test(TestSpaceChargeConfig USE_GTEST_MAIN)
 add_opalx_test(TestFFT2D5Algorithm USE_GTEST_MAIN RUN_SERIAL)
+add_opalx_test(TestFFT2D5Numerics USE_GTEST_MAIN RUN_SERIAL)
 add_opalx_test(TestSpaceChargeSolver USE_GTEST_MAIN RUN_SERIAL)
 add_opalx_test(TestParticleBinTraversal USE_GTEST_MAIN RUN_SERIAL)
 add_opalx_test(TestCartesianPIC3DComponents USE_GTEST_MAIN RUN_SERIAL)
