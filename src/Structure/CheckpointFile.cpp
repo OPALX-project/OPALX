@@ -396,7 +396,7 @@ void CheckpointFile::write(
                     "selecting checkpoint container record");
 
             h5_int64_t containerIndex = static_cast<h5_int64_t>(ci);
-            h5_int64_t species        = static_cast<h5_int64_t>(pc->Sp);
+            h5_int64_t species        = static_cast<h5_int64_t>(pc->getSpecies());
             h5_int64_t qmMode =
                     pc->getQMStorageMode() == decltype(pc->getQMStorageMode())::Attributes;
             h5_int64_t spinEnabled = pc->hasSpin() ? 1 : 0;
@@ -637,7 +637,7 @@ CheckpointFile::Metadata CheckpointFile::read(const std::string& fileName, PartB
 
             const bool targetQMAttributes =
                     pc->getQMStorageMode() == decltype(pc->getQMStorageMode())::Attributes;
-            if (species != static_cast<h5_int64_t>(pc->Sp)) {
+            if (species != static_cast<h5_int64_t>(pc->getSpecies())) {
                 throw OpalException(
                         "CheckpointFile::read",
                         "particle species in the input does not match container "

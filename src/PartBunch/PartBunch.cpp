@@ -74,8 +74,7 @@ PartBunch<T, Dim>::PartBunch(
         pcontainers_m[i]->setM(beams[i].massPerParticle);
         pcontainers_m[i]->setReference(beams[i].reference);
         particleNames_m[i] = beams[i].particleName;
-        pcontainers_m[i]->Sp =
-                static_cast<short>(ParticleProperties::getParticleType(beams[i].particleName));
+        pcontainers_m[i]->setSpecies(ParticleProperties::getParticleType(beams[i].particleName));
     }
 
     // Reserve room for each beam's particles on this rank; the containers stay empty. Samplers

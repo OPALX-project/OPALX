@@ -123,7 +123,7 @@ namespace {
             Mesh_t<3> mesh(domain, hr, origin);
             FieldLayout_t<3> fl(MPI_COMM_WORLD, domain, decomp, true);
             auto pc = std::make_shared<PC_t>(mesh, fl, spinEnabled);
-            pc->Sp  = static_cast<short>(species);
+            pc->setSpecies(species);
             pc->setBunchStateHandler(std::make_shared<BunchStateHandler>());
             return pc;
         }

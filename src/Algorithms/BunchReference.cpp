@@ -105,8 +105,8 @@ void BunchReference::setInitialPoses(const EmittingSamplers& emittingSamplers) {
             refP = *beamReferenceMomenta_m[ci];
         }
 
-        pc->getRefPartR() = beamlineToLab.transformTo(refR);
-        pc->getRefPartP() = beamlineToLab.rotateTo(refP);
+        pc->setRefPartR(beamlineToLab.transformTo(refR));
+        pc->setRefPartP(beamlineToLab.rotateTo(refP));
     }
 
     m << level4
@@ -297,13 +297,13 @@ void BunchReference::updateReferenceParticles() {
             continue;
         }
         auto& pc                = *pcPtr;
-        const PartData& refKick = *pc.getReference();
+        const PartData& refKick = pc.requireReference("BunchReference::updateReferenceParticles");
         const auto advance      = track_reference::advanceInBeamline;
         const auto end =
                 advance(beamline_m, refKick, {pc.getRefPartR(), pc.getRefPartP()}, dt,
                         bunch_m.getT(), true);
-        pc.getRefPartR() = end.position;
-        pc.getRefPartP() = end.momentum;
+        pc.setRefPartR(end.position);
+        pc.setRefPartP(end.momentum);
         if (end.hitMaterial) {
             *gmsg << level1 << "The reference particle hit an element" << endl;
             hitElement_m = true;
@@ -343,7 +343,8 @@ void BunchReference::updateRefToLabCSTrafo() {
 
 void BunchReference::autophaseCavities() {
     const BorisPusher pusher;
-    const PartData& ref = *bunch_m.getParticleContainer()->getReference();
+    const PartData& ref =
+            bunch_m.getParticleContainer()->requireReference("BunchReference::autophaseCavities");
     double t            = bunch_m.getT();
     Vector_t<double, 3> nextR =
             bunch_m.getParticleContainer()->getRefPartR() / (Physics::c * bunch_m.getdT());
