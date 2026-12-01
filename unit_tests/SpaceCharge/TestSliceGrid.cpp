@@ -141,15 +141,21 @@ namespace opalx::spacecharge {
                     EXPECT_EQ(rho(6, 6, 13), 0.0);
                 }
             }
+            // Without longitudinal scatter the weight goes to the slice containing s: s = 3 lies
+            // in slice 6 (plane 7), s = 2.875 = (5 + 0.75) dz in slice 5 (plane 6).
             SliceGrid grid(gridConfig({12, 12, 12}, 6, 6, false), 6);
-            depositAll<false>(grid, toDevice({Vector(0, 0, 3)}), 8.0);
-            const auto rho = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), grid.chargeDensity().getView());
-            for (std::size_t i : {6, 7})
-                for (std::size_t j : {6, 7}) {
-                    EXPECT_EQ(rho(i, j, 7), 2.0);
-                    EXPECT_EQ(rho(i, j, 6), 0.0);
-                }
+            for (const double s : {3.0, 2.875}) {
+                grid.clear();
+                depositAll<false>(grid, toDevice({Vector(0, 0, s)}), 8.0);
+                const auto rho = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), grid.chargeDensity().getView());
+                const std::size_t plane = s == 3.0 ? 7 : 6;
+                for (std::size_t i : {6, 7})
+                    for (std::size_t j : {6, 7}) {
+                        EXPECT_EQ(rho(i, j, plane), 2.0) << s;
+                        EXPECT_EQ(rho(i, j, 13 - plane), 0.0) << s;
+                    }
+            }
         }
 
         TEST_F(SliceGridTest, StencilRejectsParticlesOutsideTheTransverseBox) {
@@ -198,7 +204,7 @@ namespace opalx::spacecharge {
                     u[d] = (probes[n][d] - geometry.origin[d]) * geometry.inverseSpacing[d] + 0.5
                            - geometry.offset[d] - 1;
                 const Vector expected = linear(u[0], u[1], u[2]);
-                const Vector plane    = linear(u[0], u[1], std::floor(u[2] + 1));
+                const Vector plane    = linear(u[0], u[1], std::floor(u[2] + 0.5));
                 for (unsigned d = 0; d < 3; ++d) {
                     EXPECT_NEAR(cic[n][d], expected[d], 1e-12);
                     EXPECT_NEAR(ngp[n][d], plane[d], 1e-12);
