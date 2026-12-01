@@ -134,7 +134,7 @@ namespace opalx::spacecharge {
         bool closedRing                                   = false;
         bool scatterLongitudinally                        = true;
         std::string referencePathFile;
-        /// Transverse slices per batched FFT; zero selects the serial per-slice path on one rank.
+        /// Transverse slices per batched FFT, at least one.
         int sliceBatchSize = 64;
     };
 

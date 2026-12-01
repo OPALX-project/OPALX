@@ -6,7 +6,8 @@
  * The construction tests also check the P3M overlap layouts: a mesh-tied cutoff
  * (`RCUT_CELLS`) that does not fit the rank regions is reduced when the bunch is built, as the
  * runtime domain update does, and a cutoff that fits is kept. The space-charge factory tests
- * check that the configured Cartesian algorithm is built and that FFT2D5 defers its setup.
+ * check that the configured Cartesian algorithm is built and that FFT2D5 is built eagerly: a
+ * missing reference path fails at construction.
  */
 
 #include <gtest/gtest.h>
@@ -14,6 +15,7 @@
 #include "../BunchBeam.h"
 #include "../TemporaryDirectory.h"
 
+#include <fstream>
 #include <memory>
 #include <random>
 #include <stdexcept>
@@ -335,12 +337,25 @@ namespace {
         EXPECT_NE(solver, nullptr);
     }
 
-    TEST_F(MultiContainerPartBunchTest, SpaceChargeFactoryDefersFFT2D5Initialization) {
+    TEST_F(MultiContainerPartBunchTest, SpaceChargeFactoryConstructsFFT2D5Eagerly) {
         using namespace opalx::spacecharge;
         FFT2D5Config values;
-        values.referencePathFile = "";
-        auto solver = makeSpaceChargeSolver(SpaceChargeConfig(values), *bunch, dataSink.get());
+        values.grid.decomposition = {false, false, ippl::Comm->size() > 1};
+        values.grid.meshSize      = {8, 8, 16};
+        values.referencePathFile  = (outputDirectory_m.path() / "missing-path.dat").string();
+        EXPECT_THROW(
+                (void)makeSpaceChargeSolver(SpaceChargeConfig(values), *bunch, dataSink.get()),
+                OpalException);
 
+        values.referencePathFile = (outputDirectory_m.path() / "design-path.dat").string();
+        if (ippl::Comm->rank() == 0) {
+            std::ofstream path(values.referencePathFile);
+            path << "s rx ry rz px py pz ex ey ez bx by bz ke t\n"
+                 << "0 0 0 0 0 0 1 0 0 0 0 0 0 0 0\n"
+                 << "1 0 0 1 0 0 1 0 0 0 0 0 0 0 0\n";
+        }
+        ippl::Comm->barrier();
+        auto solver = makeSpaceChargeSolver(SpaceChargeConfig(values), *bunch, dataSink.get());
         ASSERT_NE(solver, nullptr);
         EXPECT_EQ(solver->backendSolveCount(), 0u);
         EXPECT_EQ(solver->redistributionCount(), 0u);

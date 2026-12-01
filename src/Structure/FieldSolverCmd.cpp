@@ -130,9 +130,7 @@ FieldSolverCmd::FieldSolverCmd()
     itsAttr[FIELDSOLVER::REFPATHFNAME] = Attributes::makeString(
             "REFPATHFNAME", "Reference path file name; required for TYPE=FFT2D5 [FFT2D5 only]", "");
     itsAttr[FIELDSOLVER::SLICEBATCH] = Attributes::makeReal(
-            "SLICEBATCH",
-            "Transverse slices per batched FFT, a non-negative integer; 0 solves the slices one "
-            "by one on a single rank [FFT2D5 only]",
+            "SLICEBATCH", "Transverse slices per batched FFT, a positive integer [FFT2D5 only]",
             64.0);
 
     // \todo does not work   registerOwnership(AttributeHandler::STATEMENT);
@@ -245,10 +243,10 @@ std::string FieldSolverCmd::getRefPathFileName(const ObjectValues& values) {
 
 int FieldSolverCmd::getSliceBatchSize(const ObjectValues& values) {
     const double batch = values.getReal("SLICEBATCH");
-    if (!(batch >= 0.0) || batch != std::floor(batch)
+    if (!(batch >= 1.0) || batch != std::floor(batch)
         || batch > static_cast<double>(std::numeric_limits<int>::max())) {
         throw OpalException(
-                "FieldSolverCmd::getSliceBatchSize", "SLICEBATCH must be a non-negative integer.");
+                "FieldSolverCmd::getSliceBatchSize", "SLICEBATCH must be a positive integer.");
     }
     return static_cast<int>(batch);
 }

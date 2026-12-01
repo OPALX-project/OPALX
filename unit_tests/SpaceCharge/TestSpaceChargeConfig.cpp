@@ -16,8 +16,8 @@
  * `SpaceChargeConfigBuilderTest` starts from parsed `FIELDSOLVER` and `EMISSIONSOURCE` commands:
  * the P3M shifted source plane, the choice between `RCUT` and `RCUT_CELLS` (by default a
  * mesh-tied cutoff of two cells), early rejection of `TYPE=CG` and of invalid mesh sizes,
- * leaving compatibility checks to the validation step, and `TYPE=FFT2D5` with its `SLICEBATCH`
- * and required `REFPATHFNAME`.
+ * leaving compatibility checks to the validation step, and `TYPE=FFT2D5` with its positive
+ * `SLICEBATCH`, required `REFPATHFNAME`, longitudinal slabs only and no binning.
  *
  * The tests use configuration structs and command objects only; no particles or fields are
  * created.
@@ -58,6 +58,14 @@ namespace opalx::spacecharge {
             }
             void setSliceBatch(double batch) {
                 Attributes::setReal(itsAttr[FIELDSOLVER::SLICEBATCH], batch);
+            }
+            void setParallelDimensions(bool x, bool y, bool z) {
+                Attributes::setBool(itsAttr[FIELDSOLVER::PARFFTX], x);
+                Attributes::setBool(itsAttr[FIELDSOLVER::PARFFTY], y);
+                Attributes::setBool(itsAttr[FIELDSOLVER::PARFFTZ], z);
+            }
+            void setBinsName(const std::string& name) {
+                Attributes::setString(itsAttr[FIELDSOLVER::BINS], name);
             }
         };
 
@@ -306,18 +314,42 @@ namespace opalx::spacecharge {
             const FFT2D5Config defaults = build();
             EXPECT_EQ(defaults.sliceBatchSize, 64);
             EXPECT_EQ(defaults.referencePathFile, "design-path.dat");
-            for (const int batch : {0, 1, 8}) {
+            for (const int batch : {1, 8}) {
                 command.setSliceBatch(batch);
                 EXPECT_EQ(build().sliceBatchSize, batch);
             }
-            for (const double invalid : {-1.0, 2.5, std::numeric_limits<double>::quiet_NaN()}) {
+            for (const double invalid :
+                 {-1.0, 0.0, 2.5, std::numeric_limits<double>::quiet_NaN()}) {
                 command.setSliceBatch(invalid);
                 EXPECT_THROW((void)build(), OpalException);
             }
 
-            FFT2D5Config negative   = defaults;
-            negative.sliceBatchSize = -1;
-            EXPECT_THROW(validateSpaceChargeConfig(SpaceChargeConfig(negative)), OpalException);
+            for (const int batch : {-1, 0}) {
+                FFT2D5Config invalid   = defaults;
+                invalid.sliceBatchSize = batch;
+                EXPECT_THROW(validateSpaceChargeConfig(SpaceChargeConfig(invalid)), OpalException);
+            }
+        }
+
+        TEST(SpaceChargeConfigBuilderTest, FFT2D5AcceptsOnlyLongitudinalSlabsAndNoBinning) {
+            TestableFieldSolverCmd command;
+            command.setType("FFT2D5");
+            command.setNX(8);
+            command.setNY(8);
+            command.setNZ(8);
+            command.setReferencePath("design-path.dat");
+            const auto build = [&command] {
+                return buildSpaceChargeConfig(
+                        opalx::test::valuesOf(command), std::nullopt, {}, {}, 0, 0.05, 0.0);
+            };
+            // PARFFTZ stays on: without it the builder asks IPPL for the rank count.
+            command.setParallelDimensions(false, false, true);
+            EXPECT_NO_THROW((void)build());
+            command.setParallelDimensions(true, false, true);
+            EXPECT_THROW((void)build(), OpalException);
+            command.setParallelDimensions(false, false, true);
+            command.setBinsName("UNUSED_BINNING");
+            EXPECT_THROW((void)build(), OpalException);
         }
 
         TEST(SpaceChargeConfigBuilderTest, FFT2D5RequiresReferencePathFile) {

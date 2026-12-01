@@ -153,9 +153,9 @@ namespace opalx::spacecharge {
                     throw OpalException(
                             "validateSpaceChargeConfig", "Unknown FFT2D5 longitudinal mode.");
             }
-            if (config.sliceBatchSize < 0) {
+            if (config.sliceBatchSize < 1) {
                 throw OpalException(
-                        "validateSpaceChargeConfig", "FFT2D5 SLICEBATCH must not be negative.");
+                        "validateSpaceChargeConfig", "FFT2D5 SLICEBATCH must be positive.");
             }
         }
 

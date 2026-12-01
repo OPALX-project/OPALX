@@ -119,7 +119,7 @@ public:
     static double getPipeSizeX(const ObjectValues& values);
     static double getPipeSizeY(const ObjectValues& values);
     static std::string getRefPathFileName(const ObjectValues& values);
-    /// Transverse slices per batched FFT2D5 transform (SLICEBATCH); zero solves them one by one.
+    /// Transverse slices per batched FFT2D5 transform (SLICEBATCH), a positive integer.
     static int getSliceBatchSize(const ObjectValues& values);
 
     /// Execute (init) the field solver data.
