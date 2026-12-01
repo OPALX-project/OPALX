@@ -48,9 +48,6 @@ public:
 /**
  * @brief The self field is solved at @f$R_n@f$ and carried by the particles through the first
  *        half drift; first order in the self-field term. Scheme "BORIS-PRESTEP".
- *
- * This is the timing of the OPAL-cycl leapfrog (field solved before the step and held), not of
- * OPAL-T, which solved at the midpoint.
  */
 class BorisPrestep final : public NumericalIntegrator {
 public:

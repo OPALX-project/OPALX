@@ -32,21 +32,19 @@
  *
  * One step: applySourcePlaneLoss() and solveSelfFields() at the start positions, emit() at the
  * birth state, then the four stages of runge_kutta::rk4. The loss runs before the solve, so a
- * particle behind the source plane no longer enters the self field of that step; the Boris
- * schemes delete it after the solve and the emission. Stage i adds the element fields at its
- * positions and at the time t + c_i dt to the held self field and advances every particle over
- * its own dt. Like ASTRA, which treats the space-charge field like an external field taken from
- * a stored solve, the scheme is of fourth order in the external fields and of first order in
- * the self-field term (the self-field timing of BORIS-PRESTEP). MONITORs record at stage 1 only
- * (Monitor::apply()). Spin is not transported; validate() refuses a polarized beam.
+ * particle behind the source plane does not enter the self field of that step. Stage i adds the
+ * element fields at its positions and at the time t + c_i dt to the held self field and advances
+ * every particle over its own dt, so the scheme is of fourth order in the external fields and of
+ * first order in the self-field term. MONITORs record at stage 1 only (Monitor::apply()). Spin is
+ * not transported; validate() refuses a polarized beam.
  *
  * A particle born in the step goes through the four stages over its fractional dt, but the
- * elements sample its fields at the stage times of the bunch, not at its own; that costs the
- * fourth order in its creation step, an approximation of the kind the Boris schemes make.
+ * elements sample its fields at the stage times of the bunch, not at its own, so its creation
+ * step is not of fourth order.
  *
- * Stage 0 samples the element fields at the start positions. A particle a rounding behind the
+ * Stage 0 samples the element fields at the start positions: a particle a rounding behind the
  * start of a field region, e.g. the cathode plane at the entrance of an RF gun map, gets no field
- * in k_0, where the Boris schemes sample half a drift later.
+ * in k_0.
  *
  * advanceReference() takes the same stages for one particle in the external fields, so a particle
  * on its reference particle stays on it.
