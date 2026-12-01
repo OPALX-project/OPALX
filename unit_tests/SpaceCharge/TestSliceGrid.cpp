@@ -268,10 +268,11 @@ namespace opalx::spacecharge {
             config.longitudinalFieldMode = Mode::Open;
             EXPECT_DOUBLE_EQ(LineDensity::coupling(config), 6.36 * unit);
             config.longitudinalFieldMode = Mode::Cylindrical;
-            EXPECT_DOUBLE_EQ(LineDensity::coupling(config), (0.67 + 2 * std::log(5.0)) * unit);
+            // Pipe radius and half gap 0.01 m: half the smaller full width.
+            EXPECT_DOUBLE_EQ(LineDensity::coupling(config), (0.67 + 2 * std::log(2.5)) * unit);
             config.longitudinalFieldMode = Mode::Plates;
             EXPECT_DOUBLE_EQ(
-                    LineDensity::coupling(config), (0.67 + 2 * std::log(20 / Physics::pi)) * unit);
+                    LineDensity::coupling(config), (0.67 + 2 * std::log(10 / Physics::pi)) * unit);
             SliceGrid grid(gridConfig({4, 4, 12}, 2, 2, false), 6);
             LineDensity none(grid, Mode::None);
             Kokkos::deep_copy(grid.chargeDensity().getView(), 1.0);

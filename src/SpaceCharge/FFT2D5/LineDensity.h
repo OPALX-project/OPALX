@@ -42,7 +42,10 @@ namespace opalx::spacecharge {
 
         /**
          * @brief g / (4 pi eps0) [m/F] with the geometry factor g of PIPEMODE.
-         * @note The pipe radius in g is min(PIPESIZEX, PIPESIZEY), a full width of the grid.
+         *
+         * Oeftiger and Hegglin (HB2016, MOPR025), Eq. (3): CIRCULAR g = 0.67 + 2 ln(r_p / r_b),
+         * PLATES g = 0.67 + 2 ln(4 r_p / (pi r_b)), with r_p = min(PIPESIZEX, PIPESIZEY) / 2 (pipe
+         * radius or half gap) and r_b = BEAMR; OPEN g = 6.36.
          */
         [[nodiscard]] static double coupling(const FFT2D5Config& config);
 
