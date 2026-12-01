@@ -103,10 +103,10 @@ namespace opalx::spacecharge {
                                                         0.0;
                                             });
                                 });
-                        Kokkos::single(Kokkos::PerTeam(team), [&] {
-                            flags(k) = 0;
-                        });
                     });
+            // Reset after the kernel: a reset inside it could race with threads of the same team
+            // that have not read the flag yet.
+            Kokkos::deep_copy(Kokkos::DefaultExecutionSpace(), flags, 0);
         }
 
         /// Fold the two ghost planes into the opposite end planes, which inherit their flags.
