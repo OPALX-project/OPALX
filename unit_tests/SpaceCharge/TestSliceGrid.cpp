@@ -508,6 +508,8 @@ namespace opalx::spacecharge {
                         grid->solveTransverse(poisson, 1.0);
                         grid->fillFieldGhosts();
                     }
+                    // At most two deposits share a cell and two additions commute, so the
+                    // comparison does not depend on the order of the atomic adds.
                     const auto rho        = hostCopy(reused.chargeDensity().getView());
                     const auto freshRho   = hostCopy(fresh.chargeDensity().getView());
                     const auto field      = hostCopy(reused.electricField().getView());
@@ -562,25 +564,25 @@ namespace opalx::spacecharge {
                         global[slices + 1] = global[1];
                     }
                     const double area = 0.2 / 7, dz = 1.0 / slices;
-                    double densityScale = 0.0, gradientScale = 0.0;
+                    double densityScale = 0.0;
                     for (double& value : global) {
                         value *= area;
                         densityScale = std::max(densityScale, std::abs(value));
                     }
-                    for (int k = 0; k < slices; ++k)
-                        gradientScale = std::max(
-                                gradientScale, std::abs((global[k + 2] - global[k]) / (2 * dz)));
                     density.update(grid);
                     const auto lambda = Kokkos::create_mirror_view_and_copy(
                             Kokkos::HostSpace(), density.lineDensity());
                     const auto gradient = Kokkos::create_mirror_view_and_copy(
                             Kokkos::HostSpace(), density.gradient());
+                    // Plane sums depend on the reduction order of the backend, so two equal line
+                    // densities may differ in the last bit; the gradient is compared on the scale
+                    // lambda / dz even where it vanishes.
                     for (int k = 0; k < slices + 2; ++k)
-                        EXPECT_NEAR(lambda(k), global[k], densityScale * 1e-12 + 1e-25);
+                        EXPECT_NEAR(lambda(k), global[k], densityScale * 1e-12);
                     for (int k = 0; k < slices; ++k)
                         EXPECT_NEAR(
                                 gradient(k), (global[k + 2] - global[k]) / (2 * dz),
-                                gradientScale * 1e-12 + 1e-25);
+                                densityScale / dz * 1e-12);
                 }
             }
         }

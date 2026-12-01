@@ -649,6 +649,8 @@ namespace opalx::spacecharge {
             expectNear(labFields(*inactive, false)[0], Vector(9.0), 0.0);
         }
 
+        // Exact comparisons: at most two deposits share a cell and two additions commute, so the
+        // fields do not depend on the order of the atomic adds.
         TEST_F(FFT2D5AlgorithmTest, ReusedSolverEqualsFreshSolverAfterTheBunchMoves) {
             const Vectors seam{{0.5, 0, 0.05}, {-0.5, 0.2, 5.98}, {0.1, -0.3, 0.2}};
             const Vectors middle{{0.5, 0, 2.9}, {-0.5, 0.2, 3.3}, {0.1, -0.3, 3.1}};
@@ -688,6 +690,7 @@ namespace opalx::spacecharge {
             }
         }
 
+        // Exact comparisons, as above: at most two deposits share a cell.
         TEST_F(FFT2D5AlgorithmTest, BatchSizesGiveIdenticalFields) {
             writePath({{0, 0, 0}, {0, 0, 1}});
             setSource(*particles_m, sourcePositions(), {Vector(0, 0, 0.4)}, {}, 1e-12);
