@@ -218,32 +218,12 @@ public:
           spinEnabled_m(spinEnabled) {
         this->initialize(getPL());
         registerAttributes();
-        setupBCs(particleBC);
+        this->setParticleBC(particleBC);
         Kokkos::deep_copy(QView_m, 0.0);
         Kokkos::deep_copy(MView_m, 0.0);
     }
 
     ~ParticleContainer() {}
-
-    void registerAttributes() {
-        // register the particle attributes
-        this->addAttribute(dt);
-        // this->addAttribute(Phi);
-        this->addAttribute(Bin);
-        this->addAttribute(P);
-        this->addAttribute(E);
-        this->addAttribute(B);
-        this->addAttribute(InvalidMask);
-        if (qmStorageMode_m == QMStorageMode::Attributes) {
-            this->addAttribute(QAttr);
-            this->addAttribute(MAttr);
-        }
-        if (spinEnabled_m) {
-            this->addAttribute(Pol);
-        }
-    }
-
-    void setupBCs(ippl::BC particleBC) { this->setParticleBC(particleBC); }
 
     /// Frame the local particle data is in now.
     const ParticleFrame& frame() const { return containerState_m->frame; }
@@ -1039,6 +1019,25 @@ public:
     }
 
 private:
+    /// Register the per-particle attributes with IPPL, so they are moved and deleted with the
+    /// particles. Q, M and Pol only when their storage is enabled.
+    void registerAttributes() {
+        this->addAttribute(dt);
+        // this->addAttribute(Phi);
+        this->addAttribute(Bin);
+        this->addAttribute(P);
+        this->addAttribute(E);
+        this->addAttribute(B);
+        this->addAttribute(InvalidMask);
+        if (qmStorageMode_m == QMStorageMode::Attributes) {
+            this->addAttribute(QAttr);
+            this->addAttribute(MAttr);
+        }
+        if (spinEnabled_m) {
+            this->addAttribute(Pol);
+        }
+    }
+
     /// Translate R and rotate P, E, B and Pol of the local particles from index @p first on;
     /// see enterFrame().
     void transformBunch(
