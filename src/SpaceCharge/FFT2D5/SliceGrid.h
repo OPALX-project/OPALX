@@ -46,7 +46,10 @@ namespace opalx::spacecharge {
             int count;
         };
 
-        /// @throws OpalException for a non-positive length, or several ranks without s-slabs.
+        /**
+         * @throws OpalException for a non-positive length, or on several ranks for missing
+         *         s-slabs (PARFFTZ) or fewer than two slices per rank.
+         */
         SliceGrid(const FFT2D5Config& config, double pathLength);
 
         SliceGrid(const SliceGrid&)            = delete;
@@ -90,13 +93,6 @@ namespace opalx::spacecharge {
         [[nodiscard]] const ScalarField& chargeDensity() const { return chargeDensity_m; }
         [[nodiscard]] VectorField& electricField() { return electricField_m; }
         [[nodiscard]] const VectorField& electricField() const { return electricField_m; }
-
-        // Kernel launch sites; public because CUDA lambdas cannot be launched from private members.
-        void foldGhostPlanes();
-        void wrapFieldGhostPlanes();
-        int markAndCompactActiveSlices();
-        void packSources(SlicePoisson& poisson, int first, int count, double coupling);
-        void writeFields(const SlicePoisson& poisson, int first, int count);
 
     private:
         std::array<std::size_t, 3> cells_m;

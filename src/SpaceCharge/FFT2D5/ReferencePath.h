@@ -77,10 +77,11 @@ namespace opalx::spacecharge {
     };
 
     /**
-     * @brief Path read from a file of OrbitThreader format, with its geometry built on the host.
+     * @brief Path read from a text file, with its geometry built on the host.
      *
-     * The file has one header line and 15 columns per point; columns 2 to 4 are the lab position
-     * [m]. Nothing about the path changes after load().
+     * The file has one header line, then one line per point with 15 whitespace-separated
+     * columns; columns 2 to 4 are the lab position [m], the others are read and ignored.
+     * Nothing about the path changes after load().
      */
     class ReferencePath final {
     public:
