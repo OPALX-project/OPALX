@@ -111,6 +111,7 @@ namespace opalx::spacecharge {
             }
 
             ReferencePath load(const std::vector<Vector>& points, bool dropTime = false) const {
+                ippl::Comm->barrier();  // every rank has read the previous file
                 if (ippl::Comm->rank() == 0) {
                     std::ofstream path(file_m);
                     path << std::setprecision(17) << "s rx ry rz px py pz ex ey ez bx by bz ke t\n";
