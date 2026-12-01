@@ -306,7 +306,8 @@ namespace opalx::spacecharge {
                 throw OpalException(
                         "buildSpaceChargeConfig", "Only FFT2D5MODEL=ORIGINAL is supported.");
             }
-            if (ippl::Comm->size() > 1 && !grid.decomposition[2]) {
+            // Asks IPPL for the rank count only without PARFFTZ, so the default needs no MPI.
+            if (!grid.decomposition[2] && ippl::Comm->size() > 1) {
                 throw OpalException(
                         "buildSpaceChargeConfig", "Multiple FFT2D5 ranks require PARFFTZ=TRUE.");
             }
