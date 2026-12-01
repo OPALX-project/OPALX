@@ -1,9 +1,6 @@
 //
 // RunDescription: the values one RUN command tracks with, copied out of the parsed objects.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #ifndef OPALX_RUN_DESCRIPTION_H
 #define OPALX_RUN_DESCRIPTION_H
 
@@ -121,7 +118,8 @@ namespace opalx::run {
         bool zStopGiven = false;
         double zStart   = 0;
         double t0       = 0;
-        ObjectDescription run;        ///< Attributes of the RUN command.
+        std::string timeIntegrator = "BORIS";  ///< A makeNumericalIntegrator() name.
+        ObjectDescription run;                 ///< Attributes of the RUN command.
         std::string fieldSolverType;  ///< TYPE of the RUN FIELDSOLVER, if found. Not written.
     };
 

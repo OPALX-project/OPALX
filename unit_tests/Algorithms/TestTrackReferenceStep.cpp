@@ -2,8 +2,8 @@
 #include "../KeywordObjects.h"
 #include "AbsBeamline/Monitor.h"
 #include "AbsBeamline/Multipole.h"
+#include "Algorithms/BunchReference.h"
 #include "Algorithms/PartData.h"
-#include "Algorithms/TrackReferenceStep.h"
 #include "Elements/OpalBeamline.h"
 #include "PartBunch/PartBunch.h"
 #include "Structure/Beam.h"
@@ -48,8 +48,9 @@ TEST_F(TrackReferenceStepTest, DriftAndMidpointTime) {
     const State start{Vector(0.2, -0.1, 0.3), Vector(0.3, 0.4, 1.2)};
     const double dt = 1e-10, time = 2e-9;
     int calls  = 0;
-    auto field = [&](const Vector& r, const Vector& p, double t, Vector&, Vector&) {
+    auto field = [&](const Vector& r, const Vector& p, double t, bool record, Vector&, Vector&) {
         ++calls;
+        EXPECT_TRUE(record);
         EXPECT_DOUBLE_EQ(t, time - 0.5 * dt);
         for (unsigned d = 0; d < 3; ++d)
             EXPECT_NEAR(
@@ -79,7 +80,7 @@ TEST_F(TrackReferenceStepTest, MagneticBorisAngleAndEnergyForBothCharges) {
     for (double charge : {-1., 1.}) {
         const auto end = track_reference::advance(
                 start, dt, dt, mass, charge,
-                [&](const Vector&, const Vector&, double, Vector&, Vector& b) {
+                [&](const Vector&, const Vector&, double, bool, Vector&, Vector& b) {
                     b(1) = fieldStrength;
                     return false;
                 });
@@ -109,11 +110,13 @@ TEST_F(TrackReferenceStepTest, BeamlineTrialsDoNotWriteMonitors) {
     ASSERT_NE(stored, nullptr);
     const PartData reference(1., 9.382720813e8, 1e6);
     const State start{Vector(0, 0, 0.2), Vector(0, 0, 1)};
-    const auto trial =
-            track_reference::advanceInBeamline(lattice, reference, start, 1e-10, 1e-10, false);
+    const auto trial = track_reference::advance(
+            start, 1e-10, 1e-10, reference.getM(), reference.getQ(),
+            track_reference::beamlineFields(lattice, false));
     EXPECT_EQ(stored->calls, 0);
-    const auto committed =
-            track_reference::advanceInBeamline(lattice, reference, start, 1e-10, 1e-10, true);
+    const auto committed = track_reference::advance(
+            start, 1e-10, 1e-10, reference.getM(), reference.getQ(),
+            track_reference::beamlineFields(lattice, true));
     EXPECT_EQ(stored->calls, 1);
     for (unsigned d = 0; d < 3; ++d) {
         EXPECT_DOUBLE_EQ(trial.position(d), committed.position(d));
@@ -156,8 +159,9 @@ TEST_F(TrackReferenceStepTest, LineOrderMakesReferenceFieldSumsIndependentOfAddr
         Vector electric(0.), magnetic(0.);
         lattice.applyOnHost(start.position, 0., electric, magnetic);
         EXPECT_EQ(magnetic(1), (dipoles[0] + dipoles[1]) + dipoles[2]);
-        const auto end =
-                track_reference::advanceInBeamline(lattice, reference, start, 1e-9, 1e-9, false);
+        const auto end = track_reference::advance(
+                start, 1e-9, 1e-9, reference.getM(), reference.getQ(),
+                track_reference::beamlineFields(lattice, false));
         for (unsigned d = 0; d < 3; ++d) {
             snapshots[arrangement][d]     = electric(d);
             snapshots[arrangement][3 + d] = magnetic(d);
@@ -209,8 +213,9 @@ TEST_F(TrackReferenceStepTest, MisalignmentMovesTheElementForBunchAndReference) 
             OpalException);
     // On the nominal axis the reference is 3 mm off the misaligned axis and gets a kick.
     const PartData reference(1., 9.382720813e8, 1e6);
-    const auto end = track_reference::advanceInBeamline(
-            lattice, reference, State{Vector(0., 0., 0.5), forward}, 1e-10, 1e-10, false);
+    const auto end = track_reference::advance(
+            State{Vector(0., 0., 0.5), forward}, 1e-10, 1e-10, reference.getM(), reference.getQ(),
+            track_reference::beamlineFields(lattice, false));
     EXPECT_FALSE(end.hitMaterial);
     EXPECT_NE(end.momentum(0), 0.);
     EXPECT_EQ(end.momentum(1), 0.);

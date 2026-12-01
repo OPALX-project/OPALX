@@ -2,19 +2,6 @@
 // Class Monitor
 //   Defines a beam position monitor.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved.
-//
-// This file is part of OPAL.
-//
-// OPAL is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPAL.  If not, see <https://www.gnu.org/licenses/>.
-//
 #ifndef OPALX_Monitor_HH
 #define OPALX_Monitor_HH
 
@@ -35,6 +22,13 @@ public:
     Monitor(const Monitor&);
     ~Monitor() override;
 
+    /**
+     * @brief Record the particles whose straight path over one own dt from their current
+     *        position crosses the monitor plane, at time time.fieldTime() plus the crossed
+     *        fraction of that dt. Does nothing unless time.record.
+     *
+     * The positions must be those half a step after the step start.
+     */
     virtual void apply(
             const std::shared_ptr<ParticleContainer_t>& pc, const StepTime& time) override;
 
@@ -42,7 +36,8 @@ public:
      * @brief Record the reference particle if it crosses the monitor plane in the next step.
      *
      * A monitor has no field. Called by OpalBeamline::recordReference() for the reference
-     * step of the step loop; does nothing while setRecordReference(false).
+     * step of the step loop, with the state half a step after the start; does nothing while
+     * setRecordReference(false).
      * @param R Position [m] in the monitor's local frame.
      * @param P Momentum (beta gamma) in the monitor's local frame.
      * @param t Time [s].

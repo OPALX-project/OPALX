@@ -2,19 +2,6 @@
 // Class Monitor
 //   Defines a beam position monitor.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved.
-//
-// This file is part of OPAL.
-//
-// OPAL is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPAL.  If not, see <https://www.gnu.org/licenses/>.
-//
 #include "AbsBeamline/Monitor.h"
 
 #include "Fields/Fieldmap.h"
@@ -53,7 +40,7 @@ Monitor::Monitor(const std::string& name)
 Monitor::~Monitor() {}
 
 void Monitor::apply(const std::shared_ptr<ParticleContainer_t>& pc, const StepTime& time) {
-    if (!online_m || lossDs_m == nullptr || pc == nullptr) {
+    if (!online_m || lossDs_m == nullptr || pc == nullptr || !time.record) {
         return;
     }
 
@@ -101,7 +88,7 @@ void Monitor::apply(const std::shared_ptr<ParticleContainer_t>& pc, const StepTi
     const bool qmAreAttributes =
             (pc->getQMStorageMode() == ParticleContainer_t::QMStorageMode::Attributes);
 
-    const double bunchTime = time.t;
+    const double fieldTime = time.fieldTime();
 
     for (size_t i = 0; i < nLoc; ++i) {
         const Vector_t<double, 3> R = hR(i);
@@ -118,7 +105,7 @@ void Monitor::apply(const std::shared_ptr<ParticleContainer_t>& pc, const StepTi
             const double frac = -R(2) / singleStep(2);
 
             const Vector_t<double, 3> crossingR = R + frac * singleStep;
-            const double crossingTime           = bunchTime + 0.5 * time.dt + frac * dt;
+            const double crossingTime           = fieldTime + frac * dt;
 
             const std::size_t id = static_cast<std::size_t>(hID(i));
             const double q       = qmAreAttributes ? hQ(i) : hQ(0);

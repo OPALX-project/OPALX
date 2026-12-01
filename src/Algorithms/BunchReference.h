@@ -3,24 +3,12 @@
 //   The reference particles of the containers of a bunch: their start, the reference pass of the
 //   primary beam and their advance in each step.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPALX.
-//
-// OPALX is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPALX. If not, see <https://www.gnu.org/licenses/>.
-//
 #ifndef OPALX_BUNCH_REFERENCE_H
 #define OPALX_BUNCH_REFERENCE_H
 
 #include "Algorithms/CavityAutophaser.h"
 #include "OPALTypes.h"
+#include "Steppers/TrackReferenceStep.h"
 #include "Utility/IpplTimings.h"
 
 #include <functional>
@@ -29,8 +17,19 @@
 
 class EmittingSamplers;
 class Inform;
+class NumericalIntegrator;
 class OpalBeamline;
 class StepSizeConfig;
+
+namespace track_reference {
+    /**
+     * @brief The field callback of a reference step in the elements of @p beamline at a lab
+     *        position (OpalBeamline::applyOnHost()).
+     * @param diagnostics Let the monitors record the reference (committed steps only, in the call
+     *        with record = true); without it the callback has no side effects, for trials.
+     */
+    FieldEvaluator beamlineFields(OpalBeamline& beamline, bool diagnostics);
+}  // namespace track_reference
 
 /**
  * @brief The reference particles of the containers of a bunch.
@@ -39,21 +38,23 @@ class StepSizeConfig;
  * and momentum, a path length and the reference-to-lab transform of its particles, all stored in
  * the container. A decay daughter container copies those of its root. This class sets them for a
  * fresh run, moves them to the start position, traces the primary reference once through the
- * lattice and advances them in every step.
+ * lattice and advances them in every step with the single-particle step of the integration
+ * scheme, so that a particle on the reference stays on it.
  *
- * Borrows the bunch and the beamline of the tracker; owns the cavity phases that autophase sets
- * and a checkpoint stores, and whether a reference particle hit an element.
+ * Borrows the bunch, the beamline and the scheme of the tracker; owns the cavity phases that
+ * autophase sets and a checkpoint stores, and whether a reference particle hit an element.
  */
 class BunchReference {
 public:
     /**
+     * @param scheme Its NumericalIntegrator::advanceReference() advances the references.
      * @param beamReferenceMomenta Per container, the reference momentum [beta*gamma] set on BEAM;
      *        an empty entry uses the bunch mean.
      * @param autoPhase Value of OPTION AUTOPHASE.
      * @param cavityPhases Phases a checkpoint restored; autophase adds to them.
      */
     BunchReference(
-            PartBunch_t& bunch, OpalBeamline& beamline,
+            PartBunch_t& bunch, OpalBeamline& beamline, const NumericalIntegrator& scheme,
             std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta, int autoPhase,
             CavityPhases cavityPhases);
 
@@ -125,6 +126,7 @@ private:
 
     PartBunch_t& bunch_m;
     OpalBeamline& beamline_m;
+    const NumericalIntegrator& scheme_m;
     std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta_m;
     int autoPhase_m;
     CavityPhases cavityPhases_m;

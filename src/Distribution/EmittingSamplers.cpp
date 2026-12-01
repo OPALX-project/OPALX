@@ -2,19 +2,6 @@
 // Class EmittingSamplers
 //   The samplers that emit particles into the containers of a bunch during tracking.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPALX.
-//
-// OPALX is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPALX. If not, see <https://www.gnu.org/licenses/>.
-//
 #include "Distribution/EmittingSamplers.h"
 
 #include "Distribution/SamplingBase.hpp"
@@ -47,7 +34,9 @@ EmittingSamplers::InitialReference EmittingSamplers::initialReference(std::size_
     return offsets;
 }
 
-void EmittingSamplers::emit(PartBunch_t& bunch, const OpalBeamline& beamline, double t, double dt) {
+void EmittingSamplers::emit(
+        PartBunch_t& bunch, const OpalBeamline& beamline, double t, double dt,
+        EmissionStart start) {
     const auto& containers = bunch.getParticleContainers();
     for (size_t ci = 0; ci < containers.size(); ++ci) {
         const auto& pc = containers[ci];
@@ -69,7 +58,7 @@ void EmittingSamplers::emit(PartBunch_t& bunch, const OpalBeamline& beamline, do
         if (ci < samplers_m.size()) {
             for (const auto& sampler : samplers_m[ci]) {
                 if (sampler) {
-                    sampler->emitParticles(t, dt);
+                    sampler->emitParticles(t, dt, start);
                 }
             }
         }

@@ -1,8 +1,16 @@
 set (_SRCS
+    NumericalIntegrator.cpp
+    RungeKuttaIntegrator.cpp
     )
 
 set (HDRS
+    BorisIntegrators.h
     BorisPusher.h
+    NumericalIntegrator.h
+    PhaseSpaceRate.h
+    RungeKuttaIntegrator.h
+    RungeKuttaTableau.h
+    TrackReferenceStep.h
     )
 
 opalx_include_source_directory()

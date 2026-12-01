@@ -1,9 +1,6 @@
 //
 // validate(): every check of a RUN that needs only the input values, in one place.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include "Track/ValidateRun.h"
 
 #include <algorithm>
@@ -133,6 +130,16 @@ namespace opalx::run {
                         "TRACK does not support BEAM, PARTICLE=PHOTON yet. Photon beams may be "
                         "defined for future OPALX features, but they are currently rejected "
                         "during tracking.");
+            }
+        }
+
+        // RK4 does not transport spin.
+        for (std::size_t i = 0; track.timeIntegrator == "RK4" && i < beams.size(); ++i) {
+            if (beams[i]->hasPolarization) {
+                errors.push_back(
+                        "Beam \"" + names[i]
+                        + "\" has a POLARIZATION, but TRACK TIMEINTEGRATOR = \"RK4\" does not "
+                          "transport spin. Use TIMEINTEGRATOR = \"BORIS\".");
             }
         }
 

@@ -3,31 +3,18 @@
 //   The reference particles of the containers of a bunch: their start, the reference pass of the
 //   primary beam and their advance in each step.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPALX.
-//
-// OPALX is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPALX. If not, see <https://www.gnu.org/licenses/>.
-//
 #include "Algorithms/BunchReference.h"
 
 #include "AbsBeamline/RFCavity.h"
 #include "Algorithms/ReferenceTracer.h"
 #include "Algorithms/StepSizeConfig.h"
-#include "Algorithms/TrackReferenceStep.h"
 #include "Distribution/EmittingSamplers.h"
 #include "Elements/OpalBeamline.h"
 #include "Moments/BeamMoments.h"
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
 #include "Steppers/BorisPusher.h"
+#include "Steppers/NumericalIntegrator.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Util.h"
 
@@ -37,12 +24,25 @@ extern Inform* gmsg;
 
 using opalx::moments::Moment;
 
+track_reference::FieldEvaluator track_reference::beamlineFields(
+        OpalBeamline& beamline, bool diagnostics) {
+    return [&beamline, diagnostics](
+                   const Vector_t<double, 3>& r, const Vector_t<double, 3>& p, double t,
+                   bool record, Vector_t<double, 3>& electric, Vector_t<double, 3>& magnetic) {
+        const ElementSet elements = beamline.getElements(r);
+        const bool hit            = beamline.applyOnHost(elements, r, t, electric, magnetic);
+        if (diagnostics && record) beamline.recordReference(elements, r, p, t);
+        return hit;
+    };
+}
+
 BunchReference::BunchReference(
-        PartBunch_t& bunch, OpalBeamline& beamline,
+        PartBunch_t& bunch, OpalBeamline& beamline, const NumericalIntegrator& scheme,
         std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta, int autoPhase,
         CavityPhases cavityPhases)
     : bunch_m(bunch),
       beamline_m(beamline),
+      scheme_m(scheme),
       beamReferenceMomenta_m(std::move(beamReferenceMomenta)),
       autoPhase_m(autoPhase),
       cavityPhases_m(std::move(cavityPhases)),
@@ -298,10 +298,9 @@ void BunchReference::updateReferenceParticles() {
         }
         auto& pc                = *pcPtr;
         const PartData& refKick = pc.requireReference("BunchReference::updateReferenceParticles");
-        const auto advance      = track_reference::advanceInBeamline;
-        const auto end =
-                advance(beamline_m, refKick, {pc.getRefPartR(), pc.getRefPartP()}, dt,
-                        bunch_m.getT(), true);
+        const auto end          = scheme_m.advanceReference(
+                {pc.getRefPartR(), pc.getRefPartP()}, dt, bunch_m.getT(), refKick.getM(),
+                refKick.getQ(), track_reference::beamlineFields(beamline_m, true));
         pc.setRefPartR(end.position);
         pc.setRefPartP(end.momentum);
         if (end.hitMaterial) {

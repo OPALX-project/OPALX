@@ -1,9 +1,6 @@
 //
 // Tests for validate(): run descriptions built by hand, no input file.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -161,6 +158,22 @@ TEST(ValidateRun, OlderVersionListsLaterChanges) {
     EXPECT_TRUE(contains(errors, "99.99: SIGMAX means something else."));
     EXPECT_FALSE(contains(errors, "1.0: unchanged."));
     EXPECT_TRUE(contains(errors, "\nOPTION, VERSION = "));
+}
+
+TEST(ValidateRun, Rk4RefusesPolarizedBeams) {
+    RunDescription run       = validRun();
+    run.track.timeIntegrator = "RK4";
+    EXPECT_TRUE(validate(run).empty());
+
+    run.beams[0].hasPolarization = true;
+    const auto errors            = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "Beam \"B1\" has a POLARIZATION, but TRACK TIMEINTEGRATOR = \"RK4\" does not "
+            "transport spin. Use TIMEINTEGRATOR = \"BORIS\".");
+    run.track.timeIntegrator = "BORIS";
+    EXPECT_TRUE(validate(run).empty());
 }
 
 TEST(ValidateRun, DecayDaughterBeams) {

@@ -2,19 +2,6 @@
 // buildTracking(): make the particle bunch, output, samplers, space-charge solver and step-size
 // schedule of one RUN.
 //
-// Copyright (c) 200x - 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPAL.
-//
-// OPAL is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPAL. If not, see <https://www.gnu.org/licenses/>.
-//
 #include "Track/BuildTracking.h"
 
 #include "Moments/BeamMoments.h"
@@ -793,7 +780,8 @@ namespace opalx::run {
         bunch.print(*gmsg, initialMoments);
 
         // 9. Everything the tracker reads, in one struct: schedule, start, emission, restart
-        //    values, OPTION values, field dumps, SCFIELDUPDATE and the stop rule of each beam.
+        //    values, OPTION values, field dumps, the time integrator and the stop rule of each
+        //    beam.
         const CheckpointFile::Metadata& checkpoint = start.checkpoint;
         TrackingSetup setup;
         setup.bunch                = &bunch;
@@ -816,11 +804,8 @@ namespace opalx::run {
         setup.checkpointPath = CheckpointFile::defaultPath(context.inputBasename);
         setup.options        = options;
         setup.emFieldDumps   = description.emFieldDumps;
-        setup.spaceChargeFieldUpdate =
-                ObjectValues(track.run).getString("SCFIELDUPDATE") == "PRESTEP"
-                        ? SpaceChargeFieldUpdate::PRESTEP
-                        : SpaceChargeFieldUpdate::MIDPOINT;
-        setup.beamStops = makeBeamStops(description.beams, track, checkpoint.beamStops);
+        setup.timeIntegrator = track.timeIntegrator;
+        setup.beamStops      = makeBeamStops(description.beams, track, checkpoint.beamStops);
 
         // 10. The beamline: initialise, place and check the elements and build the element
         //     grid. The tracker steps with a positive time step, and elements read it in

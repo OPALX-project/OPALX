@@ -69,7 +69,8 @@ void FlatTop::setInternalVariables(
     sigmaR_m = sigmaR;
 }
 
-void FlatTop::generateUniformDisk(size_type nlocal, size_t nNew, double dt) {
+void FlatTop::generateUniformDisk(
+        size_type nlocal, size_t nNew, double dt, EmissionStart start) {
     if (nNew == 0) {
         return;
     }
@@ -135,16 +136,19 @@ void FlatTop::generateUniformDisk(size_type nlocal, size_t nNew, double dt) {
                 "unitDisk_P_none", range, KOKKOS_LAMBDA(const size_t j) { Pview(j) = P0; });
     }
     Kokkos::fence();
+    if (start != EmissionStart::HalfDrifted) {
+        return;
+    }
 
-    // Correct z for the missed timeIntegration1 half-push.
+    // Correct z for the missed first half drift.
     //
-    // New particles are born between timeIntegration1 and timeIntegration2.
-    // They only receive the timeIntegration2 push: Δz = 0.5·β_z·c·(frac·dt).
+    // New particles are born between the two half drifts of the step.
+    // They only receive the second half drift: Δz = 0.5·β_z·c·(frac·dt).
     // The inter-batch spacing is β_z·c·dt (a full step). Without correction the
     // batch spread is 0.5·β_z·c·dt — half the spacing — leaving 50% gaps that
     // appear as visible "discs" under strong acceleration.
     //
-    // Adding the equivalent of the missed timeIntegration1 half-push at birth:
+    // Adding the equivalent of the missed first half drift at birth:
     //   z_init += 0.5·β_z(birth)·c·(frac·dt)
     // makes the total spread β_z·c·frac·dt ∈ [0, β_z·c·dt], exactly tiling the
     // inter-batch gap. The approximation is that β_z is evaluated at birth
@@ -328,7 +332,7 @@ void FlatTop::allocateParticles(size_t numberOfParticles) {
     // limit in ParallelTracker.
 }
 
-void FlatTop::emitParticles(double t, double dt) {
+void FlatTop::emitParticles(double t, double dt, EmissionStart start) {
     Inform msgAll = Inform("FlatTop::emitParticles", INFORM_ALL_NODES);
 
     // Time profile uses (t - t0) so sampling begins at t0.
@@ -361,7 +365,7 @@ void FlatTop::emitParticles(double t, double dt) {
     // Generate new particles on uniform disc (sample into [nlocal, nlocal+nNew)).
     // Each particle receives a fractional per-particle dt for sub-timestep spreading.
     msgAll << level3 << "* generate particles on a disc" << endl;
-    generateUniformDisk(nlocal, nNew, dt);
+    generateUniformDisk(nlocal, nNew, dt, start);
 
     fillPolarization(nlocal, nNew);
 
