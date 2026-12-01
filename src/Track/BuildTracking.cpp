@@ -159,6 +159,12 @@ namespace opalx::run {
             return processes;
         }
 
+        /**
+         * @brief Make the output of the RUN: one .h5 file per beam (with ENABLEHDF5) and the
+         *        DataSink that writes the .stat files and the .h5 steps. Both are stored in
+         *        @p objects.
+         * @return The DataSink, owned by @p objects.
+         */
         DataSink* initDataSink(
                 size_t numParticleContainers, const RunContext& context,
                 const OptionValues& options, RunObjects& objects) {
@@ -168,6 +174,7 @@ namespace opalx::run {
             const bool isRestart        = context.restart;
             const std::string inputBase = context.inputBasename;
 
+            // The OPTION values the writers need.
             DataSinkOptions sinkOptions;
             sinkOptions.enableHDF5         = options.enableHDF5;
             sinkOptions.psDumpFreq         = options.psDumpFreq;
@@ -179,6 +186,7 @@ namespace opalx::run {
             sinkOptions.rhoDump            = options.rhoDump;
             sinkOptions.beamHaloBoundary   = options.beamHaloBoundary;
 
+            // One .h5 file per beam: a restart reopens an existing file, otherwise a new one.
             for (size_t i = 0; sinkOptions.enableHDF5 && i < numParticleContainers; ++i) {
                 const std::string stem =
                         DataSink::diagnosticStemForContainer(inputBase, numParticleContainers, i);
@@ -194,12 +202,11 @@ namespace opalx::run {
                 }
             }
 
+            // The DataSink borrows the .h5 files. It appends to the .stat files on a restart and
+            // on a later RUN of the same input.
             std::vector<H5PartWrapper*> sinks;
             for (const auto& sink : objects.phaseSpaceSinks)
                 sinks.push_back(sink.get());
-            // A restart continues the diagnostics under their original basename: existing
-            // phase-space H5 files are opened for append, absent ones are started. A later RUN
-            // of the same input appends to the statistics files of the earlier ones.
             objects.dataSink = std::make_unique<DataSink>(
                     sinkOptions, sinks, numParticleContainers, inputBase, context.inputFileName,
                     isRestart || context.runIndex > 1);

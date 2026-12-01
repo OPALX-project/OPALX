@@ -57,23 +57,24 @@ public:
     using binIndex_t          = typename ParticleContainer_t::bin_index_type;
 
     /**
-     * @brief Construct a multi-beam bunch and its initial Cartesian particle layout.
+     * @brief Make one empty particle container per beam on one shared mesh and field layout,
+     *        with room reserved for each beam's particles.
      *
      * @param beams                One entry per container, in container order.
      * @param lbt                  OPTION LOADBALANCINGTHRESHOLD; only printed by print().
-     * @param domainConfig         Immutable Cartesian domain and particle-layout setup.
+     * @param domainConfig         Mesh, decomposition and particle layout, from the space-charge
+     *                             configuration.
      * @param qmAttributes         Store Q and M per particle (OPTION QM_MODE = ATTRIBUTES).
      * @param aggressiveStateSync  OPTION AGGRESSIVE_STATE_SYNC, see BunchStateHandler.
-     * @throws OpalException if @p beams is empty.
+     * @throws OpalException if @p beams is empty, or if the P3M overlap layout gets no positive
+     *         cutoff.
      */
     PartBunch(
             const std::vector<BunchBeam>& beams, double lbt,
             opalx::spacecharge::CartesianDomainConfig<T, Dim> domainConfig,
             bool qmAttributes = false, bool aggressiveStateSync = false);
 
-    /**
-     * @brief Sum of @c getTotalNum() over all particle containers.
-     */
+    /// @return Global number of particles in all containers.
     size_t getTotalNumAllContainers() const {
         size_t total = 0;
         for (const auto& pc : pcontainers_m) {
@@ -93,7 +94,8 @@ public:
     /// @throws std::out_of_range if @p i is not a container index.
     bool isPcActive(size_t i) const { return pcActive_m.at(i); }
 
-    /// @brief Force container @p i active (e.g. for containers with pending emission).
+    /// @brief Make container @p i active, also if it is empty or its beam has passed its ZSTOP.
+    ///        Used for containers whose samplers still emit.
     /// @throws std::out_of_range if @p i is not a container index.
     void setPcActive(size_t i) { pcActive_m.at(i) = true; }
 
@@ -126,8 +128,8 @@ public:
     size_t getPcRoot(size_t i) const { return pcRoot_m.at(i); }
 
     /// @param i Container index.
-    /// @return Whether container @p i is a decay daughter container that uses another
-    ///   container's reference particle, frame, path length and orbit.
+    /// @return Whether container @p i is a decay daughter that uses another container's
+    ///   reference particle, frame and path length.
     bool isFollower(size_t i) const { return getPcRoot(i) != i; }
 
     /// @param i Container index.
@@ -208,10 +210,11 @@ public:
         return false;
     }
 
+    /// @return The state all containers share: their frames and the fixed solver bounds.
     std::shared_ptr<BunchStateHandler> getBunchStateHandler() { return bunchState_m; }
     std::shared_ptr<const BunchStateHandler> getBunchStateHandler() const { return bunchState_m; }
 
-    /** @brief Domain whose mesh and layout back every particle container in this bunch. */
+    /// @return The mesh and field layout all containers use.
     [[nodiscard]] CartesianDomain_t& cartesianDomain() { return *cartesianDomain_m; }
     [[nodiscard]] const CartesianDomain_t& cartesianDomain() const { return *cartesianDomain_m; }
 
@@ -226,6 +229,7 @@ public:
         return pcontainers_m.at(index);
     }
 
+    /// @return All containers, in TRACK BEAMS order.
     [[nodiscard]] const std::vector<std::shared_ptr<ParticleContainer_t>>& getParticleContainers()
             const {
         return pcontainers_m;
@@ -234,8 +238,10 @@ public:
     [[nodiscard]] size_t getNumParticleContainers() const { return pcontainers_m.size(); }
 
     /**
-     * @brief Human-readable dump of each container to @p os.
+     * @brief Print a summary of each container: particles, charge, energy, sizes, mesh and
+     *        covariance matrix.
      * @param moments One snapshot per container holding at least printedMoments.
+     * @throws OpalException if @p moments does not have one entry per container.
      */
     Inform& print(Inform& os, std::span<const opalx::moments::BeamMoments> moments) const;
 
@@ -256,50 +262,51 @@ public:
     ///        container to @p dt (s).
     void setTimeStep(double dt);
 
-    /// @brief Get the global time step.
+    /// @return The time step of the bunch (s).
     double getdT() const { return dt_m; }
 
-    /// @brief Set the current simulation time.
+    /// @brief Set the bunch time (s).
     void setT(double t) { t_m = t; }
 
-    /// @brief Advance time by one global time step.
+    /// @brief Advance the bunch time by one time step.
     void incrementT() { t_m += dt_m; }
 
-    /// @brief Get the current simulation time.
+    /// @return The bunch time (s).
     double getT() const { return t_m; }
 
-    /// @param n Global step counter to store.
+    /// @brief Set the step counter, e.g. from a checkpoint.
     void setGlobalTrackStep(long long n) { globalTrackStep_m = n; }
 
-    /// @brief Current global tracking step.
+    /// @return The number of steps done since the start of the run.
     long long getGlobalTrackStep() const { return globalTrackStep_m; }
 
-    /// @brief Increment @c globalTrackStep_m by one.
+    /// @brief Count one more step.
     void incTrackSteps() { globalTrackStep_m++; }
 
 private:
-    double dt_m;   ///< Global time step @f$\Delta t@f$ (s); 0 until setdT() or setTimeStep().
+    double dt_m;   ///< Time step (s); 0 until setdT() or setTimeStep().
     double lbt_m;  ///< OPTION LOADBALANCINGTHRESHOLD; only printed by print().
 
-    std::vector<bool> pcActive_m;   ///< Per-container: participate in this track segment.
-    std::vector<bool> pcAtSStop_m;  ///< Per-container: the beam has passed its ZSTOP.
-    std::vector<std::string> particleNames_m;  ///< Per-container beam particle names.
+    std::vector<bool> pcActive_m;              ///< Per container: it is pushed, kicked and checked.
+    std::vector<bool> pcAtSStop_m;             ///< Per container: its beam has passed its ZSTOP.
+    std::vector<std::string> particleNames_m;  ///< Per container: PARTICLE of its BEAM.
     /// Per-container index of the container whose reference particle it uses: its own index,
     /// or for a decay daughter container the first container of its decay chain.
     std::vector<size_t> pcRoot_m;
 
-    std::shared_ptr<BunchStateHandler>
-            bunchState_m;  ///< Shared per-container coordinate state and fixed bounds.
+    /// The state all containers share: their frames and the fixed solver bounds.
+    std::shared_ptr<BunchStateHandler> bunchState_m;
 
-    std::unique_ptr<CartesianDomain_t>
-            cartesianDomain_m;  ///< Outlives every particle layout that borrows it.
+    /// Mesh and field layout. Declared before pcontainers_m, so it is destroyed after the
+    /// containers, whose layouts point into it.
+    std::unique_ptr<CartesianDomain_t> cartesianDomain_m;
     std::vector<std::shared_ptr<ParticleContainer_t>> pcontainers_m;  ///< One per BEAM.
 
     double boundingBoxIncreasePercent_m;  ///< Domain bounding-box increase (%); only printed.
 
-    double t_m;  ///< Current simulation time (s).
+    double t_m;  ///< Bunch time (s).
 
-    long long globalTrackStep_m;  ///< Global integration step counter.
+    long long globalTrackStep_m;  ///< Steps done since the start of the run.
 };
 
 extern template class PartBunch<double, 3>;  ///< Explicit instantiation for 3D double-precision.
