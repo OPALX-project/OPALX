@@ -738,7 +738,8 @@ namespace opalx::run {
 
         // 3. Space-charge configuration from the FIELDSOLVER, the BINNING, all sources and all
         //    distributions; the field-debug dumps are named after the input. The Dirichlet
-        //    plane goes to the tracker, the domain configuration to the bunch.
+        //    plane (CartesianPIC3D only; none for FFT2D5) goes to the tracker, the domain
+        //    configuration to the bunch.
         std::vector<ObjectValues> allSources;
         for (const BeamSetup& beam : beamSetups) {
             allSources.insert(allSources.end(), beam.sources.begin(), beam.sources.end());
@@ -749,11 +750,12 @@ namespace opalx::run {
                         description.distributions.begin(), description.distributions.end()),
                 options.repartFreq, options.loadBalancingThreshold,
                 options.loadBalancingPairWeight);
-        auto& cartesianConfig =
-                std::get<opalx::spacecharge::CartesianPIC3DConfig>(spaceChargeConfig);
-        cartesianConfig.fieldDumpBasename = context.inputBasename;
-        const opalx::spacecharge::DirichletPlaneConfig dirichletPlane =
-                cartesianConfig.dirichletPlane;
+        opalx::spacecharge::DirichletPlaneConfig dirichletPlane;
+        if (auto* cartesianConfig =
+                    std::get_if<opalx::spacecharge::CartesianPIC3DConfig>(&spaceChargeConfig)) {
+            cartesianConfig->fieldDumpBasename = context.inputBasename;
+            dirichletPlane                     = cartesianConfig->dirichletPlane;
+        }
         const auto cartesianDomainConfig =
                 opalx::spacecharge::makeCartesianDomainConfig(spaceChargeConfig);
 

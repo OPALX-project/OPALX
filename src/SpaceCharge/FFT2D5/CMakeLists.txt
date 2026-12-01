@@ -13,4 +13,4 @@ set (_PRIVATE_HDRS
     FFT2D5Poisson.h
     )
 
-target_sources(opalx PRIVATE ${_SRCS} ${_PRIVATE_HDRS})
+target_sources(opalx_run PRIVATE ${_SRCS} ${_PRIVATE_HDRS})

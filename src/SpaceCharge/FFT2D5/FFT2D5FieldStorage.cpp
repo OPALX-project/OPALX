@@ -21,7 +21,6 @@
 #include "SpaceCharge/FFT2D5/FFT2D5FieldStorage.h"
 #include "Physics/Physics.h"
 #include "Utilities/OpalException.h"
-#include "Utilities/Options.h"
 
 #include <array>
 #include <numeric>
@@ -89,10 +88,10 @@ namespace opalx::spacecharge {
                     "The FFT2D5 reference-path length must be positive.");
         }
 
-        batchSize_m = Options::fft2d5BatchSize;
+        batchSize_m = config.sliceBatchSize;
         if (ippl::Comm->size() > 1 && batchSize_m == 0) batchSize_m = 1;
         if (batchSize_m > 0) {
-            *ippl::Info << "FFT2D5: --2D5BatchSize " << batchSize_m
+            *ippl::Info << "FFT2D5: SLICEBATCH " << batchSize_m
                         << " (independent transverse slices)" << endl;
         }
         chargeDensity_m.initialize(mesh_m, layout_m);

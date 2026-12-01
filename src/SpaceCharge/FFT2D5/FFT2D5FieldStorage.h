@@ -34,9 +34,9 @@ namespace opalx::spacecharge {
     /**
      * @brief Persistent fields and a reusable Poisson workspace for one FFT2D5 run.
      *
-     * The 3D fields stage deposition and gathering. The default serial path shares one pair
-     * of 2D IPPL fields and one FFT plan. MPI always uses local native batches; on one rank,
-     * explicit --2D5BatchSize enables bounded native
+     * The 3D fields stage deposition and gathering. The serial path (FFT2D5Config::sliceBatchSize
+     * zero, one rank) shares one pair of 2D IPPL fields and one FFT plan. MPI always uses local
+     * native batches; on one rank, a positive sliceBatchSize enables bounded native
      * heFFTe batches owned by the same OPALX solver; no longitudinal transform is performed.
      * The Field API cannot borrow a Kokkos subview, so the serial path copies each slice;
      * batching instead packs physical cells directly into contiguous FFT buffers.
