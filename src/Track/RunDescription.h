@@ -1,9 +1,6 @@
 //
 // RunDescription: the values one RUN command tracks with, copied out of the parsed objects.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #ifndef OPALX_RUN_DESCRIPTION_H
 #define OPALX_RUN_DESCRIPTION_H
 

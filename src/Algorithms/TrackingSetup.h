@@ -1,9 +1,6 @@
 //
 // TrackingSetup: what buildTracking() hands to ParallelTracker.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #ifndef OPALX_TRACKING_SETUP_H
 #define OPALX_TRACKING_SETUP_H
 

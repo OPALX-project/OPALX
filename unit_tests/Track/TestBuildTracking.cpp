@@ -3,9 +3,6 @@
 // and described with freeze(), then the parsed objects are deleted before the elements and the
 // tracking setup are built.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include <gtest/gtest.h>
 
 #include <filesystem>

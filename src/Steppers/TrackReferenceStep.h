@@ -1,4 +1,3 @@
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
 #ifndef OPALX_TRACK_REFERENCE_STEP_H
 #define OPALX_TRACK_REFERENCE_STEP_H
 

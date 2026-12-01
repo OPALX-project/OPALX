@@ -4,9 +4,6 @@
 // a position-dependent self field, and RK4 in a uniform held self field. A test double of the
 // space-charge algorithm prescribes the self field; a test that needs an element adds it.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include <gtest/gtest.h>
 
 #include "Ippl.h"

@@ -2,9 +2,6 @@
 // Tests for freeze() and the run description text: a full input is parsed with --check, so each
 // RUN writes what it would track with and does not track.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include <gtest/gtest.h>
 
 #include <filesystem>

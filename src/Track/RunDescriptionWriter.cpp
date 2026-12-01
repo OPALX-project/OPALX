@@ -1,9 +1,6 @@
 //
 // Text dump of a RunDescription, to compare what two OPALX versions read from the same input.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include "Track/RunDescriptionWriter.h"
 
 #include <cstdio>

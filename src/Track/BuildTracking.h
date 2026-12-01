@@ -2,9 +2,6 @@
 // buildTracking(): make the particle bunch, output, samplers, space-charge solver and step-size
 // schedule of one RUN.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #ifndef OPALX_BUILD_TRACKING_H
 #define OPALX_BUILD_TRACKING_H
 

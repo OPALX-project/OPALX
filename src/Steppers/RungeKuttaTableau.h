@@ -1,4 +1,3 @@
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
 #ifndef OPALX_RUNGE_KUTTA_TABLEAU_H
 #define OPALX_RUNGE_KUTTA_TABLEAU_H
 
