@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include "AbsBeamline/ScalingFFAMagnet.h"
+#include "BeamlineCore/RFCavityRep.h"
 #include "BeamlineCore/SBendRep.h"
 #include "BeamlineCore/TravelingWaveRep.h"
 #include "Structure/MeshGenerator.h"
@@ -11,6 +12,51 @@
 
 class MeshGeneratorTest : public ::testing::Test {
 protected:
+    static void checkRFDisplayFallback(
+            bool traveling, bool shared, bool finite, ApertureType shape) {
+        std::unique_ptr<ElementBase> cavity;
+        if (traveling) {
+            auto tw = std::make_unique<TravelingWaveRep>("TW");
+            tw->setNumCells(26);
+            cavity = std::move(tw);
+        } else {
+            cavity = std::make_unique<RFCavityRep>("RF");
+        }
+        cavity->getGeometry().setElementLength(.233284666);
+        cavity->setAperture(
+                shape, finite ? std::vector<double>{.003, .004} : std::vector<double>{1e6, 1e6});
+        const auto before = cavity->getAperture();
+        MeshGenerator generator;
+        if (shared) generator.setDriftReference(.02, .03);
+        generator.add(*cavity);
+        ASSERT_EQ(generator.elements_m.size(), 1u);
+        const auto& mesh = generator.elements_m.front();
+        ASSERT_FALSE(mesh.vertices_m.empty());
+        ASSERT_FALSE(mesh.triangles_m.empty());
+        EXPECT_EQ(mesh.type_m, traveling ? MeshGenerator::TRAVELINGWAVE : MeshGenerator::RFCAVITY);
+        for (const auto& vertex : mesh.vertices_m)
+            for (int d = 0; d < 3; ++d)
+                EXPECT_TRUE(std::isfinite(vertex(d)));
+        EXPECT_EQ(cavity->getAperture(), before);
+        EXPECT_DOUBLE_EQ(cavity->getGeometry().getElementLength(), .233284666);
+
+        // A separate element with the chosen finite display dimensions must
+        // produce exactly the same mesh. The original remains unbounded.
+        const auto reference = std::unique_ptr<ElementBase>(cavity->clone());
+        reference->setAperture(
+                shape,
+                finite ? std::vector<double>{.003, .004}
+                       : (shared ? std::vector<double>{.02, .03} : std::vector<double>{.05, .05}));
+        MeshGenerator expected;
+        expected.add(*reference);
+        const auto& referenceMesh = expected.elements_m.front();
+        ASSERT_EQ(mesh.vertices_m.size(), referenceMesh.vertices_m.size());
+        ASSERT_EQ(mesh.triangles_m.size(), referenceMesh.triangles_m.size());
+        for (size_t i = 0; i < mesh.vertices_m.size(); ++i)
+            for (int d = 0; d < 3; ++d)
+                EXPECT_DOUBLE_EQ(mesh.vertices_m[i](d), referenceMesh.vertices_m[i](d));
+    }
+
     static void checkTravelingWaveCloneMesh() {
         TravelingWaveRep original("CLICG");
         original.getGeometry().setElementLength(.233284666);
@@ -308,4 +354,15 @@ TEST_F(MeshGeneratorTest, TravelingWaveHasOneRoundedBulgePerConfiguredCell) {
 
 TEST_F(MeshGeneratorTest, InvalidTravelingWaveDisplayDimensionsOrCountsProduceNoMesh) {
     checkInvalidTravelingWaveDisplay();
+}
+
+TEST_F(MeshGeneratorTest, RFDisplayFallbackPreservesTrackingApertures) {
+    for (bool traveling : {false, true})
+        for (bool shared : {false, true})
+            for (bool finite : {false, true})
+                for (auto shape : {ApertureType::ELLIPTICAL, ApertureType::RECTANGULAR}) {
+                    SCOPED_TRACE(::testing::Message() << "traveling=" << traveling
+                                 << " shared=" << shared << " finite=" << finite);
+                    checkRFDisplayFallback(traveling, shared, finite, shape);
+                }
 }
