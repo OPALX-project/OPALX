@@ -37,7 +37,7 @@ namespace {
         static std::unique_ptr<PartBunch_t> makeBunch(const size_t beams) {
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             return std::make_unique<PartBunch_t>(
-                    std::vector(beams, opalx::test::bunchBeam(*beam, 8)), 1.0,
+                    std::vector(beams, opalx::test::bunchBeam(*beam, 8)),
                     opalx::spacecharge::CartesianDomainConfig3D{});
         }
 

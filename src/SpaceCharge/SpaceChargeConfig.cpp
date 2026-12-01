@@ -241,7 +241,6 @@ namespace opalx::spacecharge {
                 [&domain](const auto& selected) {
                     domain.meshSize                   = selected.grid.meshSize;
                     domain.decomposition              = selected.grid.decomposition;
-                    domain.boundingBoxIncreasePercent = selected.grid.boundingBoxIncreasePercent;
                     using Config                      = std::decay_t<decltype(selected)>;
                     if constexpr (std::is_same_v<Config, CartesianPIC3DConfig>) {
                         domain.periodicParticleBoundary = std::all_of(

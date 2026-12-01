@@ -81,7 +81,7 @@ namespace {
                     std::vector{
                             opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q0, m0),
                             opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q1, m1)},
-                    /*lbt=*/1.0, storageConfig);
+                    storageConfig);
             q0_m = q0;
             q1_m = q1;
             m0_m = m0;
@@ -234,7 +234,7 @@ namespace {
 
     TEST_F(MultiContainerPartBunchTest, ApplyGlobalProcesses_SkipsStoppedContainer) {
         PartBunch_t local(
-                std::vector(2, opalx::test::bunchBeam(*testBeam, kParticlesPerBeam)), 1.0,
+                std::vector(2, opalx::test::bunchBeam(*testBeam, kParticlesPerBeam)),
                 storageConfig);
         int calls = 0;
         std::vector<std::unique_ptr<GlobalProcess>> processes;
@@ -260,8 +260,8 @@ namespace {
 
     TEST_F(MultiContainerPartBunchTest, Constructor_ThrowsWithoutBeams) {
         EXPECT_THROW(
-                static_cast<void>(std::make_shared<PartBunch_t>(
-                        std::vector<BunchBeam>{}, 1.0, storageConfig)),
+                static_cast<void>(
+                        std::make_shared<PartBunch_t>(std::vector<BunchBeam>{}, storageConfig)),
                 OpalException);
     }
 
@@ -280,7 +280,7 @@ namespace {
                         std::vector{
                                 opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q0_m, m0_m),
                                 opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q1_m, m1_m)},
-                        1.0, overlapConfig));
+                        overlapConfig));
 
         const auto& domain      = overlapBunch->cartesianDomain();
         const auto& localDomain = domain.layout().getLocalNDIndex();
@@ -304,7 +304,7 @@ namespace {
         overlapConfig.overlapCutoffCells = 1.0;
 
         const auto overlapBunch = std::make_shared<PartBunch_t>(
-                std::vector{opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q0_m, m0_m)}, 1.0,
+                std::vector{opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q0_m, m0_m)},
                 overlapConfig);
         EXPECT_DOUBLE_EQ(
                 overlapBunch->getParticleContainer()->getP3MLayout().getCutoff(), 6.0 / 8.0);
@@ -325,7 +325,6 @@ namespace {
         values.backend                         = PoissonSolverType::PeriodicFFT;
         values.grid.meshSize                   = storageConfig.meshSize;
         values.grid.decomposition              = storageConfig.decomposition;
-        values.grid.boundingBoxIncreasePercent = storageConfig.boundingBoxIncreasePercent;
         values.boundaryConditions              = {
                 FieldBoundaryCondition::Periodic, FieldBoundaryCondition::Periodic,
                 FieldBoundaryCondition::Periodic};

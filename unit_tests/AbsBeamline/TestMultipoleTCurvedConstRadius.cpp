@@ -219,7 +219,6 @@ public:
         EXPECT_NE(opBeam, nullptr);
         auto bunch = std::make_shared<PartBunch_t>(
                 /*beams=*/std::vector{opalx::test::bunchBeam(*opBeam, numParticles)},
-                /*lbt=*/1.0,
                 opalx::spacecharge::CartesianDomainConfig3D{.periodicParticleBoundary = true});
         bunch->getParticleContainer()->createParticles(numParticles);
         return bunch;

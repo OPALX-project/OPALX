@@ -76,8 +76,7 @@ namespace opalx::spacecharge {
                 directory_m.create("opalx-solve-step");
                 const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
                 bunch_m         = std::make_unique<PartBunch_t>(
-                        std::vector(2, opalx::test::bunchBeam(*beam, 8, 1e-15, 0.938)), 1.0,
-                        domain_m);
+                        std::vector(2, opalx::test::bunchBeam(*beam, 8, 1e-15, 0.938)), domain_m);
                 const std::vector<Vector> positions{
                         Vector({1e-3, 0.0, -1e-3}), Vector({-1e-3, 5e-4, 0.0}),
                         Vector({0.0, -1e-3, 1e-3}), Vector({5e-4, 1e-3, 2e-3})};
@@ -110,7 +109,6 @@ namespace opalx::spacecharge {
                 config.backend                         = backend;
                 config.grid.meshSize                   = domain_m.meshSize;
                 config.grid.decomposition              = domain_m.decomposition;
-                config.grid.boundingBoxIncreasePercent = domain_m.boundingBoxIncreasePercent;
                 return makeSpaceChargeSolver(config, *bunch_m, sink_m.get());
             }
 

@@ -111,7 +111,11 @@ public:
 
     static ippl::Vector<bool, 3> getDomainDecomposition(const ObjectValues& values);
 
-    static Inform& printInfo(Inform& os, const ObjectValues& values);
+    /**
+     * @brief Print the FIELDSOLVER settings.
+     * @param loadBalancingThreshold OPTION LOADBALANCINGTHRESHOLD, printed with the ranks.
+     */
+    static Inform& printInfo(Inform& os, const ObjectValues& values, double loadBalancingThreshold);
 
 private:
     // Not implemented.

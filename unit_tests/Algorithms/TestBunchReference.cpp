@@ -58,7 +58,7 @@ namespace {
             Attributes::setPredefinedString(*beam->findAttribute("PARTICLE"), "PROTON");
             Attributes::setReal(*beam->findAttribute("PC"), 0.1);
             bunch_m = std::make_unique<PartBunch_t>(
-                    std::vector(3, opalx::test::bunchBeam(*beam, 8)), 1.0,
+                    std::vector(3, opalx::test::bunchBeam(*beam, 8)),
                     opalx::spacecharge::CartesianDomainConfig3D{});
             auto pc = bunch_m->getParticleContainer(0);
             pc->createParticles(3);

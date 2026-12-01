@@ -61,7 +61,6 @@ public:
      *        with room reserved for each beam's particles.
      *
      * @param beams                One entry per container, in container order.
-     * @param lbt                  OPTION LOADBALANCINGTHRESHOLD; only printed by print().
      * @param domainConfig         Mesh, decomposition and particle layout, from the space-charge
      *                             configuration.
      * @param qmAttributes         Store Q and M per particle (OPTION QM_MODE = ATTRIBUTES).
@@ -70,7 +69,7 @@ public:
      *         cutoff.
      */
     PartBunch(
-            const std::vector<BunchBeam>& beams, double lbt,
+            const std::vector<BunchBeam>& beams,
             opalx::spacecharge::CartesianDomainConfig<T, Dim> domainConfig,
             bool qmAttributes = false, bool aggressiveStateSync = false);
 
@@ -285,8 +284,7 @@ public:
     void incTrackSteps() { globalTrackStep_m++; }
 
 private:
-    double dt_m;   ///< Time step (s); 0 until setdT() or setTimeStep().
-    double lbt_m;  ///< OPTION LOADBALANCINGTHRESHOLD; only printed by print().
+    double dt_m;  ///< Time step (s); 0 until setdT() or setTimeStep().
 
     std::vector<bool> pcActive_m;              ///< Per container: it is pushed, kicked and checked.
     std::vector<bool> pcAtSStop_m;             ///< Per container: its beam has passed its ZSTOP.
@@ -302,8 +300,6 @@ private:
     /// containers, whose layouts point into it.
     std::unique_ptr<CartesianDomain_t> cartesianDomain_m;
     std::vector<std::shared_ptr<ParticleContainer_t>> pcontainers_m;  ///< One per BEAM.
-
-    double boundingBoxIncreasePercent_m;  ///< Domain bounding-box increase (%); only printed.
 
     double t_m;  ///< Bunch time (s).
 

@@ -39,7 +39,7 @@ namespace {
         void SetUp() override {
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             bunch_m         = std::make_unique<PartBunch_t>(
-                    std::vector{opalx::test::bunchBeam(*beam, 8)}, 1.0,
+                    std::vector{opalx::test::bunchBeam(*beam, 8)},
                     opalx::spacecharge::CartesianDomainConfig3D{});
             pc_m = bunch_m->getParticleContainer(0);
             // The reference frame sits 0.3 m downstream of the lab origin.

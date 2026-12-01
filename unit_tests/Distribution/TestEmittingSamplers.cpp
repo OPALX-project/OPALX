@@ -74,7 +74,7 @@ namespace {
         void SetUp() override {
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             bunch_m         = std::make_unique<PartBunch_t>(
-                    std::vector(2, opalx::test::bunchBeam(*beam, 8)), 1.0,
+                    std::vector(2, opalx::test::bunchBeam(*beam, 8)),
                     opalx::spacecharge::CartesianDomainConfig3D{});
         }
 
@@ -183,7 +183,7 @@ namespace {
     TEST_F(EmittingSamplersTest, Attributes_EmittedParticlesKeepCharge) {
         const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
         PartBunch_t bunch(
-                std::vector{opalx::test::bunchBeam(*beam, 8, 2.0, 3.0)}, 1.0,
+                std::vector{opalx::test::bunchBeam(*beam, 8, 2.0, 3.0)},
                 opalx::spacecharge::CartesianDomainConfig3D{}, /*qmAttributes=*/true);
         auto pc = bunch.getParticleContainer(0);
         ASSERT_EQ(pc->getQMStorageMode(), ParticleContainer_t::QMStorageMode::Attributes);

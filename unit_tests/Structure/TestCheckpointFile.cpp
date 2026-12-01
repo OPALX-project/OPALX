@@ -74,7 +74,7 @@ namespace {
                     std::vector{
                             opalx::test::bunchBeam(*beam, 16, 1.25e-12, 0.511e-3),
                             opalx::test::bunchBeam(*beam, 16, -2.5e-12, 0.938)},
-                    1.0, storageConfig, Options::useQMAttributes);
+                    storageConfig, Options::useQMAttributes);
         }
 
         void populate(Bunch& bunch) {
