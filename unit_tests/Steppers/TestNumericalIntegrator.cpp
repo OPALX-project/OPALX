@@ -113,7 +113,7 @@ namespace {
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             Attributes::setPredefinedString(*beam->findAttribute("PARTICLE"), "PROTON");
             bunch_m = std::make_unique<PartBunch_t>(
-                    std::vector{opalx::test::bunchBeam(*beam, protons.size())}, 1.0,
+                    std::vector{opalx::test::bunchBeam(*beam, protons.size())},
                     CartesianDomainConfig3D{});
             beamline_m.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
             mass_m   = pc().getReference()->getM();

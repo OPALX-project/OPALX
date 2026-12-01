@@ -49,7 +49,7 @@ namespace {
             auto withoutSpin = withSpin;
             withSpin.hasSpin = true;
             bunch_m          = std::make_unique<PartBunch_t>(
-                    std::vector{withoutSpin, withSpin}, 1.0,
+                    std::vector{withoutSpin, withSpin},
                     opalx::spacecharge::CartesianDomainConfig3D{});
             for (const auto& pc : bunch_m->getParticleContainers())
                 place(*pc, {1e-3, 2e-3, 3e-3, 6e-3});

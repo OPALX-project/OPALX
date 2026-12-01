@@ -14,10 +14,10 @@ extern Inform* gmsg;
 
 template <typename T, unsigned Dim>
 PartBunch<T, Dim>::PartBunch(
-        const std::vector<BunchBeam>& beams, double lbt,
+        const std::vector<BunchBeam>& beams,
         opalx::spacecharge::CartesianDomainConfig<T, Dim> domainConfig, bool qmAttributes,
         bool aggressiveStateSync)
-    : dt_m(0.0), lbt_m(lbt), boundingBoxIncreasePercent_m(0.0), t_m(0.0), globalTrackStep_m(0) {
+    : dt_m(0.0), t_m(0.0), globalTrackStep_m(0) {
     bunchState_m = std::make_shared<BunchStateHandler>(aggressiveStateSync);
 
     Inform m("PartBunch::PartBunch");
@@ -30,8 +30,7 @@ PartBunch<T, Dim>::PartBunch(
     // The domain starts with bounds that serve only while particles are sampled or restored.
     // CartesianPIC3D sets the real bounds before its first solve; the mesh and field layout
     // objects keep their addresses, which the containers hold.
-    cartesianDomain_m            = std::make_unique<CartesianDomain_t>(domainConfig);
-    boundingBoxIncreasePercent_m = domainConfig.boundingBoxIncreasePercent;
+    cartesianDomain_m = std::make_unique<CartesianDomain_t>(domainConfig);
 
     const bool useOverlap =
             domainConfig.layoutType == opalx::spacecharge::ParticleLayoutType::SpatialOverlap;
@@ -75,8 +74,7 @@ PartBunch<T, Dim>::PartBunch(
         pcontainers_m[i]->setM(beams[i].massPerParticle);
         pcontainers_m[i]->setReference(beams[i].reference);
         particleNames_m[i] = beams[i].particleName;
-        pcontainers_m[i]->Sp =
-                static_cast<short>(ParticleProperties::getParticleType(beams[i].particleName));
+        pcontainers_m[i]->setSpecies(ParticleProperties::getParticleType(beams[i].particleName));
     }
 
     // Reserve room for each beam's particles on this rank; the containers stay empty. Samplers
@@ -96,8 +94,7 @@ PartBunch<T, Dim>::PartBunch(
 template <typename T, unsigned Dim>
 void PartBunch<T, Dim>::resetPcActive() {
     for (size_t i = 0; i < pcontainers_m.size(); ++i) {
-        pcAtSStop_m[i] = false;
-        pcActive_m[i]  = pcontainers_m[i]->getTotalNum() > 0;
+        pcActive_m[i] = !pcAtSStop_m[i] && pcontainers_m[i]->getTotalNum() > 0;
     }
 }
 
@@ -162,14 +159,9 @@ void PartBunch<T, Dim>::resetFields() {
 
 template <typename T, unsigned Dim>
 size_t PartBunch<T, Dim>::applyGlobalProcesses() {
-    // Decay writes daughters in the shared reference frame of parent and daughter, so every
-    // container must be in its reference frame.
     requireReferenceFrame("PartBunch::applyGlobalProcesses");
     size_t nMarked = 0;
     for (size_t ci = 0; ci < pcontainers_m.size(); ++ci) {
-        // A beam that has passed its ZSTOP is frozen and does not decay any more. An empty
-        // container is not skipped: a daughter container that an earlier container of this loop
-        // fills applies its own processes in the same call.
         if (pcAtSStop_m[ci]) {
             continue;
         }
@@ -180,10 +172,8 @@ size_t PartBunch<T, Dim>::applyGlobalProcesses() {
             }
         }
     }
-    // A decay may have put the first particles into an empty daughter container. Switch it on
-    // now, so its particles take part in the next step's first push. nMarked is the global
-    // count, so every rank does the same.
     if (nMarked > 0) {
+        // Activate containers
         this->refreshPcActiveAfterEmit();
     }
     return nMarked;
@@ -262,7 +252,6 @@ Inform& PartBunch<T, Dim>::print(
            << "* QM STORAGE MODE = " << qmStorageModeStr << "\n"
            << "* <EKIN>          = " << Util::getEnergyString(m.meanKineticEnergy()) << "\n"
            << "* <dEKIN>         = " << Util::getEnergyString(m.stdKineticEnergy()) << "\n"
-           << "* LB Threshold    = " << lbt_m << "\n"
            << "* MIN R (origin)  = " << Util::getLengthString(m.minR(), 5) << "\n"
            << "* MAX R (max ext) = " << Util::getLengthString(m.maxR(), 5) << "\n"
            << "* RMS R           = " << Util::getLengthString(m.rmsR(), 5) << "\n"
@@ -271,7 +260,6 @@ Inform& PartBunch<T, Dim>::print(
            << "* Mean P          = " << m.meanP() << " [beta gamma]\n"
            << "* MESH SPACING    = " << Util::getLengthString(cartesianDomain_m->spacing(), 5)
            << "\n"
-           << "* COMPDOM INCR    = " << boundingBoxIncreasePercent_m << " (%) \n"
            << "* FIELD LAYOUT    = " << cartesianDomain_m->layout() << "\n"
            << "* Cov Matrix : \n* ";
         for (unsigned int i = 0; i < 2 * Dim; i++) {

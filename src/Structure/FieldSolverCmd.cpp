@@ -217,13 +217,15 @@ BinningCmd* FieldSolverCmd::getBinningCmd() const {
     return BinningCmd::find(binsName);
 }
 
-Inform& FieldSolverCmd::printInfo(Inform& os, const ObjectValues& values) {
+Inform& FieldSolverCmd::printInfo(
+        Inform& os, const ObjectValues& values, double loadBalancingThreshold) {
     os << "* ************* F I E L D S O L V E R ********************************************** "
        << endl;
     os << "* FIELDSOLVER  " << values.getName() << '\n'
        << "* BINS         " << getBinsName(values) << '\n'
        << "* TYPE         " << getType(values) << '\n'
        << "* RANKS        " << ippl::Comm->size() << '\n'
+       << "* LOADBALANCINGTHRESHOLD " << loadBalancingThreshold << '\n'
        << "* NX           " << values.getReal("NX") << '\n'
        << "* NY           " << values.getReal("NY") << '\n'
        << "* NZ           " << values.getReal("NZ") << '\n'

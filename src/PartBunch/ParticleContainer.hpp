@@ -24,20 +24,10 @@
 
 #include "Utilities/OpalException.h"
 
+#include "Physics/ParticleProperties.h"
 #include "Physics/Physics.h"
 
-// ParticleSpatialOverlapLayout.hpp currently includes IPPL's Alpine example ParticleContainer,
-// whose global class name collides with OPALX's container. The layout itself does not depend on
-// that example type, so suppress only that application header while including the IPPL layout.
-#ifndef IPPL_PARTICLE_CONTAINER_H
-#define OPALX_SUPPRESS_IPPL_ALPINE_PARTICLE_CONTAINER
-#define IPPL_PARTICLE_CONTAINER_H
-#endif
 #include "Particle/ParticleSpatialOverlapLayout.h"
-#ifdef OPALX_SUPPRESS_IPPL_ALPINE_PARTICLE_CONTAINER
-#undef IPPL_PARTICLE_CONTAINER_H
-#undef OPALX_SUPPRESS_IPPL_ALPINE_PARTICLE_CONTAINER
-#endif
 
 #include "Steppers/BorisPusher.h"
 #include "Steppers/SpinTBMTPusher.h"
@@ -59,7 +49,7 @@ using size_type = ippl::detail::size_type;
  * R  - Position (from base class)
  * P  - Momentum [beta*gamma]
  * dt - Time step
- * Phi- Scalar potential
+ * Phi- Scalar potential (commented out: not used)
  * Bin- Energy bin
  * E  - Electric field
  * B  - Magnetic field
@@ -161,14 +151,12 @@ public:
     /// timestep in [s]
     ippl::ParticleAttrib<double> dt;
 
-    /// the scalar potential in [Cb/s]
-    ippl::ParticleAttrib<double> Phi;
+    // Not used anywhere; commented out so it is not stored and moved for every particle.
+    // /// the scalar potential in [Cb/s]
+    // ippl::ParticleAttrib<double> Phi;
 
     /// the energy bin the particle is in
     ippl::ParticleAttrib<bin_index_type> Bin;
-
-    /// the particle specis
-    short Sp = 0;
 
     /// particle momenta [\beta\gamma]
     typename Base::particle_position_type P;
@@ -194,6 +182,12 @@ public:
     /// (enabled per beam when the BEAM has POLARIZATION set).
     bool hasSpin() const { return spinEnabled_m; }
 
+    /// @brief Particle species of this container; UNNAMED until setSpecies().
+    ParticleType getSpecies() const { return species_m; }
+
+    /// @brief Set the particle species of this container to @p species.
+    void setSpecies(ParticleType species) { species_m = species; }
+
 public:
     /// @param qmAttributes Store Q and M per particle (OPTION QM_MODE = ATTRIBUTES).
     ParticleContainer(
@@ -213,32 +207,12 @@ public:
           spinEnabled_m(spinEnabled) {
         this->initialize(getPL());
         registerAttributes();
-        setupBCs(particleBC);
+        this->setParticleBC(particleBC);
         Kokkos::deep_copy(QView_m, 0.0);
         Kokkos::deep_copy(MView_m, 0.0);
     }
 
     ~ParticleContainer() {}
-
-    void registerAttributes() {
-        // register the particle attributes
-        this->addAttribute(dt);
-        this->addAttribute(Phi);
-        this->addAttribute(Bin);
-        this->addAttribute(P);
-        this->addAttribute(E);
-        this->addAttribute(B);
-        this->addAttribute(InvalidMask);
-        if (qmStorageMode_m == QMStorageMode::Attributes) {
-            this->addAttribute(QAttr);
-            this->addAttribute(MAttr);
-        }
-        if (spinEnabled_m) {
-            this->addAttribute(Pol);
-        }
-    }
-
-    void setupBCs(ippl::BC particleBC) { this->setParticleBC(particleBC); }
 
     /// Frame the local particle data is in now.
     const ParticleFrame& frame() const { return containerState_m->frame; }
@@ -421,20 +395,14 @@ public:
     /// @brief Get total mass [GeV] in this container.
     double getTotalMass() const { return getMassPerParticle() * this->getTotalNum(); }
 
-    /// @brief Get the reference particle position (const).
-    const Vector_t<double, Dim>& getRefPartR() const { return refPartR_m; }
-
     /// @brief Get the reference particle position.
-    Vector_t<double, Dim>& getRefPartR() { return refPartR_m; }
+    const Vector_t<double, Dim>& getRefPartR() const { return refPartR_m; }
 
     /// @brief Set the reference particle position.
     void setRefPartR(const Vector_t<double, Dim>& refPartR) { refPartR_m = refPartR; }
 
-    /// @brief Get the reference particle momentum (const).
-    const Vector_t<double, Dim>& getRefPartP() const { return refPartP_m; }
-
     /// @brief Get the reference particle momentum.
-    Vector_t<double, Dim>& getRefPartP() { return refPartP_m; }
+    const Vector_t<double, Dim>& getRefPartP() const { return refPartP_m; }
 
     /// @brief Set the reference particle momentum.
     void setRefPartP(const Vector_t<double, Dim>& refPartP) { refPartP_m = refPartP; }
@@ -444,6 +412,15 @@ public:
 
     /// @brief Get reference particle data; nullptr until setReference() is called.
     const PartData* getReference() const { return reference_m ? &*reference_m : nullptr; }
+
+    /// @brief Reference particle data; stops with an error from @p where if setReference() was
+    ///        not called.
+    const PartData& requireReference(const std::string& where) const {
+        if (!reference_m) {
+            throw OpalException(where, "The particle container has no reference particle data.");
+        }
+        return *reference_m;
+    }
 
     /// @brief Set longitudinal position along design trajectory.
     void set_sPos(double sPos) { sPos_m = sPos; }
@@ -574,7 +551,7 @@ public:
         // Mass (eV) and charge (proton charges) from this container's reference particle,
         // passed explicitly into BorisPusher::kick for GPU-safe kernels.
 
-        const PartData& ref    = *getReference();
+        const PartData& ref    = requireReference("ParticleContainer::kickParticles");
         const double mass      = ref.getM();
         const double charge    = ref.getQ();
         const size_type nLocal = this->getLocalNum();
@@ -596,7 +573,7 @@ public:
      *        current P, E and B. P, E, B and Pol are all along the bunch-frame axes.
      */
     void evolveSpinHalfStep() {
-        const PartData& ref = *getReference();
+        const PartData& ref = requireReference("ParticleContainer::evolveSpinHalfStep");
         const double mass   = ref.getM();
         const double charge = ref.getQ();
         const double anom   = ref.getAnomaly();
@@ -825,7 +802,7 @@ public:
         /// \todo: can probably be removed later, after my flattop debugging
         auto invalid = InvalidMask.getView();
         auto dtView  = dt.getView();
-        auto phiView = Phi.getView();
+        // auto phiView = Phi.getView();
         auto binView = Bin.getView();
         auto eView   = E.getView();
         auto bView   = B.getView();
@@ -835,7 +812,7 @@ public:
                     const size_type idx = oldLocalNum + i;
                     invalid(idx)        = false;
                     dtView(idx)         = 0.0;
-                    phiView(idx)        = 0.0;
+                    // phiView(idx)        = 0.0;
                     binView(idx)        = 0;
                     eView(idx)          = Vector_t<double, Dim>(0.0);
                     bView(idx)          = Vector_t<double, Dim>(0.0);
@@ -1031,6 +1008,25 @@ public:
     }
 
 private:
+    /// Register the per-particle attributes with IPPL, so they are moved and deleted with the
+    /// particles. Q, M and Pol only when their storage is enabled.
+    void registerAttributes() {
+        this->addAttribute(dt);
+        // this->addAttribute(Phi);
+        this->addAttribute(Bin);
+        this->addAttribute(P);
+        this->addAttribute(E);
+        this->addAttribute(B);
+        this->addAttribute(InvalidMask);
+        if (qmStorageMode_m == QMStorageMode::Attributes) {
+            this->addAttribute(QAttr);
+            this->addAttribute(MAttr);
+        }
+        if (spinEnabled_m) {
+            this->addAttribute(Pol);
+        }
+    }
+
     /// Translate R and rotate P, E, B and Pol of the local particles from index @p first on;
     /// see enterFrame().
     void transformBunch(
@@ -1072,6 +1068,9 @@ private:
 
     // Whether the spin attribute is registered on this container.
     bool spinEnabled_m = false;
+
+    // Particle species (PARTICLE of the BEAM).
+    ParticleType species_m = ParticleType::UNNAMED;
 
     // Reference particle information
     Vector_t<double, Dim> refPartR_m;

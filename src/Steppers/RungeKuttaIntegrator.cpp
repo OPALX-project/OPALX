@@ -131,7 +131,7 @@ void RungeKutta4::advanceStage(unsigned i) {
                             + std::to_string(scratch.count) + " to "
                             + std::to_string(pc->getLocalNum()) + " within the step.");
         }
-        const PartData& reference = *pc->getReference();
+        const PartData& reference = pc->requireReference("RungeKutta4::advanceStage");
         const double mass         = reference.getM();
         const double charge       = reference.getQ();
 

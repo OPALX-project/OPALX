@@ -39,12 +39,6 @@ void BeamStops::announce(std::size_t nContainers) {
     }
 }
 
-void BeamStops::keepDoneBeamsStopped(PartBunch_t& bunch) const {
-    for (size_t i = 0; i < stops_m.size(); ++i) {
-        if (stops_m[i].done) bunch.setPcAtSStop(i);
-    }
-}
-
 BeamStops::StopRules BeamStops::applyStopRules(
         PartBunch_t& bunch, const StepSizeConfig& stepSizes, bool referenceHit) {
     Inform m("BeamStops::applyStopRules");

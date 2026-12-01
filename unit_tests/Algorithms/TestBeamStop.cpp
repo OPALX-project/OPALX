@@ -37,7 +37,7 @@ namespace {
         static std::unique_ptr<PartBunch_t> makeBunch(const size_t beams) {
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             return std::make_unique<PartBunch_t>(
-                    std::vector(beams, opalx::test::bunchBeam(*beam, 8)), 1.0,
+                    std::vector(beams, opalx::test::bunchBeam(*beam, 8)),
                     opalx::spacecharge::CartesianDomainConfig3D{});
         }
 
@@ -148,23 +148,6 @@ namespace {
         ASSERT_EQ(stops.stops().size(), 3u);
         EXPECT_FALSE(stops.stops()[2].zStop);
         EXPECT_FALSE(stops.stops()[2].untilMaxSteps);
-    }
-
-    TEST_F(BeamStopTest, DoneBeamsStayStopped) {
-        auto bunch = makeBunch(2);
-        placeOnAxis(*bunch->getParticleContainer(0), {0.0});
-        placeOnAxis(*bunch->getParticleContainer(1), {0.0});
-        bunch->resetPcActive();
-        BeamStop done;
-        done.zStop = 1.0;
-        done.done  = true;
-        BeamStops stops({BeamStop{}, done});
-
-        stops.keepDoneBeamsStopped(*bunch);
-        EXPECT_TRUE(bunch->isPcActive(0));
-        EXPECT_FALSE(bunch->pcAtSStop(0));
-        EXPECT_FALSE(bunch->isPcActive(1));
-        EXPECT_TRUE(bunch->pcAtSStop(1));
     }
 
     TEST_F(BeamStopTest, PrimaryReferenceAtSegmentStopSwitchesSegment) {
