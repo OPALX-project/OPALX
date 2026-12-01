@@ -12,9 +12,6 @@
 
 extern Inform* gmsg;
 
-/**
- * @copybrief PartBunch::PartBunch
- */
 template <typename T, unsigned Dim>
 PartBunch<T, Dim>::PartBunch(
         const std::vector<BunchBeam>& beams, double lbt,
@@ -30,9 +27,9 @@ PartBunch<T, Dim>::PartBunch(
         throw OpalException("PartBunch::PartBunch", "num_containers must be > 0.");
     }
 
-    // The initial geometry only provides a valid mesh and layout while particles are sampled or
-    // restored. CartesianPIC3D replaces the physical bounds before its first runtime solve, while
-    // the mesh and FieldLayout object addresses remain stable for every borrowing container.
+    // The domain starts with bounds that serve only while particles are sampled or restored.
+    // CartesianPIC3D sets the real bounds before its first solve; the mesh and field layout
+    // objects keep their addresses, which the containers hold.
     cartesianDomain_m            = std::make_unique<CartesianDomain_t>(domainConfig);
     boundingBoxIncreasePercent_m = domainConfig.boundingBoxIncreasePercent;
 
@@ -41,8 +38,9 @@ PartBunch<T, Dim>::PartBunch(
     T overlapCutoff = opalx::spacecharge::resolveOverlapCutoff<Dim>(
             domainConfig.overlapCutoff, domainConfig.overlapCutoffCells,
             cartesianDomain_m->spacing());
-    // A mesh-tied cutoff follows the placeholder spacing, which can exceed half a rank region
-    // when an axis has few cells per rank. The runtime update replaces it before the first solve.
+    // A cutoff given in mesh cells is computed from the starting spacing, which can be more
+    // than half of a rank's region when an axis has few cells per rank, so it is limited here.
+    // The space-charge update sets the cutoff again before the first solve.
     if (useOverlap && domainConfig.overlapCutoffCells > T(0)) {
         overlapCutoff = std::min(overlapCutoff, cartesianDomain_m->largestFittingOverlapCutoff());
     }
@@ -57,7 +55,7 @@ PartBunch<T, Dim>::PartBunch(
     const ippl::BC particleBoundary = isAllPeriodic ? ippl::BC::PERIODIC : ippl::BC::NO;
     m << level5 << "* Initial Cartesian domain set to isAllPeriodic = " << isAllPeriodic << endl;
 
-    // All containers share one BunchStateHandler.
+    // One container per beam, all on the same mesh and layout and with one BunchStateHandler.
     for (size_t i = 0; i < num_containers; ++i) {
         auto pc = std::make_shared<ParticleContainer_t>(
                 cartesianDomain_m->mesh(), cartesianDomain_m->layout(), beams[i].hasSpin,
@@ -70,7 +68,7 @@ PartBunch<T, Dim>::PartBunch(
     pcActive_m.resize(num_containers);
     pcAtSStop_m.resize(num_containers);
     for (size_t i = 0; i < num_containers; ++i) {
-        pcRoot_m[i] = i;  // buildTracking() links decay chains with setPcRoot()
+        pcRoot_m[i] = i;  // buildTracking() sets the root of decay daughters with setPcRoot()
     }
     for (size_t i = 0; i < num_containers; ++i) {
         pcontainers_m[i]->setQ(beams[i].chargePerParticle);
@@ -95,9 +93,6 @@ PartBunch<T, Dim>::PartBunch(
     resetPcActive();
 }
 
-/**
- * @copybrief PartBunch::resetPcActive
- */
 template <typename T, unsigned Dim>
 void PartBunch<T, Dim>::resetPcActive() {
     for (size_t i = 0; i < pcontainers_m.size(); ++i) {
@@ -106,18 +101,12 @@ void PartBunch<T, Dim>::resetPcActive() {
     }
 }
 
-/**
- * @copybrief PartBunch::setPcAtSStop
- */
 template <typename T, unsigned Dim>
 void PartBunch<T, Dim>::setPcAtSStop(size_t i) {
     pcActive_m.at(i)  = false;
     pcAtSStop_m.at(i) = true;
 }
 
-/**
- * @copybrief PartBunch::refreshPcActiveAfterEmit
- */
 template <typename T, unsigned Dim>
 void PartBunch<T, Dim>::refreshPcActiveAfterEmit() {
     for (size_t i = 0; i < pcontainers_m.size(); ++i) {
@@ -255,9 +244,6 @@ void PartBunch<T, Dim>::deleteInvalidParticles(
     }
 }
 
-/**
- * @copybrief PartBunch::print
- */
 template <typename T, unsigned Dim>
 Inform& PartBunch<T, Dim>::print(
         Inform& os, std::span<const opalx::moments::BeamMoments> moments) const {
@@ -270,7 +256,6 @@ Inform& PartBunch<T, Dim>::print(
         const auto& pc = pcontainers_m[ci];
         const auto& m  = moments[ci];
 
-        // ParticleContainer tracks charge/mass storage mode for QM attributes.
         std::string qmStorageModeStr = "SINGLE";
         const auto qmMode            = pc->getQMStorageMode();
         if (qmMode == ParticleContainer_t::QMStorageMode::Attributes) {
