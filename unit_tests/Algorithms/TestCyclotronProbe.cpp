@@ -246,9 +246,12 @@ TEST_F(CyclotronProbeTest, ClippedCrossingsAdvanceHistoryWithoutConsumingPassage
         EXPECT_EQ(sample.turn, 1u);
         EXPECT_DOUBLE_EQ(sample.crossing.time, 4);
         EXPECT_DOUBLE_EQ(sample.crossing.position(2), 0);
-        ASSERT_EQ(update(segment, state, 42, point(1, 0, 1, 0, 7), sample), Status::Crossing);
+        // At the halfway crossing, px=(-1+3)/2=1. A symmetric flip to +1
+        // would give zero normal momentum and correctly suppress the crossing.
+        ASSERT_EQ(update(segment, state, 42, point(1, 0, 3, 0, 7), sample), Status::Crossing);
         EXPECT_EQ(sample.turn, 2u);
         EXPECT_DOUBLE_EQ(sample.crossing.time, 6);
+        EXPECT_DOUBLE_EQ(sample.crossing.momentum(0), 1);
     }
 }
 
