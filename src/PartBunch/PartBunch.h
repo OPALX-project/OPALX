@@ -82,10 +82,8 @@ public:
         return total;
     }
 
-    /// @brief Make every non-empty container active and every empty one inactive, and clear the
-    ///        ZSTOP flag of every container (see pcAtSStop()). Called at the start of each DT
-    ///        segment; BeamStops::keepDoneBeamsStopped() then sets the flag again for beams that
-    ///        are done.
+    /// @brief Make every non-empty container active whose beam has not passed its ZSTOP, and
+    ///        every other container inactive. Called at the start of each DT segment.
     void resetPcActive();
 
     /// @param i Container index.
@@ -93,18 +91,18 @@ public:
     /// @throws std::out_of_range if @p i is not a container index.
     bool isPcActive(size_t i) const { return pcActive_m.at(i); }
 
-    /// @brief Make container @p i active, also if it is empty or its beam has passed its ZSTOP.
-    ///        Used for containers whose samplers still emit.
+    /// @brief Make container @p i active, also if it is empty, unless its beam has passed its
+    ///        ZSTOP. Used for containers whose samplers still emit.
     /// @throws std::out_of_range if @p i is not a container index.
-    void setPcActive(size_t i) { pcActive_m.at(i) = true; }
+    void setPcActive(size_t i) { pcActive_m.at(i) = !pcAtSStop_m.at(i); }
 
     /// @param i Container index.
     /// @return Whether the beam of container @p i has passed its ZSTOP.
     /// @throws std::out_of_range if @p i is not a container index.
     bool pcAtSStop(size_t i) const { return pcAtSStop_m.at(i); }
 
-    /// @brief Mark the beam of container @p i as past its ZSTOP and make the container inactive.
-    ///        Called by BeamStops and by a checkpoint restore.
+    /// @brief Mark the beam of container @p i as past its ZSTOP and make the container inactive
+    ///        for the rest of the run. Called by BeamStops and by a checkpoint restore.
     /// @throws std::out_of_range if @p i is not a container index.
     void setPcAtSStop(size_t i);
 

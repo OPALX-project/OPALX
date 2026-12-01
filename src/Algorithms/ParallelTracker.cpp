@@ -279,8 +279,6 @@ void ParallelTracker::startSegment(unsigned long long stepsCompletedInSegment) {
         itsBunch_m->resetPcActive();
     }
     emittingSamplers_m.activateEmittingContainers(*itsBunch_m, itsBunch_m->getT());
-    // Beams that passed their ZSTOP plane stay stopped.
-    beamStops_m.keepDoneBeamsStopped(*itsBunch_m);
 
     m << level2 << "Starting track with dt = " << Util::getTimeString(dtCurrentTrack_m)
       << ", track steps = " << step << " to " << trackSteps << "." << endl;

@@ -150,23 +150,6 @@ namespace {
         EXPECT_FALSE(stops.stops()[2].untilMaxSteps);
     }
 
-    TEST_F(BeamStopTest, DoneBeamsStayStopped) {
-        auto bunch = makeBunch(2);
-        placeOnAxis(*bunch->getParticleContainer(0), {0.0});
-        placeOnAxis(*bunch->getParticleContainer(1), {0.0});
-        bunch->resetPcActive();
-        BeamStop done;
-        done.zStop = 1.0;
-        done.done  = true;
-        BeamStops stops({BeamStop{}, done});
-
-        stops.keepDoneBeamsStopped(*bunch);
-        EXPECT_TRUE(bunch->isPcActive(0));
-        EXPECT_FALSE(bunch->pcAtSStop(0));
-        EXPECT_FALSE(bunch->isPcActive(1));
-        EXPECT_TRUE(bunch->pcAtSStop(1));
-    }
-
     TEST_F(BeamStopTest, PrimaryReferenceAtSegmentStopSwitchesSegment) {
         auto bunch         = movingBunch({0.0}, 1.0 - 0.6 * drift);
         StepSizeConfig dts = schedule({1.0, 2.0});

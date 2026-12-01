@@ -95,8 +95,7 @@ PartBunch<T, Dim>::PartBunch(
 template <typename T, unsigned Dim>
 void PartBunch<T, Dim>::resetPcActive() {
     for (size_t i = 0; i < pcontainers_m.size(); ++i) {
-        pcAtSStop_m[i] = false;
-        pcActive_m[i]  = pcontainers_m[i]->getTotalNum() > 0;
+        pcActive_m[i] = !pcAtSStop_m[i] && pcontainers_m[i]->getTotalNum() > 0;
     }
 }
 

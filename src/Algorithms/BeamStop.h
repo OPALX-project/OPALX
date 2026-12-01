@@ -138,9 +138,6 @@ public:
     /// Keep one stop per container and print when each beam stops.
     void announce(std::size_t nContainers);
 
-    /// Keep the containers of the beams that are done stopped, e.g. in a new DT segment.
-    void keepDoneBeamsStopped(PartBunch_t& bunch) const;
-
     /**
      * @brief After a step: the DT segment switch of the primary reference, the ZSTOP planes the
      *        references reached, the beams whose last particle passed their plane, and whether

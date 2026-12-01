@@ -254,6 +254,25 @@ namespace {
         EXPECT_EQ(calls, 1);
     }
 
+    TEST_F(MultiContainerPartBunchTest, StoppedBeamStaysStopped) {
+        PartBunch_t local(
+                std::vector(2, opalx::test::bunchBeam(*testBeam, kParticlesPerBeam)),
+                storageConfig);
+        local.getParticleContainer(0)->createParticles(4);
+        local.getParticleContainer(1)->createParticles(4);
+        local.resetPcActive();
+        local.setPcAtSStop(1);
+
+        // A new DT segment and an emitting sampler must not switch it back on.
+        local.resetPcActive();
+        local.setPcActive(1);
+        local.refreshPcActiveAfterEmit();
+        EXPECT_TRUE(local.isPcActive(0));
+        EXPECT_FALSE(local.pcAtSStop(0));
+        EXPECT_FALSE(local.isPcActive(1));
+        EXPECT_TRUE(local.pcAtSStop(1));
+    }
+
     TEST_F(MultiContainerPartBunchTest, Constructor_TimeStepStartsAtZero) {
         EXPECT_EQ(bunch->getdT(), 0.0);
     }
