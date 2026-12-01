@@ -5,6 +5,7 @@
 #include "Physics/Physics.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
 #include "SpaceCharge/FFT2D5/LineDensity.h"
+#include "SpaceCharge/FFT2D5/SlabMigration.h"
 #include "SpaceCharge/FFT2D5/SliceGrid.h"
 #include "SpaceCharge/FFT2D5/SliceKernels.h"
 #include "SpaceCharge/FFT2D5/SlicePoisson.h"
@@ -534,6 +535,69 @@ namespace opalx::spacecharge {
                         EXPECT_NEAR(
                                 gradient(k), (global[k + 2] - global[k]) / (2 * dz),
                                 gradientScale * 1e-12 + 1e-25);
+                }
+            }
+        }
+
+        struct Source {
+            Vector position;
+            bool invalid;
+        };
+
+        /// Path coordinate that decides ownership: clamped box, seam wrapped, invalid at 0.
+        double ownershipSlice(const Source& source, double length, bool closed) {
+            if (source.invalid) return 0.0;
+            if (source.position[2] < length) return source.position[2];
+            return closed ? 0.0 : length * (1 - 1e-15);
+        }
+
+        TEST_F(SliceGridTest, MigrationMovesParticlesToTheirSlabsAndRestoresPositions) {
+            const std::vector<Source> sources{
+                    {Vector(0.1, 0.2, 0.0001), false},  {Vector(-0.2, 0.1, 0.2499), false},
+                    {Vector(0.3, -0.4, 0.2501), false}, {Vector(2.0, -3.0, 0.5), false},
+                    {Vector(-0.1, 0.4, 0.7501), false}, {Vector(0.0, 0.0, 0.9999), false},
+                    {Vector(0.2, 0.2, 1.0), false},     {Vector(0.4, 0.3, 0.6), true}};
+            for (const bool closed : {false, true}) {
+                SCOPED_TRACE(closed);
+                SliceGrid grid(gridConfig({8, 8, 16}, 1, 1, closed), 1);
+                const SlabMigration migration(grid);
+                auto state = std::make_shared<BunchStateHandler>();
+                ::ParticleContainer<double> particles(grid.mesh(), grid.layout());
+                particles.setBunchStateHandler(state);
+                particles.createParticles(ippl::Comm->rank() == 0 ? sources.size() : 0);
+                auto positions = particles.R.getHostMirror();
+                auto invalid   = particles.InvalidMask.getHostMirror();
+                auto ids       = particles.ID.getHostMirror();
+                for (std::size_t n = 0; n < particles.getLocalNum(); ++n) {
+                    positions(n) = sources[n].position;
+                    invalid(n)   = sources[n].invalid;
+                    ids(n)       = n;
+                }
+                Kokkos::deep_copy(particles.R.getView(), positions);
+                Kokkos::deep_copy(particles.InvalidMask.getView(), invalid);
+                Kokkos::deep_copy(particles.ID.getView(), ids);
+                Vectors local("local", particles.getLocalNum());
+                Kokkos::deep_copy(
+                        local, Kokkos::subview(
+                                       particles.R.getView(),
+                                       std::make_pair(std::size_t(0), particles.getLocalNum())));
+                migration.migrate(particles, local, grid);
+                const auto r = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), particles.R.getView());
+                const auto id = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), particles.ID.getView());
+                std::size_t count = particles.getLocalNum(), total = 0;
+                ippl::Comm->allreduce(count, total, 1, std::plus<std::size_t>());
+                EXPECT_EQ(total, sources.size());
+                const double dz = 1.0 / 16, lower = grid.firstLocalSlice() * dz;
+                const double upper = lower + grid.localSlices() * dz;
+                for (std::size_t n = 0; n < count; ++n) {
+                    ASSERT_LT(std::size_t(id(n)), sources.size());
+                    const Source& source = sources[id(n)];
+                    for (unsigned d = 0; d < 3; ++d)
+                        EXPECT_EQ(r(n)[d], source.position[d]);
+                    const double s = ownershipSlice(source, 1.0, closed);
+                    EXPECT_TRUE(s >= lower && s <= upper) << id(n) << " s=" << s;
                 }
             }
         }

@@ -6,6 +6,7 @@ set (_SRCS
     SlicePoisson.cpp
     SliceGrid.cpp
     LineDensity.cpp
+    SlabMigration.cpp
     )
 
 set (_PRIVATE_HDRS
@@ -18,6 +19,7 @@ set (_PRIVATE_HDRS
     SliceKernels.h
     SliceGrid.h
     LineDensity.h
+    SlabMigration.h
     )
 
 target_sources(opalx_run PRIVATE ${_SRCS} ${_PRIVATE_HDRS})
