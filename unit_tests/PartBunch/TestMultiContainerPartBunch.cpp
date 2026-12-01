@@ -83,7 +83,7 @@ namespace {
                     std::vector{
                             opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q0, m0),
                             opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q1, m1)},
-                    /*lbt=*/1.0, storageConfig);
+                    storageConfig);
             q0_m = q0;
             q1_m = q1;
             m0_m = m0;
@@ -236,7 +236,7 @@ namespace {
 
     TEST_F(MultiContainerPartBunchTest, ApplyGlobalProcesses_SkipsStoppedContainer) {
         PartBunch_t local(
-                std::vector(2, opalx::test::bunchBeam(*testBeam, kParticlesPerBeam)), 1.0,
+                std::vector(2, opalx::test::bunchBeam(*testBeam, kParticlesPerBeam)),
                 storageConfig);
         int calls = 0;
         std::vector<std::unique_ptr<GlobalProcess>> processes;
@@ -256,14 +256,33 @@ namespace {
         EXPECT_EQ(calls, 1);
     }
 
+    TEST_F(MultiContainerPartBunchTest, StoppedBeamStaysStopped) {
+        PartBunch_t local(
+                std::vector(2, opalx::test::bunchBeam(*testBeam, kParticlesPerBeam)),
+                storageConfig);
+        local.getParticleContainer(0)->createParticles(4);
+        local.getParticleContainer(1)->createParticles(4);
+        local.resetPcActive();
+        local.setPcAtSStop(1);
+
+        // A new DT segment and an emitting sampler must not switch it back on.
+        local.resetPcActive();
+        local.setPcActive(1);
+        local.refreshPcActiveAfterEmit();
+        EXPECT_TRUE(local.isPcActive(0));
+        EXPECT_FALSE(local.pcAtSStop(0));
+        EXPECT_FALSE(local.isPcActive(1));
+        EXPECT_TRUE(local.pcAtSStop(1));
+    }
+
     TEST_F(MultiContainerPartBunchTest, Constructor_TimeStepStartsAtZero) {
         EXPECT_EQ(bunch->getdT(), 0.0);
     }
 
     TEST_F(MultiContainerPartBunchTest, Constructor_ThrowsWithoutBeams) {
         EXPECT_THROW(
-                static_cast<void>(std::make_shared<PartBunch_t>(
-                        std::vector<BunchBeam>{}, 1.0, storageConfig)),
+                static_cast<void>(
+                        std::make_shared<PartBunch_t>(std::vector<BunchBeam>{}, storageConfig)),
                 OpalException);
     }
 
@@ -282,7 +301,7 @@ namespace {
                         std::vector{
                                 opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q0_m, m0_m),
                                 opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q1_m, m1_m)},
-                        1.0, overlapConfig));
+                        overlapConfig));
 
         const auto& domain      = overlapBunch->cartesianDomain();
         const auto& localDomain = domain.layout().getLocalNDIndex();
@@ -306,7 +325,7 @@ namespace {
         overlapConfig.overlapCutoffCells = 1.0;
 
         const auto overlapBunch = std::make_shared<PartBunch_t>(
-                std::vector{opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q0_m, m0_m)}, 1.0,
+                std::vector{opalx::test::bunchBeam(*testBeam, kParticlesPerBeam, q0_m, m0_m)},
                 overlapConfig);
         EXPECT_DOUBLE_EQ(
                 overlapBunch->getParticleContainer()->getP3MLayout().getCutoff(), 6.0 / 8.0);
@@ -327,7 +346,6 @@ namespace {
         values.backend                         = PoissonSolverType::PeriodicFFT;
         values.grid.meshSize                   = storageConfig.meshSize;
         values.grid.decomposition              = storageConfig.decomposition;
-        values.grid.boundingBoxIncreasePercent = storageConfig.boundingBoxIncreasePercent;
         values.boundaryConditions              = {
                 FieldBoundaryCondition::Periodic, FieldBoundaryCondition::Periodic,
                 FieldBoundaryCondition::Periodic};

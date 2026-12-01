@@ -162,9 +162,9 @@ Decay::DecayedParentViews Decay::collectDecayedParents(
 
 void Decay::setDaughterContainer(
         std::shared_ptr<ParticleContainer<double, 3>> daughterPC, double daughterMassGeV) {
-    if (daughterPC && daughterPC->Sp != allowedDaughterSpecies_m) {
-        const auto expected = static_cast<ParticleType>(allowedDaughterSpecies_m);
-        const auto actual   = static_cast<ParticleType>(daughterPC->Sp);
+    const auto expected = static_cast<ParticleType>(allowedDaughterSpecies_m);
+    if (daughterPC && daughterPC->getSpecies() != expected) {
+        const auto actual = daughterPC->getSpecies();
         throw OpalException(
                 "Decay::setDaughterContainer",
                 "Daughter container species mismatch: expected \""

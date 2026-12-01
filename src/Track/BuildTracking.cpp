@@ -2,19 +2,6 @@
 // buildTracking(): make the particle bunch, output, samplers, space-charge solver and step-size
 // schedule of one RUN.
 //
-// Copyright (c) 200x - 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPAL.
-//
-// OPAL is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPAL. If not, see <https://www.gnu.org/licenses/>.
-//
 #include "Track/BuildTracking.h"
 
 #include "Moments/BeamMoments.h"
@@ -593,7 +580,9 @@ namespace opalx::run {
         void printRunSetup(
                 const RunDescription& description, const ObjectValues& fieldSolver,
                 const std::optional<ObjectValues>& binning) {
-            FieldSolverCmd::printInfo(*gmsg << level1, fieldSolver) << endl;
+            FieldSolverCmd::printInfo(
+                    *gmsg << level1, fieldSolver, description.options.loadBalancingThreshold)
+                    << endl;
             if (binning) {
                 BinningCmd::printInfo(*gmsg << level1, *binning) << endl;
             }
@@ -769,8 +758,8 @@ namespace opalx::run {
             bunchBeams.push_back(beam.bunchBeam);
         }
         objects.bunch = std::make_unique<PartBunch_t>(
-                bunchBeams, options.loadBalancingThreshold, cartesianDomainConfig,
-                options.useQMAttributes, options.aggressiveStateSync);
+                bunchBeams, cartesianDomainConfig, options.useQMAttributes,
+                options.aggressiveStateSync);
         PartBunch_t& bunch = *objects.bunch;
         setupGlobalProcesses(bunch, beamSetups);
         wireDaughterContainers(bunch, description.beams, track.beamNames, beamSetups);

@@ -27,13 +27,7 @@ namespace opalx::spacecharge {
           upper_m(lower_m + initialLength(config)),
           origin_m(lower_m),
           mesh_m(indexDomain_m, spacing_m, origin_m),
-          layout_m(MPI_COMM_WORLD, indexDomain_m, decomposition_m, periodic_m) {
-        if (config.boundingBoxIncreasePercent < T(0)) {
-            throw OpalException(
-                    "CartesianDomain::CartesianDomain",
-                    "The bounding-box increase must not be negative.");
-        }
-    }
+          layout_m(MPI_COMM_WORLD, indexDomain_m, decomposition_m, periodic_m) {}
 
     template <typename T, unsigned Dim>
     typename CartesianDomain<T, Dim>::Extents CartesianDomain<T, Dim>::layoutExtents() const {

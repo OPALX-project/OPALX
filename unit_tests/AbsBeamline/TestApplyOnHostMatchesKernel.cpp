@@ -108,7 +108,7 @@ protected:
 
     static std::shared_ptr<PartBunch_t> makeBunch(size_t count) {
         auto bunch = std::make_shared<PartBunch_t>(
-                std::vector{opalx::test::bunchBeam(*Beam::find("UNNAMED_BEAM"), count)}, 1.0,
+                std::vector{opalx::test::bunchBeam(*Beam::find("UNNAMED_BEAM"), count)},
                 opalx::spacecharge::CartesianDomainConfig3D{.periodicParticleBoundary = true});
         bunch->getParticleContainer()->createParticles(count);
         return bunch;

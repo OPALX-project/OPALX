@@ -39,7 +39,6 @@ namespace opalx::spacecharge {
         T overlapCutoff               = T(0);
         T overlapCutoffCells          = T(0);
         bool periodicParticleBoundary = false;
-        T boundingBoxIncreasePercent  = T(2);
     };
 
     using CartesianDomainConfig3D = CartesianDomainConfig<double, 3>;

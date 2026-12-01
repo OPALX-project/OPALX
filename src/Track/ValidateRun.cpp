@@ -1,9 +1,6 @@
 //
 // validate(): every check of a RUN that needs only the input values, in one place.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include "Track/ValidateRun.h"
 
 #include <algorithm>

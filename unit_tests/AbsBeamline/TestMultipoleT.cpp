@@ -197,7 +197,7 @@ TEST_F(TestMultipoleT, ApplySingleParticleThrowsForMultiContainerBunch) {
             std::vector{
                     opalx::test::bunchBeam(*testBeam, 1, 1.0e-9, 0.511e-3),
                     opalx::test::bunchBeam(*testBeam, 1, 2.0e-9, 0.938)},
-            1.0, opalx::spacecharge::CartesianDomainConfig3D{.periodicParticleBoundary = true});
+            opalx::spacecharge::CartesianDomainConfig3D{.periodicParticleBoundary = true});
     ASSERT_EQ(bunch->getNumParticleContainers(), 2u);
 
     // Register bunch; the per-particle-index apply() was removed, so only check that

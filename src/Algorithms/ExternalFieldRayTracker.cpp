@@ -1,4 +1,3 @@
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
 #include "Algorithms/ExternalFieldRayTracker.h"
 #include <algorithm>
 #include <cmath>

@@ -2,19 +2,6 @@
 // Class Monitor
 //   Defines a beam position monitor.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved.
-//
-// This file is part of OPAL.
-//
-// OPAL is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPAL.  If not, see <https://www.gnu.org/licenses/>.
-//
 #ifndef OPALX_Monitor_HH
 #define OPALX_Monitor_HH
 
@@ -40,10 +27,7 @@ public:
      *        position crosses the monitor plane, at time time.fieldTime() plus the crossed
      *        fraction of that dt. Does nothing unless time.record.
      *
-     * The positions must be those half a step after the step start, the position of the Boris
-     * kick. RK4 records at its first middle stage, where position and momentum are the start
-     * state advanced by half a step with the start derivative; the recorded momentum is that
-     * half-advanced one, where a Boris scheme records the momentum before the kick.
+     * The positions must be those half a step after the step start.
      */
     virtual void apply(
             const std::shared_ptr<ParticleContainer_t>& pc, const StepTime& time) override;
@@ -52,8 +36,7 @@ public:
      * @brief Record the reference particle if it crosses the monitor plane in the next step.
      *
      * A monitor has no field. Called by OpalBeamline::recordReference() for the reference
-     * step of the step loop, with the state half a step after the start (under RK4 the
-     * momentum is the half-advanced one, as in apply()); does nothing while
+     * step of the step loop, with the state half a step after the start; does nothing while
      * setRecordReference(false).
      * @param R Position [m] in the monitor's local frame.
      * @param P Momentum (beta gamma) in the monitor's local frame.

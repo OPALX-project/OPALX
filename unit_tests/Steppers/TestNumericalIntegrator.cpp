@@ -4,9 +4,6 @@
 // a position-dependent self field, and RK4 in a uniform held self field. A test double of the
 // space-charge algorithm prescribes the self field; a test that needs an element adds it.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include <gtest/gtest.h>
 
 #include "Ippl.h"
@@ -116,7 +113,7 @@ namespace {
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             Attributes::setPredefinedString(*beam->findAttribute("PARTICLE"), "PROTON");
             bunch_m = std::make_unique<PartBunch_t>(
-                    std::vector{opalx::test::bunchBeam(*beam, protons.size())}, 1.0,
+                    std::vector{opalx::test::bunchBeam(*beam, protons.size())},
                     CartesianDomainConfig3D{});
             beamline_m.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
             mass_m   = pc().getReference()->getM();

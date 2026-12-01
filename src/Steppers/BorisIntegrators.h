@@ -3,19 +3,6 @@
 //   The Boris schemes: one kick between two half drifts, with the self field solved in the middle
 //   of the step or before it.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPALX.
-//
-// OPALX is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPALX. If not, see <https://www.gnu.org/licenses/>.
-//
 #ifndef OPALX_BORIS_INTEGRATORS_H
 #define OPALX_BORIS_INTEGRATORS_H
 
@@ -48,9 +35,6 @@ public:
 /**
  * @brief The self field is solved at @f$R_n@f$ and carried by the particles through the first
  *        half drift; first order in the self-field term. Scheme "BORIS-PRESTEP".
- *
- * This is the timing of the OPAL-cycl leapfrog (field solved before the step and held), not of
- * OPAL-T, which solved at the midpoint.
  */
 class BorisPrestep final : public NumericalIntegrator {
 public:

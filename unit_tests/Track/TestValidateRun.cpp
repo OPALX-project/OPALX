@@ -1,9 +1,6 @@
 //
 // Tests for validate(): run descriptions built by hand, no input file.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include <gtest/gtest.h>
 
 #include <algorithm>

@@ -357,7 +357,7 @@ void H5PartWrapperForPT::writeStepData(PartBunch_t* bunch, size_t particleContai
         i32buffer[i] = binView(i);
     WRITE_TIMED_DATA(Int32, file_m, "bin", i32buffer);
 
-    const int sp = pc->Sp;
+    const int sp = static_cast<int>(pc->getSpecies());
     for (size_t i = 0; i < numLocalParticles; ++i)
         i32buffer[i] = sp;
     WRITE_TIMED_DATA(Int32, file_m, "sp", i32buffer);

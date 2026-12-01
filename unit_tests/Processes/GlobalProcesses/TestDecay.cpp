@@ -63,7 +63,7 @@ namespace {
             auto pc = std::make_shared<PC_t>(
                     mesh, fl, spin, PC_t::LayoutType::Spatial, 0.0, ippl::BC::PERIODIC,
                     qmAttributes);
-            pc->Sp = static_cast<short>(species);
+            pc->setSpecies(species);
             pc->setBunchStateHandler(std::make_shared<BunchStateHandler>());
             return pc;
         }
@@ -675,8 +675,6 @@ namespace {
     }
 
     TEST_F(DecayTest, SetDaughterContainerRejectsUnnamedSpecies) {
-        // Default-constructed container has Sp = 0 (PHOTON) via makeContainer()
-        // with UNNAMED->0 cast; use explicit UNNAMED here which is -1 (sentinel).
         auto unnamed = makeContainer(ParticleType::UNNAMED);
         MuonDecay decay(1.0e-6, 0, Physics::m_mu, -1, Options::seed);
         EXPECT_THROW(decay.setDaughterContainer(unnamed, Physics::m_e), OpalException);

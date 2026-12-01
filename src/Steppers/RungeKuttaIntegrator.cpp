@@ -3,19 +3,6 @@
 //   Classical fourth-order Runge-Kutta for the particles of the bunch, with the self field solved
 //   once per step and held through the stages.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPALX.
-//
-// OPALX is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPALX. If not, see <https://www.gnu.org/licenses/>.
-//
 #include "Steppers/RungeKuttaIntegrator.h"
 
 #include "PartBunch/PartBunch.h"
@@ -144,7 +131,7 @@ void RungeKutta4::advanceStage(unsigned i) {
                             + std::to_string(scratch.count) + " to "
                             + std::to_string(pc->getLocalNum()) + " within the step.");
         }
-        const PartData& reference = *pc->getReference();
+        const PartData& reference = pc->requireReference("RungeKutta4::advanceStage");
         const double mass         = reference.getM();
         const double charge       = reference.getQ();
 

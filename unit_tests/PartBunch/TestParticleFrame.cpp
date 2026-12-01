@@ -234,7 +234,7 @@ namespace {
     TEST_F(ParticleFrameTest, ReferenceUpdateRequiresReferenceFrame) {
         auto pc = makeContainer();
         append(*pc, r_);
-        pc->getRefPartP() = Vec(0.0, 0.0, 5.0);
+        pc->setRefPartP(Vec(0.0, 0.0, 5.0));
         pc->enterFrame(elementFrame(Vec(0.2, -0.1, 1.5), Vec(0.1, 0.05, 1.0), 0.3));
         EXPECT_THROW(pc->updateRefToLabCSTrafo(1e-12), OpalException);
         EXPECT_THROW(pc->setToLabTrafo(CoordinateSystemTrafo()), OpalException);

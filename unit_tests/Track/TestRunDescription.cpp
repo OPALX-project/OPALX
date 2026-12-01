@@ -2,9 +2,6 @@
 // Tests for freeze() and the run description text: a full input is parsed with --check, so each
 // RUN writes what it would track with and does not track.
 //
-// Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
-// All rights reserved
-//
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -174,7 +171,7 @@ TEST_F(RunDescriptionTest, TimeIntegratorOfTheTrack) {
     EXPECT_NE(first.find("timeIntegrator = BORIS\n"), std::string::npos) << first;
     EXPECT_NE(second.find("timeIntegrator = BORIS-PRESTEP\n"), std::string::npos) << second;
 
-    // The integrators of OPAL that OPALX does not have are refused when the value is parsed.
+    // Names other than BORIS, BORIS-PRESTEP and RK4 are refused when the value is parsed.
     TrackCmd track;
     Statement::TokenList value{Token("test.in", 1, Token::IS_STRING, "MTS")};
     SimpleStatement statement("TRACK", value);

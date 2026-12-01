@@ -3,19 +3,6 @@
 //   The reference particles of the containers of a bunch: their start, the reference pass of the
 //   primary beam and their advance in each step.
 //
-// Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPALX.
-//
-// OPALX is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPALX. If not, see <https://www.gnu.org/licenses/>.
-//
 #include "Algorithms/BunchReference.h"
 
 #include "AbsBeamline/RFCavity.h"
@@ -118,8 +105,8 @@ void BunchReference::setInitialPoses(const EmittingSamplers& emittingSamplers) {
             refP = *beamReferenceMomenta_m[ci];
         }
 
-        pc->getRefPartR() = beamlineToLab.transformTo(refR);
-        pc->getRefPartP() = beamlineToLab.rotateTo(refP);
+        pc->setRefPartR(beamlineToLab.transformTo(refR));
+        pc->setRefPartP(beamlineToLab.rotateTo(refP));
     }
 
     m << level4
@@ -310,12 +297,12 @@ void BunchReference::updateReferenceParticles() {
             continue;
         }
         auto& pc                = *pcPtr;
-        const PartData& refKick = *pc.getReference();
+        const PartData& refKick = pc.requireReference("BunchReference::updateReferenceParticles");
         const auto end          = scheme_m.advanceReference(
                 {pc.getRefPartR(), pc.getRefPartP()}, dt, bunch_m.getT(), refKick.getM(),
                 refKick.getQ(), track_reference::beamlineFields(beamline_m, true));
-        pc.getRefPartR() = end.position;
-        pc.getRefPartP() = end.momentum;
+        pc.setRefPartR(end.position);
+        pc.setRefPartP(end.momentum);
         if (end.hitMaterial) {
             *gmsg << level1 << "The reference particle hit an element" << endl;
             hitElement_m = true;
@@ -355,7 +342,8 @@ void BunchReference::updateRefToLabCSTrafo() {
 
 void BunchReference::autophaseCavities() {
     const BorisPusher pusher;
-    const PartData& ref = *bunch_m.getParticleContainer()->getReference();
+    const PartData& ref =
+            bunch_m.getParticleContainer()->requireReference("BunchReference::autophaseCavities");
     double t            = bunch_m.getT();
     Vector_t<double, 3> nextR =
             bunch_m.getParticleContainer()->getRefPartR() / (Physics::c * bunch_m.getdT());
