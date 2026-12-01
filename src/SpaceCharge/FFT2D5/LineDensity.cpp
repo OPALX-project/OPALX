@@ -19,7 +19,8 @@ namespace opalx::spacecharge {
         // S. E. Hegglin, HB2016, MOPR025, https://proceedings.jacow.org/hb2016/papers/mopr025.pdf
         constexpr double CircularPipeG0   = 0.67;
         constexpr double ParallelPlatesG0 = 0.67;
-        constexpr double OpenG0           = 6.36;
+        // The paper's free-space value for its example bunch, used for every beam with OPEN.
+        constexpr double OpenG0 = 6.36;
 
         /// Sum of every local plane, ghost cells included.
         void sumPlanes(
@@ -125,7 +126,7 @@ namespace opalx::spacecharge {
     }
 
     double LineDensity::coupling(const FFT2D5Config& config) {
-        const double pipeRadius = std::min(config.pipeSizeX, config.pipeSizeY);
+        const double pipeRadius = 0.5 * std::min(config.pipeSizeX, config.pipeSizeY);
         double g                = OpenG0;
         if (config.longitudinalFieldMode == FFT2D5LongitudinalFieldMode::Cylindrical) {
             g = CircularPipeG0 + 2 * std::log(pipeRadius / config.beamRadius);
