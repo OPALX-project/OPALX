@@ -1661,7 +1661,7 @@ void ParallelTracker::computeExternalFields(
                     if (!spatialRing_m || element->getType() != ElementType::MONITOR)
                         element->apply(pc);
                 },
-                spatialRing_m);
+                spatialRing_m, {}, true);
     }
 
     if (spatialRing_m && !boundaryControlled_m && hasMonitors_m) {
@@ -1696,7 +1696,8 @@ void ParallelTracker::forEachElementInBunchFrame(
         bool spatialCandidates,
         const std::function<void(
                 const std::shared_ptr<ElementBase>&, const std::shared_ptr<ParticleContainer_t>&,
-                const CoordinateSystemTrafo&)>& apertureFunc) {
+                const CoordinateSystemTrafo&)>& apertureFunc,
+        bool frameAwareFields) {
     using external_field_timing::Region;
     using external_field_timing::Stage;
     const auto cyclotronSectors =
@@ -1808,6 +1809,10 @@ void ParallelTracker::forEachElementInBunchFrame(
                 const tracking_timing::Region apertureMark(tracking_timing::Stage::ApertureMark);
                 apertureFunc(element, pc, refToLocalCSTrafo);
                 continue;
+            }
+            if (frameAwareFields) {
+                const Region timer(Stage::ElementApply);
+                if (device_external::applyInBunchFrame(*element, pc, refToLocalCSTrafo)) continue;
             }
             CoordinateSystemTrafo localToRefCSTrafo = refToLocalCSTrafo.inverted();
 

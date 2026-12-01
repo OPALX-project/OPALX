@@ -33,6 +33,18 @@ class OpalBeamline;
 namespace device_external {
     using Vector = Vector_t<double, 3>;
 
+    /** Internal accumulating field capability: B += R^T B_local(R(r-o)), likewise E.
+     * Supports ordinary ScalingFFAMagnet and VariableRFCavity instances, using
+     * their existing kernels and arbitrary rigid placement/misalignment. Only
+     * E/B change; positions [m], momenta and spin remain in the bunch frame.
+     * Returns false without mutation for unsupported models or subclasses, so
+     * callers retain virtual apply with container frame round trips. Aperture
+     * and monitor callbacks must not use this field-only capability.
+     */
+    bool applyInBunchFrame(
+            ElementBase&, const std::shared_ptr<ParticleContainer_t>&,
+            const CoordinateSystemTrafo& toLocal);
+
     /** Return selected occurrences in the beamline's prepared order.
      * Host-only ordering for spatial analytic-ring and mapped cyclotron callbacks:
      * repeated frame transformations must not depend on allocated element

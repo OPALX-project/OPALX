@@ -78,6 +78,35 @@ and skipped particle applications do not enter `Ext FFA zero`. Explicit raw batc
 lookups can still enter that timer. Measure optimization speedups with profiling
 disabled, using unchanged inputs and the clean pre-skip baseline.
 
+## Frame-aware field accumulation
+
+The ordinary external-field pass can now accumulate ScalingFFAMagnet and
+VariableRFCavity contributions directly in the bunch frame. Each element remains
+an individual object, applied once in the existing candidate order with its own
+placement and misalignment. For parent-to-element transform `(R,o)`, evaluate at
+`r_local = R(r-o)` and add `R^T B_local` (or `R^T E_local`) to the existing parent
+field. The position transform is fused into that element's coordinate kernel;
+the new-contribution rotation is fused into its final field kernel. Separate
+elements, candidate selection and fringe kernels are not fused.
+
+This eliminates whole-container position, momentum, accumulated-field and spin
+round trips for those field applications. Arbitrary supported fringe coefficients
+and orders, exact native support, SI units, and RF midpoint time are unchanged.
+No extra particle buffers, host particle transfers, MPI calls or steady-state
+kernel launches are introduced. The internal capability rejects unimplemented
+models and subclasses without mutation; their virtual applications retain the
+existing frame path. Aperture and monitor callbacks remain independent.
+
+Removing redundant round trips changes floating-point rounding and reduces
+spurious drift in the stored particle state. Boundary points use the native
+support formula at the transformed input position; repeated old round trips can
+move a point across a support face. Tests compare scalar fields, ordered additive
+fields and legacy round trips on interior points, with exact preservation of
+positions, momentum and spin. New frame tests cover composed three-dimensional
+placement/misalignment/bunch transforms, both FFA radius signs, Tanh/Enge/
+AsymmetricEnge models, orders 0–12, RF time models, zero fields, empty local ranks
+and unsupported subclasses. No existing numerical tolerances are changed.
+
 ## Verification
 
 Run `TestExternalFieldTiming` and `TestScalingFFAMagnet` with the variable both

@@ -427,7 +427,8 @@ public:
             const std::function<void(
                     const std::shared_ptr<ElementBase>&,
                     const std::shared_ptr<ParticleContainer_t>&, const CoordinateSystemTrafo&)>&
-                    apertureFunc = {});
+                    apertureFunc  = {},
+            bool frameAwareFields = false);
 
     /// @brief Mark particles outside the transverse aperture of each nearby element.
     /// @param oths Per-container orbit threaders used for element queries.

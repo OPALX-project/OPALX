@@ -399,8 +399,11 @@ private:
 
 namespace scaling_ffa_detail {
     /** Internal shared launcher for raw lookup and element superposition.
-     * The uniform flag changes only the final Cartesian field store [T]. No
-     * additional view, kernel launch, transformation or support test is needed.
+     * The accumulate flag changes only the final Cartesian field store [T].
+     * An optional parent-to-element transform is fused into the chart and field
+     * kernels: r_local=R(r-o), B_parent+=R^T B_local. Particle state and existing
+     * field contributions remain in their parent frame. No extra view, launch,
+     * support approximation or fringe-model restriction is introduced.
      * The launcher is namespace scoped because NVCC extended device lambdas
      * cannot be enclosed by a private class member function.
      */
@@ -410,7 +413,8 @@ namespace scaling_ffa_detail {
                 const std::shared_ptr<endfieldmodel::EndFieldModel> endField,
                 const Kokkos::View<Vector_t<double, 3>*> R,
                 const Kokkos::View<Vector_t<double, 3>*> B, bool accumulate,
-                ExternalFieldScratch* reusable = nullptr);
+                ExternalFieldScratch* reusable       = nullptr,
+                const CoordinateSystemTrafo* toLocal = nullptr);
     };
 }  // namespace scaling_ffa_detail
 
@@ -425,12 +429,15 @@ inline void scaling_ffa_detail::FieldEvaluator::evaluate(
         const ScalingFFAMagnetConfig& config,
         const std::shared_ptr<endfieldmodel::EndFieldModel> endField,
         const Kokkos::View<Vector_t<double, 3>*> R, const Kokkos::View<Vector_t<double, 3>*> B,
-        bool accumulate, ExternalFieldScratch* reusable) {
+        bool accumulate, ExternalFieldScratch* reusable, const CoordinateSystemTrafo* toLocal) {
     using external_field_timing::Region;
     using external_field_timing::Stage;
     // Inclusive classes quantify zero-field work without removing it from the baseline.
     const Region totalTimer(config.Bz_m == 0 ? Stage::FFAZero : Stage::FFANonzero);
     const size_t count = R.size();
+    const bool framed   = toLocal != nullptr;
+    const auto origin   = framed ? toLocal->getOrigin() : Vector_t<double, 3>(0.);
+    const auto rotation = framed ? toLocal->getRotationMatrix() : matrix3x3_t{};
     ExternalFieldScratch temporary;
     auto& workspace = reusable ? *reusable : temporary;
     Kokkos::View<Vector_t<double, 5>*> Rcyl;
@@ -452,7 +459,9 @@ inline void scaling_ffa_detail::FieldEvaluator::evaluate(
     Region coordinateTimer(Stage::FFACoordinates);
     Kokkos::parallel_for(
             "ScalingFFAMagnet::getCylindricalCoordinates()", count, KOKKOS_LAMBDA(const size_t i) {
-                ScalingFFAMagnet::getCylindricalCoordinates(config, R(i), Rcyl(i));
+                const Vector_t<double, 3> local =
+                        framed ? prod_vector(rotation, Vector_t<double, 3>(R(i) - origin)) : R(i);
+                ScalingFFAMagnet::getCylindricalCoordinates(config, local, Rcyl(i));
             });
     coordinateTimer.stop();
     Region phiTimer(Stage::FFAPhi);
@@ -473,6 +482,7 @@ inline void scaling_ffa_detail::FieldEvaluator::evaluate(
                 ScalingFFAMagnet::getFieldValueCylindrical(config, derivatives_i, Rcyl(i), Bcyl(i));
                 Vector_t<double, 3> contribution;
                 ScalingFFAMagnet::rotateBfield(config, Rcyl(i), Bcyl(i), contribution);
+                if (framed) contribution = prod_vector_transpose(rotation, contribution);
                 if (accumulate) {
                     B(i) += contribution;
                 } else {
