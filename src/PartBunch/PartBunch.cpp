@@ -169,14 +169,9 @@ void PartBunch<T, Dim>::resetFields() {
 
 template <typename T, unsigned Dim>
 size_t PartBunch<T, Dim>::applyGlobalProcesses() {
-    // Decay writes daughters in the shared reference frame of parent and daughter, so every
-    // container must be in its reference frame.
     requireReferenceFrame("PartBunch::applyGlobalProcesses");
     size_t nMarked = 0;
     for (size_t ci = 0; ci < pcontainers_m.size(); ++ci) {
-        // A beam that has passed its ZSTOP is frozen and does not decay any more. An empty
-        // container is not skipped: a daughter container that an earlier container of this loop
-        // fills applies its own processes in the same call.
         if (pcAtSStop_m[ci]) {
             continue;
         }
@@ -187,10 +182,8 @@ size_t PartBunch<T, Dim>::applyGlobalProcesses() {
             }
         }
     }
-    // A decay may have put the first particles into an empty daughter container. Switch it on
-    // now, so its particles take part in the next step's first push. nMarked is the global
-    // count, so every rank does the same.
     if (nMarked > 0) {
+        // Activate containers
         this->refreshPcActiveAfterEmit();
     }
     return nMarked;
