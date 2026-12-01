@@ -27,18 +27,7 @@
 #include "Physics/ParticleProperties.h"
 #include "Physics/Physics.h"
 
-// ParticleSpatialOverlapLayout.hpp currently includes IPPL's Alpine example ParticleContainer,
-// whose global class name collides with OPALX's container. The layout itself does not depend on
-// that example type, so suppress only that application header while including the IPPL layout.
-#ifndef IPPL_PARTICLE_CONTAINER_H
-#define OPALX_SUPPRESS_IPPL_ALPINE_PARTICLE_CONTAINER
-#define IPPL_PARTICLE_CONTAINER_H
-#endif
 #include "Particle/ParticleSpatialOverlapLayout.h"
-#ifdef OPALX_SUPPRESS_IPPL_ALPINE_PARTICLE_CONTAINER
-#undef IPPL_PARTICLE_CONTAINER_H
-#undef OPALX_SUPPRESS_IPPL_ALPINE_PARTICLE_CONTAINER
-#endif
 
 #include "Steppers/BorisPusher.h"
 #include "Steppers/SpinTBMTPusher.h"
