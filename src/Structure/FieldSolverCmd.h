@@ -31,7 +31,7 @@
 
 #include "Ippl.h"
 
-enum class FieldSolverCmdType : short { NONE = -1, FFT = 0, OPEN = 1, CG = 2, P3M = 3 };
+enum class FieldSolverCmdType : short { NONE = -1, FFT = 0, OPEN = 1, CG = 2, P3M = 3, FFT2D5 = 4 };
 
 // The attributes of class FieldSolverCmd.
 namespace FIELDSOLVER {
@@ -54,6 +54,14 @@ namespace FIELDSOLVER {
         REPEATSPACING,  // lab-frame spacing of the copies in metres [OPEN, P3M]
         PERIODICBOX,    // edge length of a fixed all-periodic cube [m]; zero follows the particles
         BBOXINCR,       // how much the boundingbox is increased
+        PIPEMODE,       // One of OPEN, CIRCULAR, PLATES, NONE [FFT2D5 only]
+        BEAMR,          // Beam radius in metres [FFT2D5 only]
+        CLOSEDRING,     // TRUE if the ring is closed [FFT2D5 only]
+        PIPESIZEX,      // Size of the pipe in meters in the transverse direction [FFT2D5 only]
+        PIPESIZEY,      // Size of the pipe in meters in the vertical direction [FFT2D5 only]
+        REFPATHFNAME,   // Reference path file name [FFT2D5 only]
+        SCATTERLONGITUDINALLY,  // Scatter charge between longitudinal slices [FFT2D5 only]
+        SLICEBATCH,             // Transverse slices per batched FFT [FFT2D5 only]
         SIZE
     };
 }
@@ -103,6 +111,16 @@ public:
     void setNZ(double);
 
     static double getBoxIncr(const ObjectValues& values);
+
+    static std::string getPipeMode(const ObjectValues& values);
+    static double getBeamRadius(const ObjectValues& values);
+    static bool getClosedRing(const ObjectValues& values);
+    static bool getScatterLongitudinally(const ObjectValues& values);
+    static double getPipeSizeX(const ObjectValues& values);
+    static double getPipeSizeY(const ObjectValues& values);
+    static std::string getRefPathFileName(const ObjectValues& values);
+    /// Transverse slices per batched FFT2D5 transform (SLICEBATCH); zero solves them one by one.
+    static int getSliceBatchSize(const ObjectValues& values);
 
     /// Execute (init) the field solver data.
     virtual void execute();

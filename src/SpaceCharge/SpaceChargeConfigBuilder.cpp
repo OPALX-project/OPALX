@@ -31,6 +31,8 @@ namespace opalx::spacecharge {
                     return PoissonSolverType::ConjugateGradient;
                 case FieldSolverCmdType::P3M:
                     return PoissonSolverType::P3M;
+                case FieldSolverCmdType::FFT2D5:
+                    break;
             }
             throw OpalException(
                     "SpaceChargeConfigBuilder::build", "Unknown FIELDSOLVER TYPE value.");

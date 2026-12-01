@@ -22,6 +22,7 @@
 
 #include <cmath>
 
+#include <limits>
 #include <map>
 
 #include "AbstractObjects/Element.h"
@@ -43,7 +44,8 @@ FieldSolverCmd::FieldSolverCmd()
               FIELDSOLVER::SIZE, "FIELDSOLVER",
               "The \"FIELDSOLVER\" statement defines data for a the field solver") {
     itsAttr[FIELDSOLVER::TYPE] = Attributes::makePredefinedString(
-            "TYPE", "Name of the attached field solver.", {"NONE", "FFT", "P3M", "OPEN", "CG"});
+            "TYPE", "Name of the attached field solver.",
+            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5"});
 
     itsAttr[FIELDSOLVER::BINS] = Attributes::makeString(
             "BINS", "Name of BINNING definition to be used, or NONE for no binning.", "NONE");
@@ -108,6 +110,30 @@ FieldSolverCmd::FieldSolverCmd()
 
     itsAttr[FIELDSOLVER::BBOXINCR] =
             Attributes::makeReal("BBOXINCR", "Increase of bounding box in % ", 2.0);
+
+    // Attributes for FFT2D5 mode
+    itsAttr[FIELDSOLVER::PIPEMODE] = Attributes::makePredefinedString(
+            "PIPEMODE",
+            "Longitudinal-field geometry model; transverse Poisson slices remain open [FFT2D5].",
+            {"OPEN", "CIRCULAR", "PLATES", "NONE"}, "OPEN");
+    itsAttr[FIELDSOLVER::BEAMR] =
+            Attributes::makeReal("BEAMR", "Beam radius in metres [FFT2D5 only]", 1.0);
+    itsAttr[FIELDSOLVER::CLOSEDRING] =
+            Attributes::makeBool("CLOSEDRING", "TRUE if the ring is closed [FFT2D5 only]", false);
+    itsAttr[FIELDSOLVER::SCATTERLONGITUDINALLY] = Attributes::makeBool(
+            "SCATTERLONGITUDINALLY",
+            "TRUE to scatter charge longitudinally across slices [FFT2D5 only]", true);
+    itsAttr[FIELDSOLVER::PIPESIZEX] = Attributes::makeReal(
+            "PIPESIZEX", "Beam pipe horizontal size in metres [FFT2D5 only]", 1.0);
+    itsAttr[FIELDSOLVER::PIPESIZEY] = Attributes::makeReal(
+            "PIPESIZEY", "Beam pipe vertical size in metres [FFT2D5 only]", 1.0);
+    itsAttr[FIELDSOLVER::REFPATHFNAME] = Attributes::makeString(
+            "REFPATHFNAME", "Reference path file name; required for TYPE=FFT2D5 [FFT2D5 only]", "");
+    itsAttr[FIELDSOLVER::SLICEBATCH] = Attributes::makeReal(
+            "SLICEBATCH",
+            "Transverse slices per batched FFT, a non-negative integer; 0 solves the slices one "
+            "by one on a single rank [FFT2D5 only]",
+            64.0);
 
     // \todo does not work   registerOwnership(AttributeHandler::STATEMENT);
 }
@@ -191,13 +217,47 @@ void FieldSolverCmd::setNZ(double value) { Attributes::setReal(itsAttr[FIELDSOLV
 
 double FieldSolverCmd::getBoxIncr(const ObjectValues& values) { return values.getReal("BBOXINCR"); }
 
+std::string FieldSolverCmd::getPipeMode(const ObjectValues& values) {
+    return values.getString("PIPEMODE");
+}
+
+double FieldSolverCmd::getBeamRadius(const ObjectValues& values) { return values.getReal("BEAMR"); }
+
+bool FieldSolverCmd::getClosedRing(const ObjectValues& values) {
+    return values.getBool("CLOSEDRING");
+}
+
+bool FieldSolverCmd::getScatterLongitudinally(const ObjectValues& values) {
+    return values.getBool("SCATTERLONGITUDINALLY");
+}
+
+double FieldSolverCmd::getPipeSizeX(const ObjectValues& values) {
+    return values.getReal("PIPESIZEX");
+}
+
+double FieldSolverCmd::getPipeSizeY(const ObjectValues& values) {
+    return values.getReal("PIPESIZEY");
+}
+
+std::string FieldSolverCmd::getRefPathFileName(const ObjectValues& values) {
+    return values.getString("REFPATHFNAME");
+}
+
+int FieldSolverCmd::getSliceBatchSize(const ObjectValues& values) {
+    const double batch = values.getReal("SLICEBATCH");
+    if (!(batch >= 0.0) || batch != std::floor(batch)
+        || batch > static_cast<double>(std::numeric_limits<int>::max())) {
+        throw OpalException(
+                "FieldSolverCmd::getSliceBatchSize", "SLICEBATCH must be a non-negative integer.");
+    }
+    return static_cast<int>(batch);
+}
+
 FieldSolverCmdType FieldSolverCmd::getFieldSolverCmdType(const ObjectValues& values) {
     static const std::map<std::string, FieldSolverCmdType> types = {
-            {"NONE", FieldSolverCmdType::NONE},
-            {"FFT", FieldSolverCmdType::FFT},
-            {"P3M", FieldSolverCmdType::P3M},
-            {"OPEN", FieldSolverCmdType::OPEN},
-            {"CG", FieldSolverCmdType::CG}};
+            {"NONE", FieldSolverCmdType::NONE}, {"FFT", FieldSolverCmdType::FFT},
+            {"P3M", FieldSolverCmdType::P3M},   {"OPEN", FieldSolverCmdType::OPEN},
+            {"CG", FieldSolverCmdType::CG},     {"FFT2D5", FieldSolverCmdType::FFT2D5}};
     const auto found = types.find(getType(values));
     if (found == types.end()) {
         throw OpalException("FieldSolverCmd::getFieldSolverCmdType", "Unknown or missing TYPE.");
