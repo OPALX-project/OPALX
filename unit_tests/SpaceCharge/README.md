@@ -40,8 +40,8 @@ centered difference of that potential. Older snapshots of a point-sampled
 kernel with a zero self term are replaced by this independent reference;
 passing the tests does not establish convergence of a tracking simulation.
 
-`TestSpaceChargeConfig` checks the supported solver settings, including the
-explicit `FFT2D5MODEL="ORIGINAL"` selection. The original slice model does not
+`TestSpaceChargeConfig` checks the supported solver settings, including
+`SLICEBATCH` and the required `REFPATHFNAME`. The slice model does not
 include a finite-source 3D operator or a curvature-correction operator.
 
 Build and run the normal targets, for example:
@@ -77,16 +77,16 @@ in the separate `OPALX-project/opalx-documents` repository under
 
 ### Optional OPALX-side slice batching
 
-`opalx case.in --2D5BatchSize 8` groups eight independent transverse slice
+`FIELDSOLVER, TYPE=FFT2D5, SLICEBATCH=8` groups eight independent transverse slice
 transforms using existing heFFTe R2C and complex row executors. One R2C
 operation handles every x row across the batch; a transpose makes the y columns
 contiguous for a second batched transform. The inverse reverses these steps.
 Only x and y are transformed. Plans are cached for the full batch and current
 remainder; source normalization is folded into the Green multiplication.
-The option requires a positive integer; without it the serial slice path remains active. It is a
-CPU and CUDA optimization and does not transform the longitudinal axis.
-With z decomposition it batches each rank's local planes. If no batch size is
-specified, multiple ranks use a local batch size of one. No IPPL source changes
+`SLICEBATCH` is a non-negative integer, 64 by default; `SLICEBATCH=0` selects the
+serial slice path. It is a CPU and CUDA optimization and does not transform the
+longitudinal axis. With z decomposition it batches each rank's local planes. With
+`SLICEBATCH=0`, multiple ranks use a local batch size of one. No IPPL source changes
 are required. Inspection policies retain per-slice potential callbacks; with MPI,
 callbacks receive local slice views and global longitudinal indices.
 
@@ -94,8 +94,8 @@ The batch tests compare potential including its transverse halo, all field
 components, unchanged input charge and cleared empty/vacated slices with the
 serial solver for sizes 1, 8, 32 and 64. They cover neutral sources, incomplete
 batches, anisotropic rectangular grids, grid/spacing changes and the complete
-solve under both open and closed longitudinal boundary modes. CLI parsing,
-normalization and the same 100-step tracking pilot are checked separately.
+solve under both open and closed longitudinal boundary modes. Normalization and
+the same 100-step tracking pilot are checked separately.
 
 ### FFT2D5 timing and warmup
 
