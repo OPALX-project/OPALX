@@ -7,6 +7,7 @@
 
 #include "SpaceCharge/FFT2D5/SlicePoisson.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/TrackingTiming.h"
 
 #include <algorithm>
 #include <utility>
@@ -273,6 +274,7 @@ namespace opalx::spacecharge {
     }
 
     void SliceGrid::fillFieldGhosts() {
+        const tracking_timing::Region profile(tracking_timing::Stage::PoissonGhost);
         if (ippl::Comm->size() == 1) {
             if (closedRing_m) wrapFieldGhostPlanes(electricField_m.getView());
             return;
@@ -291,8 +293,11 @@ namespace opalx::spacecharge {
             throw OpalException(
                     "SliceGrid::solveTransverse", "The slice solver does not match the grid.");
         }
+        tracking_timing::Region profile(tracking_timing::Stage::PoissonBatchReset);
         zeroSlices(electricField_m.getView(), writtenSlices_m, writtenCount_m);
+        profile.switchTo(tracking_timing::Stage::PoissonOccupancy);
         const ActiveSlices active = activeSlices();
+        profile.stop();
         const double inv2dx = 1.0 / (2 * spacing_m[0]), inv2dy = 1.0 / (2 * spacing_m[1]);
         for (int first = 0; first < active.count; first += poisson.capacity()) {
             const Batch batch{

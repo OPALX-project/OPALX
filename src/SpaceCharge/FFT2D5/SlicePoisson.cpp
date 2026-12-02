@@ -9,6 +9,7 @@
 
 #include "FFT/Backend/Heffte.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/TrackingTiming.h"
 
 #include <algorithm>
 #include <complex>
@@ -118,6 +119,8 @@ namespace opalx::spacecharge {
           rows_m("SlicePoisson::rows", spectrumSize(nx2_m, ny2_m) * capacity_m),
           columns_m("SlicePoisson::columns", spectrumSize(nx2_m, ny2_m) * capacity_m),
           green_m("SlicePoisson::green", spectrumSize(nx2_m, ny2_m)) {
+        tracking_timing::initialize();
+        const tracking_timing::Region profile(tracking_timing::Stage::PlanInitial);
         plansFor(capacity_m);
         sampleGreensFunction(real_m, nx2_m, ny2_m, dx_m, dy_m);
         forwardTransform(plansFor(1), 1);
@@ -140,6 +143,7 @@ namespace opalx::spacecharge {
     }
 
     void SlicePoisson::convolve(int count) {
+        tracking_timing::recordBatch(count, hasPlans(count));
         const PlanPair& plans = plansFor(count);
         forwardTransform(plans, count);
         multiplyGreenSpectrum(columns_m, green_m, count);
@@ -182,7 +186,12 @@ namespace opalx::spacecharge {
             return plans.count == count;
         });
         PlanPair& plans = found != plans_m.end() ? *found : replaceablePlans();
-        if (plans.count != count) createPlans(plans, count);
+        if (plans.count != count) {
+            const tracking_timing::Region profile(
+                    count == capacity_m ? tracking_timing::Stage::PlanFull
+                                        : tracking_timing::Stage::PlanTail);
+            createPlans(plans, count);
+        }
         plans.used = ++useCount_m;
         return plans;
     }
