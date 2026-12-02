@@ -1,49 +1,239 @@
 /**
  * @file FFT2D5Algorithm.cpp
- * @brief Implements the independent reference-path FFT2D5 space-charge algorithm.
+ * @brief Implements the FFT2D5 solve: projection, deposit, slice fields and gather.
  */
 
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
 
+#include "Moments/BeamMoments.h"
 #include "PartBunch/BunchStateHandler.h"
 #include "Physics/Physics.h"
+#include "SpaceCharge/FFT2D5/SlabMigration.h"
+#include "SpaceCharge/FFT2D5/SliceKernels.h"
 #include "Utilities/OpalException.h"
-
-#include <Kokkos_NumericTraits.hpp>
+#include "VectorMath.h"
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
-#include <numeric>
+#include <string>
 #include <utility>
 
 namespace opalx::spacecharge {
+    namespace {
+
+        using Particles  = FFT2D5Algorithm::ParticleContainer;
+        using Projection = FFT2D5Algorithm::Projection;
+        using Vector     = FFT2D5Algorithm::Vector;
+
+        enum Timer {
+            Solve,
+            Project,
+            Migration,
+            Scatter,
+            LineDensityTimer,
+            Poisson,
+            Gather,
+            Initialize
+        };
+
+        class ScopedTimer {
+        public:
+            explicit ScopedTimer(IpplTimings::TimerRef timer) : timer_m(timer) {
+                IpplTimings::startTimer(timer_m);
+            }
+            ~ScopedTimer() { IpplTimings::stopTimer(timer_m); }
+            ScopedTimer(const ScopedTimer&)            = delete;
+            ScopedTimer& operator=(const ScopedTimer&) = delete;
+
+        private:
+            IpplTimings::TimerRef timer_m;
+        };
+
+        /// Same names and order on every rank: IPPL prints the timers collectively.
+        std::array<IpplTimings::TimerRef, 8> registerTimers() {
+            return {IpplTimings::getTimer("2D5 Solve"),
+                    IpplTimings::getTimer("2D5 Project"),
+                    IpplTimings::getTimer("2D5 Migration"),
+                    IpplTimings::getTimer("2D5 Scatter"),
+                    IpplTimings::getTimer("2D5 Line density"),
+                    IpplTimings::getTimer("2D5 Poisson"),
+                    IpplTimings::getTimer("2D5 Gather"),
+                    IpplTimings::getTimer("2D5 Initialize")};
+        }
+
+        FFT2D5Config validated(FFT2D5Config config) {
+            validateSpaceChargeConfig(SpaceChargeConfig(config));
+            return config;
+        }
+
+        std::vector<Particles*> nonEmpty(std::span<Particles* const> particles) {
+            if (particles.empty()
+                || std::find(particles.begin(), particles.end(), nullptr) != particles.end()) {
+                throw OpalException(
+                        "FFT2D5Algorithm::FFT2D5Algorithm",
+                        "FFT2D5 requires at least one particle container and no null container.");
+            }
+            return {particles.begin(), particles.end()};
+        }
+
+        std::shared_ptr<const BunchStateHandler> nonNull(
+                std::shared_ptr<const BunchStateHandler> state) {
+            if (state == nullptr)
+                throw OpalException(
+                        "FFT2D5Algorithm::FFT2D5Algorithm", "The bunch state handler is null.");
+            return state;
+        }
+
+        int batchCapacity(const FFT2D5Config& config, const SliceGrid& grid) {
+            return static_cast<int>(
+                    std::min<std::size_t>(config.sliceBatchSize, grid.localSlices()));
+        }
+
+        /**
+         * Writes the path coordinates and nearest segments of the valid particles, positions
+         * mapped to the lab in registers. Returns the number of valid particles beyond an end of
+         * an open path if @p tolerance is positive; @p wrapSeam maps s >= length to 0.
+         */
+        std::size_t projectContainer(
+                const Particles& particles, const PathView& path, const Projection& cache,
+                double tolerance, bool wrapSeam) {
+            const auto positions       = particles.R.getView();
+            const auto invalid         = particles.InvalidMask.getView();
+            const RigidTransform toLab = particles.getToLabTrafo().rigid();
+            const auto local           = cache.local;
+            const auto segment         = cache.segment;
+            std::size_t uncovered      = 0;
+            Kokkos::parallel_reduce(
+                    "FFT2D5::projectParticles", particles.getLocalNum(),
+                    KOKKOS_LAMBDA(std::size_t n, std::size_t& count) {
+                        if (invalid(n)) {
+                            local(n)   = Vector(0.0);
+                            segment(n) = path.segments;
+                            return;
+                        }
+                        const Vector lab = toLab.pointTo(positions(n));
+                        PathProjection p = path.project(lab, segment(n));
+                        if (wrapSeam && p.local[2] >= path.length) p.local[2] = 0.0;
+                        local(n)   = p.local;
+                        segment(n) = p.segment;
+                        if (!(tolerance > 0.0)) return;
+                        const Vector t      = path.tangent(p.segment);
+                        const double before = Vector(lab - path.points(0)).dot(t);
+                        const double after  = Vector(lab - path.points(path.segments)).dot(t);
+                        if ((p.local[2] <= tolerance && before < -tolerance)
+                            || (p.local[2] >= path.length - tolerance && after > tolerance))
+                            ++count;
+                    },
+                    uncovered);
+            return uncovered;
+        }
+
+        /// Deposits q dt_i / @p denominator per valid particle inside the transverse box.
+        template <bool Longitudinal>
+        void depositContainer(
+                const Particles& particles, const Projection& cache, const SliceGrid& grid,
+                double denominator) {
+            const auto rho      = grid.chargeDensity().getView();
+            const auto geometry = grid.geometry();
+            const auto local    = cache.local;
+            const auto invalid  = particles.InvalidMask.getView();
+            const auto dt       = particles.dt.getView();
+            const auto charges  = particles.getQView();
+            const bool perParticle =
+                    particles.getQMStorageMode() == Particles::QMStorageMode::Attributes;
+            Kokkos::parallel_for(
+                    "FFT2D5::depositCharge", particles.getLocalNum(), KOKKOS_LAMBDA(std::size_t n) {
+                        CicStencil stencil;
+                        if (invalid(n) || !cicStencil(geometry, local(n), stencil)) return;
+                        const double q = perParticle ? charges(n) : charges(0);
+                        depositWeight<Longitudinal>(rho, stencil, q * dt(n) / denominator);
+                    });
+        }
+
+        struct Beam {
+            double coupling;  ///< g / (4 pi eps0) [m/F]
+            double beta;
+            double gamma;
+        };
+
+        /**
+         * Writes E and B of the valid particles in their container's reference axes; invalid
+         * particles get zero fields.
+         */
+        template <bool Longitudinal>
+        void gatherContainer(
+                Particles& particles, const Projection& cache, const PathView& path,
+                const SliceGrid& grid, const LineDensity& lineDensity, const Beam& beam) {
+            const auto field           = grid.electricField().getView();
+            const auto geometry        = grid.geometry();
+            const auto gradient        = lineDensity.gradient();
+            const bool closed          = grid.closedRing();
+            const auto local           = cache.local;
+            const auto segment         = cache.segment;
+            const auto invalid         = particles.InvalidMask.getView();
+            const auto electric        = particles.E.getView();
+            const auto magnetic        = particles.B.getView();
+            const RigidTransform toLab = particles.getToLabTrafo().rigid();
+            Kokkos::parallel_for(
+                    "FFT2D5::gatherFields", particles.getLocalNum(), KOKKOS_LAMBDA(std::size_t n) {
+                        if (invalid(n)) {
+                            electric(n) = Vector(0.0);
+                            magnetic(n) = Vector(0.0);
+                            return;
+                        }
+                        CicStencil stencil;
+                        Vector e(0.0);
+                        if (cicStencil(geometry, local(n), stencil))
+                            e = gatherField<Longitudinal>(field, stencil);
+                        const Vector b(
+                                -beam.beta * e[1] / Physics::c, beam.beta * e[0] / Physics::c, 0.0);
+                        const double slope = sampleProfile<Longitudinal>(
+                                gradient, geometry, local(n)[2], closed);
+                        e[2]                  = -beam.coupling * slope / beam.gamma / beam.gamma;
+                        const Vector t        = path.tangent(segment(n));
+                        const Vector normal   = Vector(0.0, 1.0, 0.0);
+                        const Vector binormal = ippl::cross(normal, t);
+                        electric(n)           = toLab.vectorFrom(
+                                Vector(e[0] * binormal + e[1] * normal + e[2] * t));
+                        magnetic(n) = toLab.vectorFrom(
+                                Vector(b[0] * binormal + b[1] * normal + b[2] * t));
+                    });
+        }
+
+    }  // namespace
+
+    FFT2D5Algorithm::Workspace::Workspace(const FFT2D5Config& config)
+        : path(ReferencePath::load(config.referencePathFile)),
+          grid(config, path.length()),
+          lineDensity(grid, config.longitudinalFieldMode),
+          poisson(grid.cells()[0], grid.cells()[1], grid.spacing()[0], grid.spacing()[1],
+                  batchCapacity(config, grid)) {}
 
     FFT2D5Algorithm::FFT2D5Algorithm(
             FFT2D5Config config, std::span<ParticleContainer* const> particles,
             std::shared_ptr<const BunchStateHandler> bunchState)
-        : config_m(std::move(config)), bunchState_m(std::move(bunchState)) {
-        validateSpaceChargeConfig(SpaceChargeConfig(config_m));
-        fft2d5_detail::registerTimers();
-        particles_m.reserve(particles.size());
-        for (ParticleContainer* particleContainer : particles) {
-            if (particleContainer == nullptr) {
-                throw OpalException(
-                        "FFT2D5Algorithm::FFT2D5Algorithm",
-                        "FFT2D5 cannot borrow a null particle container.");
-            }
-            particles_m.push_back(particleContainer);
+        : config_m(validated(std::move(config))),
+          particles_m(nonEmpty(particles)),
+          bunchState_m(nonNull(std::move(bunchState))),
+          coupling_m(LineDensity::coupling(config_m)),
+          projections_m(particles_m.size()),
+          timers_m(registerTimers()) {}
+
+    void FFT2D5Algorithm::initialize() {
+        if (initialized()) return;
+        ScopedTimer timer(timers_m[Initialize]);
+        workspace_m = std::make_unique<Workspace>(config_m);
+        *ippl::Info << "FFT2D5: --2D5BatchSize " << config_m.sliceBatchSize
+                    << " (independent transverse slices)" << endl;
+    }
+
+    FFT2D5Algorithm::Workspace& FFT2D5Algorithm::workspace() const {
+        if (!workspace_m) {
+            throw OpalException("FFT2D5Algorithm::workspace", "FFT2D5 has not been initialized.");
         }
-        if (particles_m.empty()) {
-            throw OpalException(
-                    "FFT2D5Algorithm::FFT2D5Algorithm",
-                    "FFT2D5 requires at least one particle container.");
-        }
-        if (bunchState_m == nullptr) {
-            throw OpalException(
-                    "FFT2D5Algorithm::FFT2D5Algorithm", "The bunch state handler is null.");
-        }
+        return *workspace_m;
     }
 
     SpaceChargeSolveResult FFT2D5Algorithm::solve(const SpaceChargeSolveContext& context) {
@@ -51,481 +241,129 @@ namespace opalx::spacecharge {
             throw OpalException(
                     "FFT2D5Algorithm::solve", "The container activity set has the wrong size.");
         }
-        if (ippl::Comm->size() > 1 && !config_m.grid.decomposition[2]) {
-            throw OpalException("FFT2D5Algorithm::solve", "Multiple ranks require PARFFTZ=TRUE.");
-        }
         if (bunchState_m->fixedCartesianDomain().has_value()) {
             throw OpalException(
                     "FFT2D5Algorithm::solve", "FFT2D5 does not support a fixed Cartesian domain.");
         }
-        if (size_t(ippl::Comm->size()) > config_m.grid.meshSize[2])
-            throw OpalException(
-                    "FFT2D5Algorithm::solve", "Need at least one z slice per MPI rank.");
-        ensureInitialized();
-
+        initialize();
+        ScopedTimer timer(timers_m[Solve]);
+        projectParticles(context);
+        depositCharge(context);
+        solveFields();
+        gatherFields(context);
         SpaceChargeSolveResult result;
-        fft2d5_detail::timed(firstPhysicalSolve_m ? "2D5 First Solve" : "2D5 Solve", [&] {
-            // Design-path points are fixed in lab coordinates; particle arrays live in each
-            // container's moving reference frame. Use the primary container to define the
-            // common aligned solve frame, then map both the path and every container into it.
-            const auto labToSolve = context.stepState().frames.trackerToSolve
-                                    * particles_m.front()->getToLabTrafo().inverted();
-            fft2d5_detail::timed("2D5 Path Transform", [&] {
-                Kokkos::deep_copy(solveReferencePath_m, referencePath_m->deviceView());
-                labToSolve.transformBunchTo(solveReferencePath_m, solveReferencePath_m.extent(0));
-            });
-
-            enterParticleSolveFrames(context, labToSolve);
-            try {
-                doRunSolver(context);
-            } catch (...) {
-                restoreParticleSolveFrames(context, labToSolve);
-                throw;
-            }
-            restoreParticleSolveFrames(context, labToSolve);
-            result.backendSolves = fieldStorage_m->backendSolves();
-            if (ippl::Comm->size() > 1) {
-                const auto local = result.backendSolves;
-                ippl::Comm->allreduce(local, result.backendSolves, 1, std::plus<size_t>());
-            }
-        });
-        firstPhysicalSolve_m = false;
+        result.backendSolves = 1;
         return result;
     }
 
-    void FFT2D5Algorithm::enterParticleSolveFrames(
-            const SpaceChargeSolveContext& context, const CoordinateSystemTrafo& labToSolve) {
-        for (std::size_t index = 0; index < particles_m.size(); ++index) {
-            if (context.trackingActive()[index] != 0) {
-                auto& particles           = *particles_m[index];
-                const auto trackerToSolve = labToSolve * particles.getToLabTrafo();
-                clearSelfFields(particles);
-                enterSolveFrame({trackerToSolve, trackerToSolve.inverted()}, particles);
-            }
+    void FFT2D5Algorithm::projectParticles(const SpaceChargeSolveContext& context) {
+        {
+            ScopedTimer timer(timers_m[Project]);
+            projectActive(context, false);
         }
-    }
-
-    void FFT2D5Algorithm::restoreParticleSolveFrames(
-            const SpaceChargeSolveContext& context, const CoordinateSystemTrafo& labToSolve) {
-        for (std::size_t index = 0; index < particles_m.size(); ++index) {
-            if (context.trackingActive()[index] == 0) {
-                continue;
-            }
-            auto& particles           = *particles_m[index];
-            const auto trackerToSolve = labToSolve * particles.getToLabTrafo();
-            leaveSolveFrame({trackerToSolve, trackerToSolve.inverted()}, particles);
+        if (ippl::Comm->size() == 1) return;
+        {
+            ScopedTimer timer(timers_m[Migration]);
+            for (std::size_t c = 0; c < particles_m.size(); ++c)
+                if (context.trackingActive()[c])
+                    migrateToSlabs(*particles_m[c], projections_m[c].local, workspace().grid);
         }
+        ScopedTimer timer(timers_m[Project]);
+        projectActive(context, true);
     }
 
-    void FFT2D5Algorithm::migrateToSlabs(const SpaceChargeSolveContext& context) {
-        fft2d5_detail::timed("2D5 Migration", [&] {
-            for (size_t c = 0; c < particles_m.size(); ++c)
-                if (context.trackingActive()[c]) migrateContainer(c);
-            preparePathGeometryAndProjections(context, false);
-        });
-    }
-
-    void FFT2D5Algorithm::checkMigrationDomain(size_t container) {
-        const auto origin = fieldStorage_m->origin(), size = fieldStorage_m->size();
-        const auto projected = projectedPositions_m[container];
-        const auto invalid   = particles_m[container]->InvalidMask.getView();
-        auto& pc             = *particles_m[container];
-        size_t outside       = 0;
-        Kokkos::parallel_reduce(
-                "FFT2D5::checkMigrationDomain", pc.getLocalNum(),
-                KOKKOS_LAMBDA(size_t i, size_t& count) {
-                    if (!invalid(i)
-                        && (projected(i)[0] < origin[0] || projected(i)[0] >= origin[0] + size[0]
-                            || projected(i)[1] < origin[1]
-                            || projected(i)[1] >= origin[1] + size[1]))
-                        ++count;
-                },
-                outside);
-        ippl::Comm->allreduce(outside, 1, std::plus<size_t>());
-        if (outside)
+    void FFT2D5Algorithm::projectActive(
+            const SpaceChargeSolveContext& context, bool afterMigration) {
+        const PathView path  = workspace().path.view();
+        const bool checkEnds = !config_m.closedRing && !afterMigration;
+        const double tolerance =
+                checkEnds ? 64 * std::numeric_limits<double>::epsilon() * std::max(1.0, path.length)
+                          : 0.0;
+        std::size_t uncovered = 0;
+        for (std::size_t c = 0; c < particles_m.size(); ++c) {
+            if (!context.trackingActive()[c]) continue;
+            reserveProjection(c);
+            uncovered += projectContainer(
+                    *particles_m[c], path, projections_m[c], tolerance,
+                    afterMigration && config_m.closedRing);
+        }
+        if (!checkEnds) return;
+        if (ippl::Comm->size() > 1) ippl::Comm->allreduce(uncovered, 1, std::plus<std::size_t>());
+        if (uncovered != 0) {
             throw OpalException(
-                    "FFT2D5Algorithm::migrateToSlabs",
-                    "Particle outside transverse FFT2D5 domain; enlarge "
-                    "PIPESIZEX/PIPESIZEY.");
-    }
-
-    void FFT2D5Algorithm::saveMigrationPositions(size_t container) {
-        auto& pc             = *particles_m[container];
-        const auto projected = projectedPositions_m[container];
-        const auto invalid   = pc.InvalidMask.getView();
-        const auto length    = referencePath_m->length();
-        const auto closed    = config_m.closedRing;
-        auto saved           = pc.migrationPositions().getView();
-        auto r               = pc.R.getView();
-        Kokkos::parallel_for(
-                "FFT2D5::saveCartesianPositions", pc.getLocalNum(), KOKKOS_LAMBDA(size_t i) {
-                    saved(i) = r(i);
-                    auto q   = invalid(i) ? Vector3D_t(0.) : projected(i);
-                    q[2]     = q[2] >= length ? (closed ? 0. : length * (1. - 1.e-15)) : q[2];
-                    r(i)     = q;
-                });
-        Kokkos::fence();
-    }
-
-    void FFT2D5Algorithm::restoreMigrationPositions(ParticleContainer& pc) {
-        const auto positions = pc.R.getView();
-        const auto cartesian = pc.migrationPositions().getView();
-        Kokkos::parallel_for(
-                "FFT2D5::restoreCartesianPositions", pc.getLocalNum(),
-                KOKKOS_LAMBDA(size_t i) { positions(i) = cartesian(i); });
-        Kokkos::fence();
-    }
-
-    void FFT2D5Algorithm::migrateContainer(size_t container) {
-        checkMigrationDomain(container);
-        auto& pc = *particles_m[container];
-        saveMigrationPositions(container);
-        pc.updateLayout(fieldStorage_m->layout(), fieldStorage_m->mesh());
-        // Disable spatial periodic remapping of the already-bounded logical coordinates.
-        const auto particleBC = pc.getPL().getParticleBC();
-        pc.setParticleBC(ippl::BC::NO);
-        try {
-            pc.update();
-        } catch (...) {
-            pc.setParticleBC(particleBC);
-            restoreMigrationPositions(pc);
-            throw;
+                    "FFT2D5Algorithm::projectParticles",
+                    "Open reference path does not cover " + std::to_string(uncovered)
+                            + " active particle(s). Extend REFPATHFNAME to cover the full bunch "
+                              "throughout tracking; endpoint clamping would pile up charge.");
         }
-        pc.setParticleBC(particleBC);
-        restoreMigrationPositions(pc);
     }
 
-    void FFT2D5Algorithm::accumulateDensityHalos() {
-        opalx::spacecharge::fft2d5_detail::timed("2D5 Rho Halo", [&] {
-            auto& rho    = fieldStorage_m->chargeDensity();
-            auto view    = rho.getView();
-            const int nx = fieldStorage_m->meshSize()[0], ny = fieldStorage_m->meshSize()[1];
-            // OPEN transverse boundaries: do not wrap transverse CIC spill when the
-            // longitudinal layout is periodic. Only z ghosts enter halo accumulation.
-            Kokkos::parallel_for(
-                    "FFT2D5::clearTransverseSourceHalo",
-                    Kokkos::MDRangePolicy<Kokkos::Rank<3>>(
-                            {0, 0, 0}, {view.extent(0), view.extent(1), view.extent(2)}),
-                    KOKKOS_LAMBDA(size_t i, size_t j, size_t k) {
-                        if (i == 0 || j == 0 || i > size_t(nx) || j > size_t(ny))
-                            view(i, j, k) = 0.;
-                    });
-            Kokkos::fence();
-            rho.accumulateHalo();
-        });
+    void FFT2D5Algorithm::reserveProjection(std::size_t index) {
+        const std::size_t count = particles_m[index]->getLocalNum();
+        Projection& cache       = projections_m[index];
+        if (cache.local.extent(0) >= count) return;
+        const std::size_t capacity = count + count / 4;
+        cache.local                = Kokkos::View<Vector*>("FFT2D5::projectedLocal", capacity);
+        cache.segment = Kokkos::View<std::size_t*>("FFT2D5::projectedSegment", capacity);
+        Kokkos::deep_copy(cache.segment, workspace().path.view().segments);
     }
 
-    void FFT2D5Algorithm::fillFieldHalos() {
-        opalx::spacecharge::fft2d5_detail::timed("2D5 E Halo", [&] {
-            auto& field = fieldStorage_m->electricField();
-            field.fillHalo();
-            auto view    = field.getView();
-            const int nx = fieldStorage_m->meshSize()[0], ny = fieldStorage_m->meshSize()[1];
-            Kokkos::parallel_for(
-                    "FFT2D5::clearTransverseFieldHalo",
-                    Kokkos::MDRangePolicy<Kokkos::Rank<3>>(
-                            {0, 0, 0}, {view.extent(0), view.extent(1), view.extent(2)}),
-                    KOKKOS_LAMBDA(size_t i, size_t j, size_t k) {
-                        if (i == 0 || j == 0 || i > size_t(nx) || j > size_t(ny))
-                            view(i, j, k) = Vector3D_t(0.);
-                    });
-            Kokkos::fence();
-        });
-    }
-
-    void FFT2D5Algorithm::preparePathGeometryAndProjections(
-            const SpaceChargeSolveContext& context, bool rebuildGeometry) {
-        fft2d5_detail::timed("2D5 Geometry", [&] {
-            if (solveReferencePath_m.extent(0) < 2) return;
-            const size_t leaves = resizePathGeometry();
-            if (rebuildGeometry) {
-                fft2d5_detail::timed("2D5 Segments", [&] {
-                    buildPathSegments(leaves);
-                });
-                fft2d5_detail::timed("2D5 Hierarchy", [&] {
-                    buildPathHierarchy(leaves);
-                });
-            }
-            projectedPositions_m.resize(particles_m.size());
-            projectedSegments_m.resize(particles_m.size());
-            const T periodicLength =
-                    !rebuildGeometry && config_m.closedRing ? referencePath_m->length() : 0.;
-            // Both timers are registered on every rank, including empty slabs.
-            // Projection includes any per-container view resize and its device work.
-            fft2d5_detail::timed(rebuildGeometry ? "2D5 Project First" : "2D5 Project Post", [&] {
-                for (size_t c = 0; c < particles_m.size(); ++c)
-                    if (context.trackingActive()[c]) projectContainer(c, leaves, periodicLength);
-            });
-        });
-    }
-
-    size_t FFT2D5Algorithm::resizePathGeometry() {
-        const size_t segments = solveReferencePath_m.extent(0) - 1;
-        if (segmentGeometry_m.extent(0) != segments)
-            segmentGeometry_m = SegmentGeometryView_t("FFT2D5SegmentGeometry", segments);
-        if (segmentPrefix_m.extent(0) != segments) {
-            segmentPrefix_m = decltype(segmentPrefix_m)("FFT2D5SegmentPrefix", segments);
-            hostSegmentPrefix_m =
-                    decltype(hostSegmentPrefix_m)("FFT2D5HostSegmentPrefix", segments);
+    void FFT2D5Algorithm::depositCharge(const SpaceChargeSolveContext& context) {
+        ScopedTimer timer(timers_m[Scatter]);
+        SliceGrid& sliceGrid     = workspace().grid;
+        const auto& h            = sliceGrid.spacing();
+        const double denominator = context.stepState().timeStep * (1.0 * h[0] * h[1] * h[2]);
+        if (!std::isfinite(denominator) || denominator == 0.0) {
+            throw OpalException(
+                    "FFT2D5Algorithm::depositCharge",
+                    "FFT2D5 deposition requires a finite nonzero time step and cell volume.");
         }
-        size_t leaves = 1;
-        while (leaves < segments) {
-            if (leaves > std::numeric_limits<size_t>::max() / 4)
+        sliceGrid.clear();
+        for (std::size_t c = 0; c < particles_m.size(); ++c) {
+            if (!context.trackingActive()[c]) continue;
+            const Particles& particles = *particles_m[c];
+            if (particles.getTotalNum() > 0 && particles.getChargePerParticle() == 0.0) {
                 throw OpalException(
-                        "FFT2D5Algorithm::preparePathGeometryAndProjections",
-                        "Reference path is too large for the bounds hierarchy.");
-            leaves *= 2;
-        }
-        if (segmentBounds_m.extent(0) != 2 * leaves)
-            segmentBounds_m = SegmentGeometryView_t("FFT2D5SegmentBounds", 2 * leaves);
-        return leaves;
-    }
-
-    void FFT2D5Algorithm::buildPathSegments(size_t leaves) {
-        const auto ref      = solveReferencePath_m;
-        const auto geometry = segmentGeometry_m, bounds = segmentBounds_m;
-        const auto prefix     = segmentPrefix_m;
-        const size_t segments = ref.extent(0) - 1;
-        Kokkos::parallel_for(
-                "FFT2D5::preparePathSegments", leaves, KOKKOS_LAMBDA(const size_t i) {
-                    if (i < segments) {
-                        const Vector3D_t direction = ref(i + 1) - ref(i);
-                        const T length             = euclidean_norm(direction);
-                        for (unsigned d = 0; d < 3; ++d)
-                            geometry(i, d) = direction[d];
-                        geometry(i, 3) = direction.dot(direction);
-                        geometry(i, 4) = length;
-                        prefix(i)      = length;
-                    }
-                    for (unsigned d = 0; d < 3; ++d) {
-                        bounds(leaves + i, d) = i < segments
-                                                        ? Kokkos::min(ref(i)[d], ref(i + 1)[d])
-                                                        : Kokkos::Experimental::finite_max_v<T>;
-                        bounds(leaves + i, d + 3) =
-                                i < segments ? Kokkos::max(ref(i)[d], ref(i + 1)[d])
-                                             : -Kokkos::Experimental::finite_max_v<T>;
-                    }
-                });
-    }
-
-    void FFT2D5Algorithm::buildPathHierarchy(size_t leaves) {
-        const auto geometry = segmentGeometry_m, bounds = segmentBounds_m;
-        const size_t segments = solveReferencePath_m.extent(0) - 1;
-        // Keep the original increasing-index addition order. A parallel scan
-        // reassociates these sums, changing exact Frenet arc-length coordinates.
-        // Reuse contiguous buffers so only one scalar per segment crosses each way.
-        Kokkos::deep_copy(hostSegmentPrefix_m, segmentPrefix_m);
-        T sum = 0.0;
-        for (size_t i = 0; i < segments; ++i) {
-            const T length         = hostSegmentPrefix_m(i);
-            hostSegmentPrefix_m(i) = sum;
-            sum += length;
-        }
-        Kokkos::deep_copy(segmentPrefix_m, hostSegmentPrefix_m);
-
-        const auto prefix = segmentPrefix_m;
-        const Kokkos::DefaultExecutionSpace execution;
-        using Policy =
-                Kokkos::RangePolicy<Kokkos::DefaultExecutionSpace, Kokkos::IndexType<size_t>>;
-        Kokkos::parallel_for(
-                "FFT2D5::storePathPrefix", Policy(execution, 0, segments),
-                KOKKOS_LAMBDA(const size_t i) { geometry(i, 5) = prefix(i); });
-        // Different blocks may own a parent and its children. Separate launches
-        // on this execution instance order complete levels without a device-side
-        // inter-block barrier. Each node retains its original two-child operation.
-        for (size_t first = leaves / 2; first > 0; first /= 2) {
-            Kokkos::parallel_for(
-                    "FFT2D5::preparePathHierarchyLevel", Policy(execution, 0, first),
-                    KOKKOS_LAMBDA(const size_t j) {
-                        const size_t i = first + j;
-                        for (unsigned d = 0; d < 3; ++d) {
-                            bounds(i, d) = Kokkos::min(bounds(2 * i, d), bounds(2 * i + 1, d));
-                            bounds(i, d + 3) =
-                                    Kokkos::max(bounds(2 * i, d + 3), bounds(2 * i + 1, d + 3));
-                        }
-                    });
-        }
-    }
-
-    void FFT2D5Algorithm::projectContainer(size_t container, size_t leaves, T periodicLength) {
-        const size_t count    = particles_m[container]->getLocalNum();
-        const auto ref        = solveReferencePath_m;
-        const size_t segments = ref.extent(0) - 1;
-        if (projectedPositions_m[container].extent(0) != count) {
-            projectedPositions_m[container] = VectorView_t("FFT2D5ProjectedPositions", count);
-            projectedSegments_m[container]  = SegmentIndexView_t("FFT2D5ProjectedSegments", count);
-            Kokkos::deep_copy(projectedSegments_m[container], segments);
-        }
-        const auto positions = particles_m[container]->R.getView();
-        const auto invalid   = particles_m[container]->InvalidMask.getView();
-        const auto projected = projectedPositions_m[container];
-        const auto indices   = projectedSegments_m[container];
-        const auto geometry = segmentGeometry_m, bounds = segmentBounds_m;
-        Kokkos::parallel_for(
-                "FFT2D5::prepareParticleProjections", count, KOKKOS_LAMBDA(const size_t n) {
-                    projectPreparedParticle(
-                            n, positions, invalid, ref, geometry, bounds, projected, indices,
-                            leaves, periodicLength);
-                });
-    }
-
-    std::size_t FFT2D5Algorithm::sliceCount() const {
-        return fieldStorage_m == nullptr ? 0 : fieldStorage_m->meshSize()[2];
-    }
-
-    const ReferencePath::View& FFT2D5Algorithm::referencePathView() const {
-        if (referencePath_m == nullptr) {
-            throw OpalException(
-                    "FFT2D5Algorithm::referencePathView", "FFT2D5 has not been initialized.");
-        }
-        return referencePath_m->deviceView();
-    }
-
-    void FFT2D5Algorithm::ensureInitialized() {
-        if (fieldStorage_m != nullptr) {
-            return;
-        }
-
-        fft2d5_detail::timed("2D5 Initialize", [&] {
-            // Publish dependent storage together only after path loading and allocation succeed.
-            referencePath_m = std::make_unique<ReferencePath>(
-                    ReferencePath::load(config_m.referencePathFile));
-            solveReferencePath_m = ReferenceView_t(
-                    "FFT2D5SolveReferencePath", referencePath_m->deviceView().extent(0));
-            Kokkos::deep_copy(solveReferencePath_m, referencePath_m->deviceView());
-            fieldStorage_m =
-                    std::make_unique<FFT2D5FieldStorage>(config_m, referencePath_m->length());
-            lineDensity_m = LineDensityView_t(
-                    "FFT2D5LineDensity", fieldStorage_m->meshSize()[2] + LineDensityGhostCells);
-            lineDensityGradient_m =
-                    LineDensityView_t("FFT2D5LineDensityGradient", fieldStorage_m->meshSize()[2]);
-        });
-        fft2d5_detail::timed("2D5 Warmup", [&] {
-            fieldStorage_m->warmup();
-        });
-    }
-
-    void FFT2D5Algorithm::validateDepositionContainer(
-            size_t container, bool usePreparedProjections) {
-        auto* pc            = particles_m[container];
-        const auto ref      = solveReferencePath_m;
-        const auto geometry = usePreparedProjections ? segmentGeometry_m : SegmentGeometryView_t();
-        const auto projectedR =
-                usePreparedProjections ? projectedPositions_m[container] : VectorView_t();
-        const auto projectedSegment =
-                usePreparedProjections ? projectedSegments_m[container] : SegmentIndexView_t();
-        if (pc->getTotalNum() > 0 && pc->getChargePerParticle() == 0.0) {
-            throw OpalException(
-                    "FFT2D5Algorithm::scatterToGrid",
-                    "Per-particle charge is zero for an active FFT2D5 container.");
-        }
-        // A clamped projection would put particles beyond a finite path
-        // into its end slice. Fail before mutating the per-particle time steps.
-        if (!config_m.closedRing) {
-            const auto length    = referencePath_m->length();
-            const auto tolerance = 64 * std::numeric_limits<T>::epsilon() * std::max(T(1), length);
-            size_t outside       = 0;
-            Kokkos::parallel_reduce(
-                    "FFT2D5::checkPathCoverage", pc->getLocalNum(),
-                    fft2d5_detail::CheckPathCoverageFunctor{
-                            pc->R.getView(), pc->P.getView(), ref, geometry, projectedR,
-                            projectedSegment, pc->InvalidMask.getView(), length, tolerance},
-                    outside);
-            ippl::Comm->allreduce(outside, 1, std::plus<size_t>());
-            if (outside != 0) {
-                throw OpalException(
-                                "FFT2D5Algorithm::scatterToGrid",
-                                "Open reference path does not cover " + std::to_string(outside)
-                                + " active particle(s). Extend REFPATHFNAME to cover the full "
-                                  "bunch throughout tracking; endpoint clamping would pile up charge.");
+                        "FFT2D5Algorithm::depositCharge",
+                        "Per-particle charge is zero for an active FFT2D5 container.");
             }
+            if (config_m.scatterLongitudinally)
+                depositContainer<true>(particles, projections_m[c], sliceGrid, denominator);
+            else
+                depositContainer<false>(particles, projections_m[c], sliceGrid, denominator);
         }
     }
 
-    void FFT2D5Algorithm::sumLineDensityProfile() {
-        const auto rho3d             = fieldStorage_m->chargeDensity().getView();
-        const auto deviceLineDensity = lineDensity_m;
-        const auto hostLineDensity   = Kokkos::create_mirror_view(lineDensity_m);
-        const auto numSlices         = fieldStorage_m->meshSize()[2];
-        const auto localDomain       = fieldStorage_m->layout().getLocalNDIndex();
-        const bool distributed       = ippl::Comm->size() > 1;
-        const size_t begin           = distributed ? 0 : LineDensityFirstRealCell;
-        const size_t end             = size_t(localDomain[2].length()) + (distributed ? 2 : 1);
-        // Reuse the profile as device scratch until the final global profile is
-        // assembled. One batched reduction and one small copy replace a synchronized
-        // scalar reduction/copy for every slice. Always allocate an independent host
-        // mirror: create_mirror_view may alias on HostSpace, and clearing the global
-        // profile below must not erase the local slice sums.
-        const auto hostSliceSums = Kokkos::create_mirror(deviceLineDensity);
-#ifdef KOKKOS_ENABLE_CUDA
-        constexpr int vectorLength = 32;
-#else
-        constexpr int vectorLength = 1;
-#endif
-        Kokkos::parallel_for(
-                "FFT2D5::batchedSliceDensity",
-                Kokkos::TeamPolicy<>(end - begin, Kokkos::AUTO, vectorLength),
-                fft2d5_detail::SliceDensitySumFunctor{rho3d, begin, deviceLineDensity});
-        Kokkos::deep_copy(hostSliceSums, deviceLineDensity);
-        Kokkos::deep_copy(hostLineDensity, 0.);
-        for (size_t k = begin; k < end; ++k) {
-            const T sum = hostSliceSums(k);
-            int global  = int(k) + localDomain[2].first() - LineDensityFirstRealCell;
-            if (config_m.closedRing) global = (global + int(numSlices)) % int(numSlices);
-            if (global >= 0 && global < int(numSlices))
-                hostLineDensity(global + LineDensityFirstRealCell) += sum;
+    void FFT2D5Algorithm::solveFields() {
+        Workspace& ws = workspace();
+        {
+            ScopedTimer timer(timers_m[LineDensityTimer]);
+            ws.lineDensity.update(ws.grid);
         }
-        // Only the small 1D profile is replicated; no 3D field all-reduction.
-        if (ippl::Comm->size() > 1)
-            ippl::Comm->allreduce(
-                    hostLineDensity.data(), numSlices + LineDensityGhostCells, std::plus<T>());
-        // Set the ghost cells to the boundary conditions
-        if (config_m.closedRing) {
-            hostLineDensity(0) = hostLineDensity(numSlices + LineDensityGhostCells - 2);
-            hostLineDensity(numSlices + LineDensityGhostCells - 1) =
-                    hostLineDensity(LineDensityFirstRealCell);
-        } else {
-            hostLineDensity(0)                                     = 0.0;
-            hostLineDensity(numSlices + LineDensityGhostCells - 1) = 0.0;
-        }
-        Kokkos::deep_copy(deviceLineDensity, hostLineDensity);
+        ScopedTimer timer(timers_m[Poisson]);
+        ws.grid.foldOrExchangeChargeHalos();
+        ws.grid.solveTransverse(ws.poisson, 1 / Physics::epsilon_0);
+        ws.grid.fillFieldGhosts();
     }
 
-    void FFT2D5Algorithm::setTransverseFieldGhosts() {
-        using Policy = Kokkos::MDRangePolicy<Kokkos::Rank<2>>;
-        auto e3d     = fieldStorage_m->electricField().getView();
-        // Set the ghost slices
-        constexpr auto leftGhost = 0;
-        const auto rightGhost    = e3d.extent(2) - 1;
-        if (ippl::Comm->size() > 1) {
-            fillFieldHalos();
-        } else if (config_m.closedRing) {
-            Kokkos::parallel_for(
-                    "Solve2d5::solvePoissons::ghostClosed",
-                    Policy({0, 0}, {e3d.extent(0), e3d.extent(1)}),
-                    fft2d5_detail::FieldGhostsFunctor<true>{e3d, leftGhost, rightGhost});
-            Kokkos::fence();
-        } else {
-            Kokkos::parallel_for(
-                    "Solve2d5::solvePoissons::ghostOpen",
-                    Policy({0, 0}, {e3d.extent(0), e3d.extent(1)}),
-                    fft2d5_detail::FieldGhostsFunctor<false>{e3d, leftGhost, rightGhost});
-            Kokkos::fence();
+    void FFT2D5Algorithm::gatherFields(const SpaceChargeSolveContext& context) {
+        ScopedTimer timer(timers_m[Gather]);
+        const Workspace& ws = workspace();
+        const PathView path = ws.path.view();
+        for (std::size_t c = 0; c < particles_m.size(); ++c) {
+            if (!context.trackingActive()[c]) continue;
+            const Vector meanP =
+                    moments::compute(*particles_m[c], moments::Moment::MeanMomentum).meanP();
+            const double p     = euclidean_norm(meanP);
+            const double gamma = std::sqrt(1.0 + p * p);
+            const Beam beam{coupling_m, p / gamma, gamma};
+            if (config_m.scatterLongitudinally)
+                gatherContainer<true>(
+                        *particles_m[c], projections_m[c], path, ws.grid, ws.lineDensity, beam);
+            else
+                gatherContainer<false>(
+                        *particles_m[c], projections_m[c], path, ws.grid, ws.lineDensity, beam);
         }
-    }
-
-    FFT2D5Algorithm::T FFT2D5Algorithm::longitudinalCoupling() const {
-        const auto pipeRadius = std::min(fieldStorage_m->size()[0], fieldStorage_m->size()[1]);
-        T g;
-        if (config_m.longitudinalFieldMode == LongitudinalFieldMode::Cylindrical) {
-            g = CircularPipeG0 + 2 * Kokkos::log(pipeRadius / config_m.beamRadius);
-        } else if (config_m.longitudinalFieldMode == LongitudinalFieldMode::Plates) {
-            g = ParallelPlatesG0
-                + 2 * Kokkos::log(4 * pipeRadius / Physics::pi / config_m.beamRadius);
-        } else {
-            g = OpenG0;
-        }
-        return g / (4 * Physics::pi * Physics::epsilon_0);
     }
 
 }  // namespace opalx::spacecharge

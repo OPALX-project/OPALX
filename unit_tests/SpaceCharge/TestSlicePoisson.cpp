@@ -2,14 +2,12 @@
 
 #include "Ippl.h"
 #include "Physics/Physics.h"
-#include "SpaceCharge/FFT2D5/FFT2D5Poisson.h"
 #include "SpaceCharge/FFT2D5/SlicePoisson.h"
 #include "Utilities/OpalException.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <numeric>
 #include <random>
 #include <vector>
 
@@ -318,59 +316,6 @@ namespace opalx::spacecharge {
             EXPECT_THROW(SlicePoisson(0, 4, 0.1, 0.1, 1), OpalException);
             EXPECT_THROW(SlicePoisson(4, 4, 0.0, 0.1, 1), OpalException);
             EXPECT_THROW(SlicePoisson(4, 4, 0.1, 0.1, 0), OpalException);
-        }
-
-        // Temporary: removed with the old implementation.
-        TEST_F(SlicePoissonTest, CrossCheckAgainstOldBatchedSolver) {
-            if (ippl::Comm->size() != 1) GTEST_SKIP() << "The old one-rank path needs one rank.";
-            for (const auto shape : {std::array<int, 2>{6, 8}, std::array<int, 2>{8, 6}}) {
-                const double dx = shape[0] == 6 ? 0.3 : 0.17, dy = shape[0] == 6 ? 0.1 : 0.29;
-                constexpr int slices = 11;
-                const ippl::NDIndex<3> domain3{shape[0], shape[1], slices};
-                FFT2D5Poisson::Mesh3_t mesh3(domain3, {dx, dy, 0.25}, {0., 0., 0.});
-                ippl::FieldLayout<3> layout3(MPI_COMM_WORLD, domain3, {false, false, false});
-                FFT2D5Poisson::ScalarField3_t density(mesh3, layout3), potential(mesh3, layout3);
-                FFT2D5Poisson::VectorField3_t field(mesh3, layout3);
-                const FFT2D5Poisson::NDIndex2_t domain2{shape[0], shape[1]};
-                FFT2D5Poisson::Mesh2_t mesh2(domain2, {dx, dy}, {0., 0.});
-                FFT2D5Poisson::Layout2_t layout2(MPI_COMM_WORLD, domain2, {false, false});
-                FFT2D5Poisson::ScalarField2_t slice(mesh2, layout2);
-                FFT2D5Poisson old;
-                old.initialiseViews(slice);
-                const std::size_t nx = shape[0], ny = shape[1];
-                std::vector<double> sources(slices * nx * ny);
-                std::mt19937 generator(7);
-                std::uniform_real_distribution<double> uniform(-1.0, 1.0);
-                auto host = density.getHostMirror();
-                Kokkos::deep_copy(host, 0.0);
-                for (int z = 0; z < slices; ++z)
-                    for (std::size_t j = 0; j < ny; ++j)
-                        for (std::size_t i = 0; i < nx; ++i) {
-                            const double value                = uniform(generator);
-                            host(i + 1, j + 1, z + 1)         = value;
-                            sources[z * nx * ny + i + nx * j] = value * 1.7;
-                        }
-                Kokkos::deep_copy(density.getView(), host);
-                std::vector<size_t> active(slices);
-                std::iota(active.begin(), active.end(), 0);
-                old.solveBatched(density, field, active, slices, 1.7, &potential);
-                const auto oldPhi = Kokkos::create_mirror_view_and_copy(
-                        Kokkos::HostSpace(), potential.getView());
-                SlicePoisson poisson(nx, ny, dx, dy, slices);
-                const HostConvolution result(poisson, nx, ny, sources, slices);
-                double scale = 0.0, difference = 0.0;
-                for (int z = 0; z < slices; ++z)
-                    for (int i = -1; i <= int(nx); ++i)
-                        for (int j = -1; j <= int(ny); ++j) {
-                            const double expected = oldPhi(i + 1, j + 1, z + 1);
-                            scale                 = std::max(scale, std::abs(expected));
-                            difference =
-                                    std::max(difference, std::abs(result.phi(z, i, j) - expected));
-                        }
-                std::cout << "SlicePoisson vs FFT2D5Poisson: max |difference| / max |phi| = "
-                          << difference / scale << std::endl;
-                EXPECT_LE(difference, 1e-13 * scale);
-            }
         }
 
     }  // namespace

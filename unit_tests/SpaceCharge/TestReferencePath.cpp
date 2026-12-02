@@ -2,7 +2,6 @@
 
 #include "../TemporaryDirectory.h"
 #include "Physics/Physics.h"
-#include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
 #include "SpaceCharge/FFT2D5/ReferencePath.h"
 #include "Utilities/OpalException.h"
 #include "VectorMath.h"
@@ -317,51 +316,9 @@ namespace opalx::spacecharge {
             EXPECT_EQ(path.pointCount(), 4u);
             EXPECT_DOUBLE_EQ(path.length(), 1 + 2 * std::sqrt(2.0));
             const auto stored =
-                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), path.deviceView());
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), path.view().points);
             for (std::size_t i = 0; i < points.size(); ++i)
                 EXPECT_TRUE(same(stored(i), points[i]));
-        }
-
-        void projectWithOldCode(
-                ReferencePath::View points, Kokkos::View<double* [6]> geometry,
-                Kokkos::View<double* [6]> bounds, std::size_t leaves, Vectors positions,
-                Indices segments, Vectors local) {
-            Kokkos::View<bool*> invalid("invalid", positions.extent(0));
-            Kokkos::parallel_for(
-                    "projectWithOldCode", positions.extent(0), KOKKOS_LAMBDA(std::size_t n) {
-                        FFT2D5Algorithm::projectPreparedParticle(
-                                n, positions, invalid, points, geometry, bounds, local, segments,
-                                leaves, 0.0);
-                    });
-        }
-
-        // Temporary: removed with the old implementation.
-        TEST_F(ReferencePathTest, CrossCheckAgainstOldProjection) {
-            const auto path = load(scenarioPoints(1, 1.0, Vector(0.)));
-            const auto view = path.view();
-            Kokkos::View<double* [6]> geometry("geometry", view.segments);
-            Kokkos::View<double* [6]> bounds("bounds", 2 * view.leaves);
-            Kokkos::deep_copy(geometry, view.segmentData);
-            Kokkos::deep_copy(bounds, view.bounds);
-            std::vector<Vector> probes;
-            for (int n = 0; n < 4096; ++n)
-                probes.emplace_back(
-                        1.3 * std::sin(0.71 * n), 0.05 * std::cos(n), 1.3 * std::sin(0.29 * n));
-            const auto positions = toDevice(probes);
-            Indices segments("segments", probes.size()), oldSegments("oldSegments", probes.size());
-            Kokkos::deep_copy(segments, view.segments);
-            Kokkos::deep_copy(oldSegments, view.segments);
-            Vectors local("local", probes.size()), oldLocal("oldLocal", probes.size());
-            projectAll(view, positions, segments, local);
-            projectWithOldCode(
-                    path.deviceView(), geometry, bounds, view.leaves, positions, oldSegments,
-                    oldLocal);
-            const auto actual   = toHost(segments, local);
-            const auto expected = toHost(oldSegments, oldLocal);
-            for (std::size_t n = 0; n < probes.size(); ++n) {
-                ASSERT_EQ(actual.segments[n], expected.segments[n]);
-                ASSERT_TRUE(same(actual.local[n], expected.local[n])) << n;
-            }
         }
 
     }  // namespace

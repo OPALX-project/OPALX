@@ -99,7 +99,6 @@ namespace opalx::spacecharge {
         [[nodiscard]] PathView view() const;
         [[nodiscard]] double length() const { return length_m; }
         [[nodiscard]] std::size_t pointCount() const { return points_m.extent(0); }
-        [[nodiscard]] const View& deviceView() const { return points_m; }
 
     private:
         explicit ReferencePath(const std::vector<Vector>& points);

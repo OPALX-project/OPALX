@@ -128,6 +128,8 @@ namespace opalx::spacecharge {
         bool closedRing                                   = false;
         bool scatterLongitudinally                        = true;
         std::string referencePathFile;
+        /// Transverse slices per batched FFT, at least one (command line --2D5BatchSize).
+        int sliceBatchSize = 64;
     };
 
     using SpaceChargeConfig = std::variant<CartesianPIC3DConfig, FFT2D5Config>;

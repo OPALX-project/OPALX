@@ -344,7 +344,9 @@ namespace opalx::spacecharge {
             values.closedRing            = fieldSolver.getClosedRing();
             values.scatterLongitudinally = fieldSolver.getScatterLongitudinally();
             values.referencePathFile     = resolveReferencePath(fieldSolver);
-            SpaceChargeConfig config     = std::move(values);
+            // Without --2D5BatchSize the option is 0 and the default batch applies.
+            if (Options::fft2d5BatchSize > 0) values.sliceBatchSize = Options::fft2d5BatchSize;
+            SpaceChargeConfig config = std::move(values);
             validateSpaceChargeConfig(config);
             return config;
         }

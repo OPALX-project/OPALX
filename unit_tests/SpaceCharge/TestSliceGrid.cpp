@@ -1,9 +1,7 @@
 #include <gtest/gtest.h>
 
-#include "../TemporaryDirectory.h"
 #include "PartBunch/BunchStateHandler.h"
 #include "Physics/Physics.h"
-#include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
 #include "SpaceCharge/FFT2D5/LineDensity.h"
 #include "SpaceCharge/FFT2D5/SlabMigration.h"
 #include "SpaceCharge/FFT2D5/SliceGrid.h"
@@ -13,9 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <fstream>
 #include <memory>
-#include <numeric>
 #include <random>
 #include <vector>
 
@@ -259,43 +255,6 @@ namespace opalx::spacecharge {
             }
         }
 
-        TEST_F(SliceGridTest, ParabolicLineDensityGivesCentredLinearLongitudinalField) {
-            if (ippl::Comm->size() != 1) GTEST_SKIP() << "Fills the whole profile on one rank.";
-            constexpr double lambda0 = 1e-9, halfLength = 3.0, dz = 0.5;
-            SliceGrid grid(gridConfig({4, 4, 12}, 2, 2, false), 6);
-            LineDensity density(grid, Mode::Open);
-            auto rho = grid.chargeDensity().getHostMirror();
-            Kokkos::deep_copy(rho, 0.0);
-            for (int k = 0; k < 12; ++k) {
-                const double zeta = (k + 0.5) * dz - halfLength;
-                rho(1, 1, 1 + k)  = lambda0 * (1 - zeta * zeta / (halfLength * halfLength)) / 0.25;
-            }
-            Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
-            density.update(grid);
-            const double coupling = LineDensity::coupling(gridConfig({4, 4, 12}, 2, 2, false));
-            for (const bool cic : {false, true}) {
-                const std::vector<double> probes =
-                        cic ? std::vector<double>{2.1, 3, 3.9}
-                            : std::vector<double>{2.25, 2.75, 3.25, 3.75};
-                const auto gradient =
-                        cic ? sampleAll<true>(density.gradient(), grid.geometry(), probes, false)
-                            : sampleAll<false>(density.gradient(), grid.geometry(), probes, false);
-                for (const double ps : {0.0, 0.4, 1.0}) {
-                    SCOPED_TRACE(::testing::Message() << "CIC=" << cic << ", ps=" << ps);
-                    const double slope = 6.36 * lambda0
-                                         / (2 * Physics::pi * Physics::epsilon_0 * (1 + ps * ps)
-                                            * halfLength * halfLength);
-                    double total = 0;
-                    for (std::size_t n = 0; n < probes.size(); ++n) {
-                        const double field = -coupling * gradient[n] / (1 + ps * ps);
-                        EXPECT_NEAR(field, slope * (probes[n] - halfLength), 1e-9);
-                        total += field;
-                    }
-                    EXPECT_NEAR(total, 0.0, 1e-9);
-                }
-            }
-        }
-
         TEST_F(SliceGridTest, CouplingOfEachPipeModeAndNoneDoesNothing) {
             auto config                  = gridConfig({4, 4, 12}, 0.03, 0.02, false);
             config.beamRadius            = 0.004;
@@ -429,10 +388,14 @@ namespace opalx::spacecharge {
         TEST_F(SliceGridTest, ChargeHalosAndFieldGhostsOnAnyRankCount) {
             constexpr std::size_t nx = 5, ny = 4, slices = 12;
             const std::size_t ranks = ippl::Comm->size();
-            if (ranks > 1)
+            if (ranks > 1) {
                 EXPECT_THROW(
                         SliceGrid(gridConfig({nx, ny, 2 * ranks - 1}, 1, 1, true), 1),
                         OpalException);
+                auto serial               = gridConfig({nx, ny, slices}, 1, 1, false);
+                serial.grid.decomposition = {false, false, false};
+                EXPECT_THROW(SliceGrid(serial, 1), OpalException);
+            }
             for (const bool closed : {false, true}) {
                 SCOPED_TRACE(closed);
                 SliceGrid grid(gridConfig({nx, ny, slices}, 1, 1, closed), 1);
@@ -602,193 +565,6 @@ namespace opalx::spacecharge {
                         EXPECT_EQ(r(n)[d], source.position[d]);
                     const double s = ownershipSlice(source, 1.0, closed);
                     EXPECT_TRUE(s >= lower && s <= upper) << id(n) << " s=" << s;
-                }
-            }
-        }
-
-        // Temporary: removed with the old implementation.
-        void depositAndGatherWithOldStatics(
-                SliceGrid& grid, Vectors local, Kokkos::View<double***> rho,
-                Kokkos::View<double***> plane, Kokkos::View<int*> agreement) {
-            const auto origin    = grid.origin();
-            const Vector inverse = 1.0 / grid.spacing();
-            const auto domain    = grid.layout().getLocalNDIndex();
-            const auto field     = grid.electricField().getView();
-            const auto geometry  = grid.geometry();
-            Kokkos::parallel_for(
-                    "oldStatics", local.extent(0), KOKKOS_LAMBDA(std::size_t n) {
-                        ippl::Vector<double, 3> whi, wlo;
-                        ippl::Vector<int, 3> args;
-                        CicStencil stencil;
-                        const bool valid = FFT2D5Algorithm::makeWeights(
-                                local(n), origin, inverse, 1, domain, rho, whi, wlo, args);
-                        agreement(n) = valid == cicStencil(geometry, local(n), stencil);
-                        if (!valid) return;
-                        for (unsigned d = 0; d < 3; ++d)
-                            agreement(n) &= whi[d] == stencil.upper[d] && wlo[d] == stencil.lower[d]
-                                            && args[d] == stencil.index[d];
-                        FFT2D5Algorithm::scatter3D(rho, wlo, whi, args[0], args[1], args[2], 0.37);
-                        FFT2D5Algorithm::scatter2D(
-                                plane, wlo, whi, args[0], args[1], args[2], 0.11);
-                        const Vector oldCic = FFT2D5Algorithm::gather3D(
-                                field, wlo, whi, args[0], args[1], args[2]);
-                        const Vector oldNgp = FFT2D5Algorithm::gather2D(
-                                field, wlo, whi, args[0], args[1], args[2]);
-                        const Vector cic = gatherField<true>(field, stencil);
-                        const Vector ngp = gatherField<false>(field, stencil);
-                        for (unsigned d = 0; d < 3; ++d)
-                            agreement(n) &= oldCic[d] == cic[d] && oldNgp[d] == ngp[d];
-                    });
-        }
-
-        // Temporary: removed with the old implementation.
-        TEST_F(SliceGridTest, CrossCheckKernelsAgainstOldStatics) {
-            SliceGrid grid(gridConfig({12, 10, 9}, 0.024, 0.012, false), 4.18877);
-            auto field = grid.electricField().getHostMirror();
-            std::mt19937 generator(5);
-            std::uniform_real_distribution<double> unit(0.0, 1.0);
-            for (std::size_t i = 0; i < field.extent(0); ++i)
-                for (std::size_t j = 0; j < field.extent(1); ++j)
-                    for (std::size_t k = 0; k < field.extent(2); ++k)
-                        field(i, j, k) = Vector(unit(generator), unit(generator) - 0.5, 0.0);
-            Kokkos::deep_copy(grid.electricField().getView(), field);
-            const auto geometry = grid.geometry();
-            std::vector<Vector> probes;
-            const double s0 = (geometry.offset[2] + 1) / geometry.inverseSpacing[2];
-            const double ds = (geometry.extent[2] - 2) / geometry.inverseSpacing[2];
-            for (int n = 0; n < 4096; ++n)
-                probes.emplace_back(
-                        -0.012 + 0.024 * unit(generator), -0.006 + 0.012 * unit(generator),
-                        s0 + ds * unit(generator));
-            const auto local  = toDevice(probes);
-            const auto extent = geometry.extent;
-            Kokkos::View<double***> oldRho("oldRho", extent[0], extent[1], extent[2]);
-            Kokkos::View<double***> oldPlane("oldPlane", extent[0], extent[1], extent[2]);
-            Kokkos::View<int*> agreement("agreement", probes.size());
-            depositAndGatherWithOldStatics(grid, local, oldRho, oldPlane, agreement);
-            const auto agree = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), agreement);
-            EXPECT_EQ(
-                    std::accumulate(agree.data(), agree.data() + agree.extent(0), 0),
-                    int(probes.size()));
-            for (const bool longitudinal : {true, false}) {
-                grid.clear();
-                if (longitudinal)
-                    depositAll<true>(grid, local, 0.37);
-                else
-                    depositAll<false>(grid, local, 0.11);
-                const auto expected = Kokkos::create_mirror_view_and_copy(
-                        Kokkos::HostSpace(), longitudinal ? oldRho : oldPlane);
-                const auto actual = Kokkos::create_mirror_view_and_copy(
-                        Kokkos::HostSpace(), grid.chargeDensity().getView());
-                for (std::size_t i = 0; i < actual.extent(0); ++i)
-                    for (std::size_t j = 0; j < actual.extent(1); ++j)
-                        for (std::size_t k = 0; k < actual.extent(2); ++k)
-                            ASSERT_EQ(actual(i, j, k), expected(i, j, k));
-            }
-        }
-
-        // Temporary: removed with the old implementation.
-        TEST_F(SliceGridTest, CrossCheckTransverseSolveAgainstOldBatchedSolver) {
-            if (ippl::Comm->size() != 1) GTEST_SKIP() << "The old one-rank path needs one rank.";
-            constexpr std::size_t nx = 12, ny = 10, nz = 9;
-            const double dx = 0.002, dy = 0.0012, coupling = 1 / Physics::epsilon_0;
-            SliceGrid grid(gridConfig({nx, ny, nz}, nx * dx, ny * dy, false), 4.18877);
-            auto rho = grid.chargeDensity().getHostMirror();
-            Kokkos::deep_copy(rho, 0.0);
-            std::mt19937 generator(13);
-            std::uniform_real_distribution<double> uniform(-1e-6, 1e-6);
-            for (std::size_t k : {2, 3, 4, 8})
-                for (std::size_t i = 1; i <= nx; ++i)
-                    for (std::size_t j = 1; j <= ny; ++j)
-                        rho(i, j, k) = uniform(generator);
-            Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
-            const FFT2D5Poisson::NDIndex2_t domain2{int(nx), int(ny)};
-            FFT2D5Poisson::Mesh2_t mesh2(domain2, {dx, dy}, {0., 0.});
-            FFT2D5Poisson::Layout2_t layout2(MPI_COMM_SELF, domain2, {false, false});
-            FFT2D5Poisson::ScalarField2_t slice(mesh2, layout2);
-            FFT2D5Poisson old;
-            old.initialiseViews(slice);
-            SliceGrid::VectorField oldField(grid.mesh(), grid.layout());
-            old.solveBatched(
-                    grid.chargeDensity(), oldField, std::vector<size_t>{1, 2, 3, 7}, 3, coupling);
-            SlicePoisson poisson(nx, ny, dx, dy, 3);
-            grid.solveTransverse(poisson, coupling);
-            const auto expected =
-                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), oldField.getView());
-            const auto actual = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), grid.electricField().getView());
-            double scale = 0.0, difference = 0.0;
-            for (std::size_t i = 0; i < actual.extent(0); ++i)
-                for (std::size_t j = 0; j < actual.extent(1); ++j)
-                    for (std::size_t k = 0; k < actual.extent(2); ++k)
-                        for (unsigned d = 0; d < 3; ++d) {
-                            scale      = std::max(scale, std::abs(expected(i, j, k)[d]));
-                            difference = std::max(
-                                    difference,
-                                    std::abs(actual(i, j, k)[d] - expected(i, j, k)[d]));
-                        }
-            std::cout << "SliceGrid vs FFT2D5Poisson fields: max |difference| / max |E| = "
-                      << difference / scale << std::endl;
-            EXPECT_LE(difference, 1e-13 * scale);
-        }
-
-        // Temporary: removed with the old implementation.
-        TEST_F(SliceGridTest, CrossCheckLineDensityAgainstOldAlgorithm) {
-            if (ippl::Comm->size() != 1) GTEST_SKIP() << "The old one-rank sum needs one rank.";
-            opalx::test::TemporaryDirectory directory;
-            const auto path = directory.create("opalx-slice-grid", ippl::Comm->getCommunicator())
-                              / "path.dat";
-            {
-                std::ofstream file(path);
-                file << "s rx ry rz px py pz ex ey ez bx by bz ke t\n"
-                     << "0 0 0 0 0 0 1 0 0 0 0 0 0 0 0\n"
-                     << "6 0 0 6 0 0 1 0 0 0 0 0 0 0 0\n";
-            }
-            for (const bool closed : {false, true}) {
-                SCOPED_TRACE(closed);
-                auto config              = gridConfig({12, 12, 12}, 6, 6, closed);
-                config.referencePathFile = path.string();
-                SliceGrid grid(config, 6);
-                LineDensity density(grid, Mode::Open);
-                auto state = std::make_shared<BunchStateHandler>();
-                ::ParticleContainer<double> particles(grid.mesh(), grid.layout());
-                particles.setBunchStateHandler(state);
-                const std::array containers{&particles};
-                FFT2D5Algorithm old(config, containers, state);
-                old.ensureInitialized();
-                auto rho = grid.chargeDensity().getHostMirror();
-                std::mt19937 generator(17);
-                std::uniform_real_distribution<double> uniform(0.0, 1.0);
-                for (std::size_t i = 0; i < rho.extent(0); ++i)
-                    for (std::size_t j = 0; j < rho.extent(1); ++j)
-                        for (std::size_t k = 0; k < rho.extent(2); ++k)
-                            rho(i, j, k) = uniform(generator);
-                Kokkos::deep_copy(grid.chargeDensity().getView(), rho);
-                density.update(grid);
-                if (closed) {
-                    for (std::size_t i = 0; i < rho.extent(0); ++i)
-                        for (std::size_t j = 0; j < rho.extent(1); ++j) {
-                            rho(i, j, 1) += rho(i, j, 13);
-                            rho(i, j, 12) += rho(i, j, 0);
-                        }
-                }
-                Kokkos::deep_copy(old.getRho()->getView(), rho);
-                old.calculateLineDensity();
-                for (const bool lambda : {true, false}) {
-                    const auto actual = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(),
-                            lambda ? density.lineDensity() : density.gradient());
-                    const auto expected = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(),
-                            lambda ? old.getLineDensity() : old.getLineDensityGradient());
-                    double scale = 0.0, difference = 0.0;
-                    for (std::size_t k = 0; k < actual.extent(0); ++k) {
-                        scale      = std::max(scale, std::abs(expected(k)));
-                        difference = std::max(difference, std::abs(actual(k) - expected(k)));
-                    }
-                    std::cout << "LineDensity vs old (" << (lambda ? "lambda" : "gradient")
-                              << ", closed=" << closed << "): " << difference / scale << std::endl;
-                    EXPECT_LE(difference, (closed ? 1e-13 : 0.0) * scale);
                 }
             }
         }

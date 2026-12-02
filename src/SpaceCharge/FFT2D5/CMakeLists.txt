@@ -1,8 +1,6 @@
 set (_SRCS
     FFT2D5Algorithm.cpp
     ReferencePath.cpp
-    FFT2D5FieldStorage.cpp
-    FFT2D5Poisson.cpp
     SlicePoisson.cpp
     SliceGrid.cpp
     LineDensity.cpp
@@ -11,10 +9,7 @@ set (_SRCS
 
 set (_PRIVATE_HDRS
     FFT2D5Algorithm.h
-    FFT2D5Algorithm.hpp
     ReferencePath.h
-    FFT2D5FieldStorage.h
-    FFT2D5Poisson.h
     SlicePoisson.h
     SliceKernels.h
     SliceGrid.h
