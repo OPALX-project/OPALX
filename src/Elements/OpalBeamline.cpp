@@ -48,14 +48,10 @@ namespace {
     }
 }  // namespace
 
-OpalBeamline::OpalBeamline()
-    : elements_m(), prepared_m(false), referencePathPlacementCompiled_m(false) {}
+OpalBeamline::OpalBeamline() : elements_m(), placed_m(false) {}
 
 OpalBeamline::OpalBeamline(const Vector_t<double, 3>& origin, const Quaternion& rotation)
-    : elements_m(),
-      prepared_m(false),
-      referencePathPlacementCompiled_m(false),
-      coordTransformationTo_m(origin, rotation) {}
+    : elements_m(), placed_m(false), coordTransformationTo_m(origin, rotation) {}
 
 ElementSet OpalBeamline::getElements(const Vector_t<double, 3>& x) {
     ElementSet elementSet;
@@ -63,7 +59,7 @@ ElementSet OpalBeamline::getElements(const Vector_t<double, 3>& x) {
         if (element->isInside(transformToLocalCS(element, x))) elementSet.insert(element);
     };
     // Before placement is final the grid cannot be built; test every element then.
-    if (!elementMapping_m && !referencePathPlacementCompiled_m) {
+    if (!elementMapping_m && !placed_m) {
         for (const auto& element : elements_m)
             selectIfInside(element);
         return elementSet;
@@ -291,13 +287,11 @@ size_t OpalBeamline::applyElementApertures(PartBunch_t& bunch) {
 
 void OpalBeamline::prepareSections() {
     if (elements_m.empty()) {
-        prepared_m = true;
         return;
     }
     elements_m.sort(byFieldStart);
     placeElementsAlongReferencePath();
     elementMapping_m.reset();
-    prepared_m = true;
 }
 
 ElementList OpalBeamline::getElementByType(ElementType type) {
@@ -315,13 +309,13 @@ ElementList OpalBeamline::getElementByType(ElementType type) {
 }
 
 void OpalBeamline::placeElementsAlongReferencePath() {
-    if (referencePathPlacementCompiled_m) {
+    if (placed_m) {
         return;
     }
     // Single PLACE stage: resolve every element's global-to-local transform (6D pose +
     // ELEMEDGE) in one place.
     PlacementResolver::resolve(elements_m, coordTransformationTo_m);
-    referencePathPlacementCompiled_m = true;
+    placed_m = true;
 }
 
 void OpalBeamline::compute3DLattice() { placeElementsAlongReferencePath(); }

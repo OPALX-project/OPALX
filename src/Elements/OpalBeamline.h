@@ -227,8 +227,9 @@ private:
             const std::shared_ptr<ElementBase>& element, const ParticleContainer_t& pc) const;
 
     ElementList elements_m;
-    bool prepared_m;
-    bool referencePathPlacementCompiled_m;
+    /// PlacementResolver::resolve() has run. Placing again would apply the LINE start twice to
+    /// 6D-posed elements.
+    bool placed_m;
     /// Element grid for lookups by position; empty until built.
     std::shared_ptr<const GeneralElementMapping> elementMapping_m;
 
@@ -241,8 +242,7 @@ inline void OpalBeamline::addElement(std::shared_ptr<ElementBase> elptr, PartBun
     elptr->initialise(&bunch);
     elptr->setLineIndex(elements_m.size() + 1);
     elements_m.push_back(std::move(elptr));
-    prepared_m                       = false;
-    referencePathPlacementCompiled_m = false;
+    placed_m = false;
     elementMapping_m.reset();
 }
 
