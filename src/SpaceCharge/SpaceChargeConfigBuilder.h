@@ -15,6 +15,9 @@ namespace opalx::spacecharge {
 
     /**
      * @brief Make the validated space-charge configuration of a RUN from its descriptions.
+     *
+     * TYPE=FFT2D5 gives an FFT2D5Config and requires REFPATHFNAME; every other TYPE gives a
+     * CartesianPIC3DConfig.
      * @param fieldSolver The FIELDSOLVER of the RUN.
      * @param binning The BINNING that FIELDSOLVER BINS names, if any.
      * @param emissionSources The emission sources of all beams (Dirichlet-plane settings).

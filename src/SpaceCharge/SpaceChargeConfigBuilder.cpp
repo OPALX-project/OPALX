@@ -11,6 +11,7 @@
 #include "Structure/FieldSolverCmd.h"
 #include "Utilities/OpalException.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -31,6 +32,8 @@ namespace opalx::spacecharge {
                     return PoissonSolverType::ConjugateGradient;
                 case FieldSolverCmdType::P3M:
                     return PoissonSolverType::P3M;
+                case FieldSolverCmdType::FFT2D5:
+                    break;
             }
             throw OpalException(
                     "SpaceChargeConfigBuilder::build", "Unknown FIELDSOLVER TYPE value.");
@@ -61,6 +64,24 @@ namespace opalx::spacecharge {
             }
             throw OpalException(
                     "SpaceChargeConfigBuilder::build", "Unknown BINNING PARAMETER value.");
+        }
+
+        FFT2D5LongitudinalFieldMode convertFFT2D5Mode(const std::string& name) {
+            if (name == "OPEN") {
+                return FFT2D5LongitudinalFieldMode::Open;
+            }
+            if (name == "CIRCULAR") {
+                return FFT2D5LongitudinalFieldMode::Cylindrical;
+            }
+            if (name == "PLATES") {
+                return FFT2D5LongitudinalFieldMode::Plates;
+            }
+            if (name == "NONE") {
+                return FFT2D5LongitudinalFieldMode::None;
+            }
+            throw OpalException(
+                    "SpaceChargeConfigBuilder::build",
+                    "Unknown FIELDSOLVER PIPEMODE value '" + name + "'.");
         }
 
         std::array<FieldBoundaryCondition, 3> convertBoundaryConditions(
@@ -252,6 +273,58 @@ namespace opalx::spacecharge {
         grid.meshSize                   = meshSize;
         grid.decomposition              = {decomposition[0], decomposition[1], decomposition[2]};
         grid.boundingBoxIncreasePercent = FieldSolverCmd::getBoxIncr(fieldSolver);
+
+        if (solverType == FieldSolverCmdType::FFT2D5) {
+            // Asks IPPL for the rank count only without PARFFTZ, so the default needs no MPI.
+            if (!grid.decomposition[2] && ippl::Comm->size() > 1) {
+                throw OpalException(
+                        "buildSpaceChargeConfig", "Multiple FFT2D5 ranks require PARFFTZ=TRUE.");
+            }
+            const std::string binsName = FieldSolverCmd::getBinsName(fieldSolver);
+            if (binning.has_value() || !(binsName.empty() || binsName == "NONE")) {
+                throw OpalException("buildSpaceChargeConfig", "FFT2D5 does not support BINS.");
+            }
+            const auto boundaries =
+                    convertBoundaryConditions(FieldSolverCmd::constructBCHandler(fieldSolver));
+            if (!std::all_of(boundaries.begin(), boundaries.end(), [](auto boundary) {
+                    return boundary == FieldBoundaryCondition::Open;
+                })) {
+                throw OpalException(
+                        "buildSpaceChargeConfig",
+                        "FFT2D5 transverse Poisson slices are OPEN. Use CLOSEDRING for "
+                        "longitudinal periodicity and PIPEMODE for the longitudinal-field model.");
+            }
+            if (buildDirichletPlaneConfig(emissionSources).enabled()) {
+                throw OpalException(
+                        "SpaceChargeConfigBuilder::build",
+                        "FFT2D5 does not support Dirichlet planes.");
+            }
+            if (loadBalancingPairWeight > 0.0) {
+                throw OpalException(
+                        "buildSpaceChargeConfig",
+                        "LOADBALANCINGPAIRWEIGHT above 0 requires FIELDSOLVER TYPE=P3M.");
+            }
+            FFT2D5Config values;
+            values.referencePathFile = FieldSolverCmd::getRefPathFileName(fieldSolver);
+            if (values.referencePathFile.empty()) {
+                throw OpalException(
+                        "buildSpaceChargeConfig",
+                        "FIELDSOLVER TYPE=FFT2D5 needs REFPATHFNAME, the file of the reference "
+                        "path: this version of OPALX does not write a design path file.");
+            }
+            values.grid = grid;
+            values.longitudinalFieldMode =
+                    convertFFT2D5Mode(FieldSolverCmd::getPipeMode(fieldSolver));
+            values.pipeSizeX             = FieldSolverCmd::getPipeSizeX(fieldSolver);
+            values.pipeSizeY             = FieldSolverCmd::getPipeSizeY(fieldSolver);
+            values.beamRadius            = FieldSolverCmd::getBeamRadius(fieldSolver);
+            values.closedRing            = FieldSolverCmd::getClosedRing(fieldSolver);
+            values.scatterLongitudinally = FieldSolverCmd::getScatterLongitudinally(fieldSolver);
+            values.sliceBatchSize        = FieldSolverCmd::getSliceBatchSize(fieldSolver);
+            SpaceChargeConfig config     = std::move(values);
+            validateSpaceChargeConfig(config);
+            return config;
+        }
 
         CartesianPIC3DConfig values;
         values.grid                       = grid;

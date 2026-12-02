@@ -235,6 +235,20 @@ public:
 
     ~ParticleContainer() {}
 
+    /**
+     * @brief Scratch Cartesian positions, registered on first use, so that a migration by other
+     *        coordinates (FFT2D5 slabs) carries them with every other attribute. Containers that
+     *        never call this allocate nothing.
+     */
+    ippl::ParticleAttrib<ippl::Vector<T, Dim>>& migrationPositions() {
+        if (!migrationPositions_m) {
+            migrationPositions_m = std::make_unique<ippl::ParticleAttrib<ippl::Vector<T, Dim>>>();
+            this->addAttribute(*migrationPositions_m);
+            migrationPositions_m->create(0);
+        }
+        return *migrationPositions_m;
+    }
+
     /// @brief Frame the local particle data is in now.
     const ParticleFrame& frame() const { return containerState_m->frame; }
 
@@ -1054,6 +1068,9 @@ private:
             trafo.rotateBunchTo(Kokkos::subview(this->Pol.getView(), range), n);
         }
     }
+
+    /// Set by the first migrationPositions() call.
+    std::unique_ptr<ippl::ParticleAttrib<ippl::Vector<T, Dim>>> migrationPositions_m;
 
     /// Particle layout without ghost particles; set unless the layout is SpatialOverlap.
     std::unique_ptr<SpatialLayout_t> spatialLayout_m;
