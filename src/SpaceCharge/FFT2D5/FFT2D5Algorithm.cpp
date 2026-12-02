@@ -258,8 +258,13 @@ namespace opalx::spacecharge {
         depositCharge(context);
         solveFields();
         gatherFields(context);
+        // One backend solve per charged slice, summed over ranks, as the tracker reports it.
         SpaceChargeSolveResult result;
-        result.backendSolves = 1;
+        result.backendSolves = static_cast<std::size_t>(workspace().grid.solvedSlices());
+        if (ippl::Comm->size() > 1) {
+            const std::size_t local = result.backendSolves;
+            ippl::Comm->allreduce(local, result.backendSolves, 1, std::plus<std::size_t>());
+        }
         return result;
     }
 

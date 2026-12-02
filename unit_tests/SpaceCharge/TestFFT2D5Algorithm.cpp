@@ -187,7 +187,7 @@ namespace opalx::spacecharge {
                     FFT2D5Algorithm(unbatched, std::array{particles_m.get()}, state_m),
                     OpalException);
             setSource(*particles_m, {}, {Vector(0, 0, 1)});
-            EXPECT_EQ(solver.solve(context()).backendSolves, 1u);
+            EXPECT_EQ(solver.solve(context()).backendSolves, 0u);  // no charged slice
             const std::array<std::uint8_t, 2> twoActive{1, 1};
             EXPECT_THROW((void)solver.solve({twoActive, SpaceChargeStepState()}), OpalException);
             SpaceChargeSolveContext noTimeStep(activity_m, SpaceChargeStepState());
@@ -632,13 +632,14 @@ namespace opalx::spacecharge {
             SpaceChargeStepState step;
             step.timeStep = TimeStep;
             const SpaceChargeSolveContext partial(activity_m, step);
-            EXPECT_EQ(solver.solve(partial).backendSolves, 1u);
+            // Each particle sits halfway between two slice centres and charges both slices.
+            EXPECT_EQ(solver.solve(partial).backendSolves, 4u);
             const auto firstE      = labFields(*particles_m, true),
                        firstB      = labFields(*particles_m, false);
             const auto* allocation = particles_m->E.getView().data();
             Kokkos::deep_copy(particles_m->E.getView(), Vector(123.0));
             Kokkos::deep_copy(particles_m->B.getView(), Vector(456.0));
-            EXPECT_EQ(solver.solve(partial).backendSolves, 1u);
+            EXPECT_EQ(solver.solve(partial).backendSolves, 4u);
             EXPECT_EQ(particles_m->E.getView().data(), allocation);
             const auto e = labFields(*particles_m, true), b = labFields(*particles_m, false);
             for (std::size_t n = 0; n < 2; ++n) {

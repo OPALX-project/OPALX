@@ -92,6 +92,8 @@ namespace opalx::spacecharge {
         [[nodiscard]] std::size_t localSlices() const;
         [[nodiscard]] int firstLocalSlice() const;
         [[nodiscard]] bool closedRing() const { return closedRing_m; }
+        /// Local slices the last solveTransverse() solved.
+        [[nodiscard]] int solvedSlices() const { return writtenCount_m; }
         /// One flag per local plane, ghost planes included: nonzero if the plane may hold charge.
         [[nodiscard]] const IndexView& chargedPlanes() const { return chargedPlanes_m; }
         [[nodiscard]] Mesh& mesh() { return mesh_m; }
