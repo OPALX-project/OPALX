@@ -175,7 +175,9 @@ public:
 
     /**
      * @brief Sort the elements by ELEMEDGE (ties by name), give each its lab placement once
-     *        (PlacementResolver::resolve()) and drop the element grid.
+     *        (PlacementResolver::resolve()) and drop the element grid. A 6D pose (X, Y, Z,
+     *        THETA, PHI, PSI) is composed with the LINE start; an ELEMEDGE element is placed by
+     *        walking the reference path through the sorted elements, turning at each bend.
      */
     void placeElements();
     /**
@@ -191,19 +193,6 @@ public:
     ElementList getElementByType(ElementType);
 
 private:
-    /**
-     * @brief Place ELEMEDGE-positioned elements along the reference path.
-     *
-     * An element placed with `ELEMEDGE` is stored only as a path-length position
-     * `s` (plus an optional roll about the beam axis); its lab-frame pose is not
-     * known until the full lattice is sorted by `s`. This setup-stage pass walks
-     * the sorted elements once, accumulates the running reference-path transform
-     * (including bends), and writes each element's nominal rigid placement
-     * \f$T_i\f$. Elements already fixed in place by a 6D pose (X, Y, Z, THETA,
-     * PHI, PSI) are skipped.
-     */
-    void placeElementsAlongReferencePath();
-
     /**
      * @brief Call @p func for each selected element intersecting each active container, with
      * the container in that element's local frame.
@@ -240,8 +229,7 @@ private:
 };
 
 inline void OpalBeamline::addElement(std::shared_ptr<ElementBase> elptr, PartBunch_t& bunch) {
-    // Placement (both 6D-pose and ELEMEDGE) is resolved later, in one pass, by
-    // placeElementsAlongReferencePath() during placeElements().
+    // Placement (both 6D-pose and ELEMEDGE) is resolved later, in one pass, by placeElements().
     elptr->initialise(&bunch);
     elptr->setLineIndex(elements_m.size() + 1);
     elements_m.push_back(std::move(elptr));

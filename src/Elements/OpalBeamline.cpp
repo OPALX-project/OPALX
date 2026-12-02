@@ -290,7 +290,11 @@ void OpalBeamline::placeElements() {
         return;
     }
     elements_m.sort(byFieldStart);
-    placeElementsAlongReferencePath();
+    if (!placed_m) {
+        // Resolve every element's lab-to-entrance transform (6D pose and ELEMEDGE) at once.
+        PlacementResolver::resolve(elements_m, coordTransformationTo_m);
+        placed_m = true;
+    }
     elementMapping_m.reset();
 }
 
@@ -306,16 +310,6 @@ ElementList OpalBeamline::getElementByType(ElementType type) {
         }
     }
     return elements_of_requested_type;
-}
-
-void OpalBeamline::placeElementsAlongReferencePath() {
-    if (placed_m) {
-        return;
-    }
-    // Single PLACE stage: resolve every element's global-to-local transform (6D pose +
-    // ELEMEDGE) in one place.
-    PlacementResolver::resolve(elements_m, coordTransformationTo_m);
-    placed_m = true;
 }
 
 void OpalBeamline::save3DLattice(const std::string& inputBasename, const bool append) {
