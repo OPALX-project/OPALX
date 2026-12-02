@@ -210,7 +210,7 @@ TEST_F(SolenoidPlacementTest, LatticeExportsUseFieldMapEdgesAndSolenoidMeshType)
     } catch (...) {
         FAIL() << "non-OPAL exception";
     }
-    ASSERT_NO_THROW(beamline.compute3DLattice());
+    ASSERT_NO_THROW(beamline.placeElements());
     beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
 
     const auto elements = beamline.getElements();
@@ -333,7 +333,7 @@ TEST_F(SolenoidPlacementTest, DriftMeshesAsBlueCylinderUsingFirstNonDriftReferen
     OpalBeamline beamline;
     beamline.addElement(drift, *bunch);
     beamline.addElement(solenoid, *bunch);
-    beamline.compute3DLattice();
+    beamline.placeElements();
     beamline.save3DLattice(testStem_, false);
 
     std::ifstream py(outputPath("_ElementPositions.py"));
@@ -354,7 +354,7 @@ TEST_F(SolenoidPlacementTest, QuadrupoleMeshesAsPoleBodyRatherThanGenericCylinde
     auto bunch = makeBunch(0);
     OpalBeamline beamline;
     beamline.addElement(quadrupole, *bunch);
-    beamline.compute3DLattice();
+    beamline.placeElements();
     beamline.save3DLattice(testStem_, false);
 
     std::ifstream py(outputPath("_ElementPositions.py"));

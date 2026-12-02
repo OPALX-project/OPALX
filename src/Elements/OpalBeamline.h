@@ -173,8 +173,11 @@ public:
      */
     void addElement(std::shared_ptr<ElementBase> element, PartBunch_t& bunch);
 
-    void prepareSections();
-    void compute3DLattice();
+    /**
+     * @brief Sort the elements by ELEMEDGE (ties by name), give each its lab placement once
+     *        (PlacementResolver::resolve()) and drop the element grid.
+     */
+    void placeElements();
     /**
      * @brief Write the element positions to data/<inputBasename>_ElementPositions.txt and the
      *        element meshes to data/<inputBasename>_ElementPositions.py (rank 0 only).
@@ -238,7 +241,7 @@ private:
 
 inline void OpalBeamline::addElement(std::shared_ptr<ElementBase> elptr, PartBunch_t& bunch) {
     // Placement (both 6D-pose and ELEMEDGE) is resolved later, in one pass, by
-    // placeElementsAlongReferencePath() during prepareSections().
+    // placeElementsAlongReferencePath() during placeElements().
     elptr->initialise(&bunch);
     elptr->setLineIndex(elements_m.size() + 1);
     elements_m.push_back(std::move(elptr));

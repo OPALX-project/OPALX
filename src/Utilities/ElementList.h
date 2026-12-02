@@ -25,7 +25,7 @@
 class ElementBase;
 
 /// The tracking-side list of placed beamline elements. Membership order is the s-sorted
-/// order established by OpalBeamline::prepareSections().
+/// order established by OpalBeamline::placeElements().
 using ElementList = std::list<std::shared_ptr<ElementBase>>;
 
 #endif  // OPALX_ElementList_HH

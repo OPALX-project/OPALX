@@ -285,7 +285,7 @@ size_t OpalBeamline::applyElementApertures(PartBunch_t& bunch) {
     return globalMarked;
 }
 
-void OpalBeamline::prepareSections() {
+void OpalBeamline::placeElements() {
     if (elements_m.empty()) {
         return;
     }
@@ -318,12 +318,10 @@ void OpalBeamline::placeElementsAlongReferencePath() {
     placed_m = true;
 }
 
-void OpalBeamline::compute3DLattice() { placeElementsAlongReferencePath(); }
-
 void OpalBeamline::save3DLattice(const std::string& inputBasename, const bool append) {
     if (ippl::Comm->rank() != 0) return;
 
-    // Write elements in s-sorted order (the order prepareSections established). This is stable
+    // Write elements in s-sorted order (the order placeElements established). This is stable
     // for 6D-posed elements too, unlike the former application-order sort.
     elements_m.sort(byFieldStart);
 

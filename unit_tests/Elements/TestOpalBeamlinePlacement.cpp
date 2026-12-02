@@ -150,7 +150,7 @@ TEST_F(OpalBeamlinePlacementTest, LocalFramesIncludeTheMisalignment) {
 
 TEST_F(OpalBeamlinePlacementTest, PrepareSectionsComposes6DPoseWithLabFrame) {
     // Mode A (6D pose): the element records its global-to-local pose but stays unpositioned;
-    // prepareSections() composes it with the lab frame in one place (no ELEMEDGE set).
+    // placeElements() composes it with the lab frame in one place (no ELEMEDGE set).
     OpalBeamline beamline(Vector3(0.0, 0.0, 5.0), Quaternion());
     auto drift = std::make_shared<Drift>("D3");
     drift->getGeometry().setElementLength(0.4);
@@ -162,7 +162,7 @@ TEST_F(OpalBeamlinePlacementTest, PrepareSectionsComposes6DPoseWithLabFrame) {
 
     auto bunch = makeBunch(0);
     beamline.addElement(drift, *bunch);
-    beamline.prepareSections();
+    beamline.placeElements();
 
     const auto component = *beamline.getElements().begin();
     expectVectorNear(beamline.getCSTrafoLab2Local(component).getOrigin(), expected.getOrigin());
@@ -177,7 +177,7 @@ TEST_F(OpalBeamlinePlacementTest, PrepareSectionsCompilesElementPositionIntoNomi
     OpalBeamline beamline;
     beamline.addElement(drift, *bunch);
 
-    beamline.prepareSections();
+    beamline.placeElements();
 
     const auto elements = beamline.getElements();
     ASSERT_EQ(elements.size(), 1u);
@@ -198,7 +198,7 @@ TEST_F(OpalBeamlinePlacementTest, BeamlineOwnsPlacedElementAssemblySnapshot) {
     auto bunch = makeBunch(0);
     OpalBeamline beamline;
     beamline.addElement(drift, *bunch);
-    beamline.prepareSections();
+    beamline.placeElements();
 
     const auto elements = beamline.getElements();
     ASSERT_EQ(elements.size(), 1u);
@@ -233,7 +233,7 @@ TEST_F(OpalBeamlinePlacementTest, SequentialBendThenDriftChainWithoutGap) {
     OpalBeamline beamline;
     beamline.addElement(bend, *bunch);
     beamline.addElement(drift, *bunch);
-    beamline.prepareSections();
+    beamline.placeElements();
 
     std::shared_ptr<ElementBase> placedBend, placedDrift;
     for (const auto& comp : beamline.getElements()) {
@@ -273,7 +273,7 @@ TEST_F(OpalBeamlinePlacementTest, CurvedMultipoleTIsFramedLikeAnSBend) {
         auto beamline = std::make_shared<OpalBeamline>();
         beamline->addElement(magnet, *bunch);
         beamline->addElement(drift, *bunch);
-        beamline->prepareSections();
+        beamline->placeElements();
 
         std::shared_ptr<ElementBase> placedMagnet, placedDrift;
         for (const auto& comp : beamline->getElements()) {
@@ -322,7 +322,7 @@ TEST_F(OpalBeamlinePlacementTest, ModeAStoresEntranceFrameVerbatim) {
     auto bunch = makeBunch(0);
     OpalBeamline beamline;
     beamline.addElement(bend, *bunch);
-    beamline.prepareSections();
+    beamline.placeElements();
 
     const auto placed = *beamline.getElements().begin();
     expectTrafoNear(beamline.getCSTrafoLab2Local(placed), entrancePose);
@@ -342,7 +342,7 @@ TEST_F(OpalBeamlinePlacementTest, SBendModeAMatchesModeB) {
     auto bunchB = makeBunch(0);
     OpalBeamline beamlineB;
     beamlineB.addElement(bendB, *bunchB);
-    beamlineB.prepareSections();
+    beamlineB.placeElements();
     const CoordinateSystemTrafo frameB =
             beamlineB.getCSTrafoLab2Local(*beamlineB.getElements().begin());
 
@@ -353,7 +353,7 @@ TEST_F(OpalBeamlinePlacementTest, SBendModeAMatchesModeB) {
     auto bunchA = makeBunch(0);
     OpalBeamline beamlineA;
     beamlineA.addElement(bendA, *bunchA);
-    beamlineA.prepareSections();
+    beamlineA.placeElements();
     const CoordinateSystemTrafo frameA =
             beamlineA.getCSTrafoLab2Local(*beamlineA.getElements().begin());
 
@@ -371,7 +371,7 @@ TEST_F(OpalBeamlinePlacementTest, RBendModeAMatchesModeB) {
     auto bunchB = makeBunch(0);
     OpalBeamline beamlineB;
     beamlineB.addElement(bendB, *bunchB);
-    beamlineB.prepareSections();
+    beamlineB.placeElements();
     const CoordinateSystemTrafo frameB =
             beamlineB.getCSTrafoLab2Local(*beamlineB.getElements().begin());
 
@@ -381,7 +381,7 @@ TEST_F(OpalBeamlinePlacementTest, RBendModeAMatchesModeB) {
     auto bunchA = makeBunch(0);
     OpalBeamline beamlineA;
     beamlineA.addElement(bendA, *bunchA);
-    beamlineA.prepareSections();
+    beamlineA.placeElements();
     const CoordinateSystemTrafo frameA =
             beamlineA.getCSTrafoLab2Local(*beamlineA.getElements().begin());
 
@@ -438,7 +438,7 @@ TEST_F(OpalBeamlinePlacementTest, RejectsMixedPlacementConventions) {
     beamline.addElement(poseBend, *bunch);
     beamline.addElement(edgeDrift, *bunch);
 
-    EXPECT_THROW(beamline.prepareSections(), OpalException);
+    EXPECT_THROW(beamline.placeElements(), OpalException);
 }
 
 TEST_F(OpalBeamlinePlacementTest, AcceptsUniform6DPoseAcrossMultipleElements) {
@@ -457,5 +457,5 @@ TEST_F(OpalBeamlinePlacementTest, AcceptsUniform6DPoseAcrossMultipleElements) {
     beamline.addElement(d1, *bunch);
     beamline.addElement(d2, *bunch);
 
-    EXPECT_NO_THROW(beamline.prepareSections());
+    EXPECT_NO_THROW(beamline.placeElements());
 }

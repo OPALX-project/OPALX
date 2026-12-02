@@ -359,7 +359,7 @@ TEST_F(ExternalFieldRayTrackerTest, RayTrackerResolvesThinSupportForEachMomentum
     field->setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector_t<double, 3>(0.0), Quaternion()));
     field->fixPosition();
     beamline.addElement(field, *bunch);
-    beamline.prepareSections();
+    beamline.placeElements();
     beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
     PartData reference(1.0, 9.382720813e8, 1.0e6);
     for (const std::string method : {"BORIS", "RK4", "DOP853"}) {
@@ -415,7 +415,7 @@ TEST_F(ExternalFieldRayTrackerTest, MembershipReusePreservesUncachedSubstepsExac
         field->fixPosition();
         beamline.addElement(field, *bunch);
     }
-    beamline.prepareSections();
+    beamline.placeElements();
     beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
     PartData particle(1.0, 9.382720813e8, 1.0e6);
     for (const std::string method : {"BORIS", "RK4", "DOP853"}) {
@@ -467,7 +467,7 @@ TEST_F(ExternalFieldRayTrackerTest, RayTrackerSumsOverlappingSupportsAcrossBound
         field->fixPosition();
         beamline.addElement(field, *bunch);
     }
-    beamline.prepareSections();
+    beamline.placeElements();
     beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
     PartData reference(1.0, 9.382720813e8, 1.0e6);
     for (const std::string method : {"BORIS", "RK4", "DOP853"}) {

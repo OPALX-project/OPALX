@@ -64,7 +64,7 @@ namespace {
                     CoordinateSystemTrafo(Vector({0.0, 0.0, 0.2}), Quaternion()));
             quadrupole_m->fixPosition();
             beamline_m.addElement(quadrupole_m, *bunch_m);
-            beamline_m.prepareSections();
+            beamline_m.placeElements();
             beamline_m.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
         }
 

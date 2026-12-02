@@ -395,8 +395,7 @@ namespace opalx::run {
             }
 
             // Sorts the elements by starting position and places them.
-            beamline.prepareSections();
-            beamline.compute3DLattice();
+            beamline.placeElements();
 
             beamline.save3DLattice(context.inputBasename, context.openMode == "APPEND");
             beamline.save3DInput(context.inputFileName, context.inputBasename);

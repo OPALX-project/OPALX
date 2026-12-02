@@ -104,7 +104,7 @@ TEST_F(TrackReferenceStepTest, BeamlineTrialsDoNotWriteMonitors) {
     monitor->setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector(0), Quaternion()));
     monitor->fixPosition();
     lattice.addElement(monitor, bunch);
-    lattice.prepareSections();
+    lattice.placeElements();
     lattice.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
     auto* stored = dynamic_cast<CountingMonitor*>(lattice.getElements().begin()->get());
     ASSERT_NE(stored, nullptr);
@@ -154,7 +154,7 @@ TEST_F(TrackReferenceStepTest, LineOrderMakesReferenceFieldSumsIndependentOfAddr
             magnet.setCSTrafoGlobal2Local(CoordinateSystemTrafo());
             magnet.fixPosition();
         }
-        lattice.prepareSections();
+        lattice.placeElements();
         lattice.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
         Vector electric(0.), magnetic(0.);
         lattice.applyOnHost(start.position, 0., electric, magnetic);
@@ -189,7 +189,7 @@ TEST_F(TrackReferenceStepTest, MisalignmentMovesTheElementForBunchAndReference) 
     quad->fixPosition();
     OpalBeamline lattice;
     lattice.addElement(quad, bunch);
-    lattice.prepareSections();
+    lattice.placeElements();
     lattice.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
     const CoordinateSystemTrafo misaligned =
             quad->getMisalignment() * quad->getCSTrafoGlobal2Local();

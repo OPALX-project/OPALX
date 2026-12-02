@@ -142,7 +142,7 @@ TEST_F(ReferenceTracerTest, LengthCheckUsesTheFieldExtent) {
             CoordinateSystemTrafo(Vector_t<double, 3>(0.0), Quaternion()));
     component->fixPosition();
     add(beamline, component);
-    beamline.prepareSections();
+    beamline.placeElements();
     beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
 
     // About 0.2 mm per step at beta gamma = 1: ten steps fit into the 0.1 m field extent.
@@ -164,7 +164,7 @@ TEST_F(ReferenceTracerTest, ReachCheckStopsWhenAParallelBranchWouldDeleteTheRefe
         branch->setAperture(ApertureType::RECTANGULAR, {0.05, 0.05});
         if (branchReach > 0.0) branch->setReach(branchReach);
         add(beamline, branch);
-        beamline.prepareSections();
+        beamline.placeElements();
         beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
         ReferenceTracer tracer(
                 reference_m, beamline, schedule(1.0e-11, 0.7, 512), 1.0e-11, /*autoPhase=*/0);
@@ -178,7 +178,7 @@ TEST_F(ReferenceTracerTest, ReachCheckStopsWhenAParallelBranchWouldDeleteTheRefe
 TEST_F(ReferenceTracerTest, EndsWhenTheReferenceLeavesTheLattice) {
     OpalBeamline beamline;
     add(beamline, makeQuadrupole("Q", 0.0, 0.5));
-    beamline.prepareSections();
+    beamline.placeElements();
     beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
 
     // Without ZSTOP and with a large step budget the pass still ends just after the element.

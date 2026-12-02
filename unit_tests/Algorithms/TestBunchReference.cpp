@@ -149,7 +149,7 @@ namespace {
         drift->setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector(0.0), Quaternion()));
         drift->fixPosition();
         beamline_m.addElement(drift, *bunch_m);
-        beamline_m.prepareSections();
+        beamline_m.placeElements();
         beamline_m.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
 
         // The reference sits at the origin of its frame and moves obliquely, with the reference

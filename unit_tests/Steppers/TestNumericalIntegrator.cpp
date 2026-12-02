@@ -128,7 +128,7 @@ namespace {
                     CoordinateSystemTrafo(Vector(0.0, 0.0, z0), Quaternion()));
             element->fixPosition();
             beamline_m.addElement(element, *bunch_m);
-            beamline_m.prepareSections();
+            beamline_m.placeElements();
             beamline_m.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
         }
 
