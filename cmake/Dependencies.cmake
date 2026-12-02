@@ -145,8 +145,6 @@ endforeach()
 
 
 FetchContent_MakeAvailable(IPPL)
-include(IPPLMigrationPatch)
-opalx_prepare_ippl_migration("${IPPL_SOURCE_DIR}")
 set(FETCHCONTENT_UPDATES_DISCONNECTED "${_opalx_fetchcontent_updates_disconnected}")
 message(STATUS "IPPL fetched ref: ${_opalx_ippl_fetch_ref}")
 message(STATUS "IPPL include path: ${IPPL_SOURCE_DIR}/src")

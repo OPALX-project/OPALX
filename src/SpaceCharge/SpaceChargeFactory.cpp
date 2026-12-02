@@ -34,7 +34,6 @@ namespace opalx::spacecharge {
         static_assert(
                 std::variant_size_v<SpaceChargeConfig> == 2, "Add construction for this algorithm");
         std::unique_ptr<SpaceChargeAlgorithm> algorithm;
-        const bool fft2d5 = std::holds_alternative<FFT2D5Config>(config);
         if (auto* selected = std::get_if<CartesianPIC3DConfig>(&config)) {
             if (selected->backend == PoissonSolverType::ConjugateGradient) {
                 throw OpalException(
@@ -49,12 +48,6 @@ namespace opalx::spacecharge {
         } else {
             algorithm = std::make_unique<FFT2D5Algorithm>(
                     std::get<FFT2D5Config>(std::move(config)), particles, bunchState);
-        }
-        for (auto* container : particles) {
-            // FFT2D5 avoids the host RMA count path. Other solvers keep the
-            // default exchange, including when reconfiguring a container.
-            container->getPL().setCountExchangeMode(
-                    fft2d5 ? ippl::CountExchange::Alltoall : ippl::CountExchange::RMA);
         }
         return std::make_unique<SpaceChargeSolver>(std::move(algorithm), particles.size());
     }

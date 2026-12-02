@@ -283,10 +283,6 @@ namespace {
 
     TEST_F(MultiContainerPartBunchTest, SpaceChargeFactoryConstructsConfiguredCartesianAlgorithm) {
         using namespace opalx::spacecharge;
-        // Reconfiguring a different solver must restore its default count exchange.
-        for (const auto& pc : bunch->getParticleContainers()) {
-            pc->getPL().setCountExchangeMode(ippl::CountExchange::Alltoall);
-        }
         CartesianPIC3DConfig values;
         values.backend                         = PoissonSolverType::PeriodicFFT;
         values.grid.meshSize                   = storageConfig.meshSize;
@@ -299,9 +295,6 @@ namespace {
 
         auto solver = makeSpaceChargeSolver(std::move(config), *bunch, dataSink.get());
         EXPECT_NE(solver, nullptr);
-        for (const auto& pc : bunch->getParticleContainers()) {
-            EXPECT_EQ(pc->getPL().getCountExchangeMode(), ippl::CountExchange::RMA);
-        }
     }
 
     TEST_F(MultiContainerPartBunchTest, SpaceChargeFactoryDefersFFT2D5Initialization) {
@@ -311,9 +304,6 @@ namespace {
         auto solver = makeSpaceChargeSolver(SpaceChargeConfig(values), *bunch, nullptr);
 
         ASSERT_NE(solver, nullptr);
-        for (const auto& pc : bunch->getParticleContainers()) {
-            EXPECT_EQ(pc->getPL().getCountExchangeMode(), ippl::CountExchange::Alltoall);
-        }
         EXPECT_EQ(solver->backendSolveCount(), 0u);
         EXPECT_EQ(solver->redistributionCount(), 0u);
     }
