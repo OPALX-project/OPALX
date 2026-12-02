@@ -29,6 +29,10 @@ All 22 frozen input/data hashes match across the compared campaigns. These are
 short single-run/node measurements, including startup; no repeated-run
 uncertainty or new long-term NAFF convergence is established.
 
+The CSV files, `source-files.sha256` and the figure record the FFT2D5 solver of this
+checkpoint. The solver was restructured afterwards (`src/SpaceCharge/FFT2D5/`, see
+`unit_tests/SpaceCharge/README.md`); its timers and tests differ from those named here.
+
 Matched one-GPU runs with extra profiling disabled changed from **1061.56 to
 320.23 s/nominal turn: 3.315x faster, 69.83% less time**. The broader starting
 run used two GPUs and 1207.15 s/turn, so its 3.770x wall-time comparison also
@@ -95,8 +99,8 @@ applies `cmake/patches/ippl-migration.patch` to the fetched IPPL during configur
 apply that patch to a separate IPPL checkout at the recorded commit and select it with
 `-DFETCHCONTENT_SOURCE_DIR_IPPL=/path/to/ippl-prab`.
 
-For tests, build/run `TestFFT2D5Algorithm`, `TestFFT2D5Numerics`,
-`TestFFT2D5Parallel`, `TestFFT2D5PlanCache`, `TestEnge`, `TestAsymmetricEnge`,
+For tests, build/run `TestSlicePoisson`, `TestReferencePath`, `TestSliceGrid`,
+`TestFFT2D5Algorithm`, `TestFFT2D5Parallel`, `TestEnge`, `TestAsymmetricEnge`,
 `TestScalingFFAMagnet`, `TestMarkOutsideAperture`, `TestExternalFieldTiming`,
 `TestTrackingTiming`, `TestParticleContainer`, `TestMultiContainerPartBunch`,
 `TestMonitor`, `TestPassiveRingProbe` and `TestDeviceExternalField` as relevant.
