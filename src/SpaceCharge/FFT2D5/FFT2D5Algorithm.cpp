@@ -224,9 +224,13 @@ namespace opalx::spacecharge {
     void FFT2D5Algorithm::initialize() {
         if (initialized()) return;
         ScopedTimer timer(timers_m[Initialize]);
-        workspace_m = std::make_unique<Workspace>(config_m);
-        *ippl::Info << "FFT2D5: --2D5BatchSize " << config_m.sliceBatchSize
-                    << " (independent transverse slices)" << endl;
+        workspace_m       = std::make_unique<Workspace>(config_m);
+        const auto& cells = workspace_m->grid.cells();
+        Inform m("FFT2D5Algorithm");
+        m << (config_m.closedRing ? "closed" : "open") << " reference path of "
+          << workspace_m->path.length() << " m in " << workspace_m->path.view().segments
+          << " segments, grid " << cells[0] << " x " << cells[1] << " x " << cells[2]
+          << " cells, --2D5BatchSize " << config_m.sliceBatchSize << endl;
     }
 
     FFT2D5Algorithm::Workspace& FFT2D5Algorithm::workspace() const {
