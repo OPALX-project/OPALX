@@ -43,7 +43,8 @@ OpalBend::OpalBend(const char* name, const char* help) : OpalElement(SIZE, name,
     itsAttr[HGAP]  = Attributes::makeReal(
             "HGAP",
             "Half gap height of the magnet (m). Scales the fringe field and sets the "
-             "vertical half aperture",
+             "vertical half aperture. 0 gives a hard-edge field; only an explicit APERTURE "
+             "then removes particles",
             0.0);
     itsAttr[FINT]     = Attributes::makeReal("FINT", "Field integral (no dimension)", 0.5);
     itsAttr[SLICES]   = Attributes::makeReal("SLICES", "Number of slices to use", 1.0);

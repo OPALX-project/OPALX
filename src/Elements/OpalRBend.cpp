@@ -148,19 +148,22 @@ void OpalRBend::fill(RBend& element, const ObjectValues& values, double p0) {
                         + ": APERTURE and HAPERT cannot both be given. APERTURE sets both "
                           "half-apertures, HAPERT only the horizontal one.");
     }
-    if ((hasApert || hasHapert) && hgap <= 0.0) {
+    // HGAP = 0 means a hard-edge field, not a chamber of zero height. An explicit APERTURE then
+    // gives both half-apertures on its own. HAPERT gives only the horizontal one and still
+    // needs a positive HGAP for the vertical one.
+    if (hasHapert && hgap <= 0.0) {
         throw OpalException(
                 "OpalRBend::build",
                 values.getName()
-                        + ": HAPERT/APERTURE requires a positive HGAP; the vertical aperture "
-                          "is the half gap.");
+                        + ": HAPERT requires a positive HGAP; the vertical aperture is the half "
+                          "gap.");
     }
     if (hasHapert && hapert <= 0.0) {
         throw OpalException("OpalRBend::build", values.getName() + ": HAPERT must be positive.");
     }
 
     auto aperture = element.getAperture();
-    if (hasApert) {
+    if (hasApert && hgap > 0.0) {
         // Keep the input's own shape and half-widths, but the chamber cannot be taller than
         // the poles it sits between. Equality is fine: flush with the pole faces.
         if (aperture.second[1] > hgap) {

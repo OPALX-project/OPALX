@@ -33,7 +33,8 @@
 
 // The transverse aperture of a bend is bounded vertically by the pole gap (HGAP) and
 // horizontally by HAPERT or by APERTURE. HAPERT and APERTURE are mutually exclusive, and
-// neither works without a positive HGAP.
+// HAPERT needs a positive HGAP. A hard-edge bend (HGAP = 0) takes an explicit APERTURE as
+// given.
 
 namespace {
 
@@ -170,7 +171,7 @@ TEST_P(TestOpalBend, ApertureAndHapertTogetherThrow) {
     EXPECT_THROW(makeBend(GetParam(), spec), OpalException);
 }
 
-TEST_P(TestOpalBend, ScrapingWithoutAPositiveHgapThrows) {
+TEST_P(TestOpalBend, HapertWithoutAPositiveHgapThrows) {
     BendSpec hapertNoHgap;
     hapertNoHgap.hapert = 0.15;
     EXPECT_THROW(makeBend(GetParam(), hapertNoHgap), OpalException);
@@ -179,15 +180,24 @@ TEST_P(TestOpalBend, ScrapingWithoutAPositiveHgapThrows) {
     hapertZeroHgap.hgap   = 0.0;
     hapertZeroHgap.hapert = 0.15;
     EXPECT_THROW(makeBend(GetParam(), hapertZeroHgap), OpalException);
+}
 
+TEST_P(TestOpalBend, HardEdgeTakesAnExplicitApertureAsGiven) {
+    // No pole gap to compare with: the vertical half-width may be anything.
     BendSpec apertureNoHgap;
     apertureNoHgap.aperture = "RECTANGLE(0.3,0.04)";
-    EXPECT_THROW(makeBend(GetParam(), apertureNoHgap), OpalException);
+    expectAperture(makeBend(GetParam(), apertureNoHgap), ApertureType::RECTANGULAR, {.15, .02});
 
     BendSpec apertureZeroHgap;
     apertureZeroHgap.hgap     = 0.0;
-    apertureZeroHgap.aperture = "RECTANGLE(0.3,0.04)";
-    EXPECT_THROW(makeBend(GetParam(), apertureZeroHgap), OpalException);
+    apertureZeroHgap.aperture = "ELLIPSE(0.3,0.5)";
+    expectAperture(makeBend(GetParam(), apertureZeroHgap), ApertureType::ELLIPTICAL, {.15, .25});
+}
+
+TEST_P(TestOpalBend, NegativeHgapThrows) {
+    BendSpec spec;
+    spec.hgap = -0.01;
+    EXPECT_THROW(makeBend(GetParam(), spec), OpalException);
 }
 
 TEST_P(TestOpalBend, ExplicitZeroHapertThrows) {
@@ -199,8 +209,7 @@ TEST_P(TestOpalBend, ExplicitZeroHapertThrows) {
 }
 
 TEST_P(TestOpalBend, HardEdgeWithoutScrapingStillWorks) {
-    // HGAP = 0 means "no fringe modelled". It is only an error together with HAPERT or
-    // APERTURE; on its own it must leave the bend unrestricted.
+    // HGAP = 0 means "no fringe modelled"; on its own it leaves the bend unrestricted.
     BendSpec spec;
     spec.hgap = 0.0;
     expectAperture(makeBend(GetParam(), spec), ApertureType::ELLIPTICAL, {1e6, 1e6});
