@@ -41,65 +41,8 @@ StepSizeConfig& StepSizeConfig::advanceToPos(double spos) {
     return *this;
 }
 
-StepSizeConfig& StepSizeConfig::advanceToIndex(std::size_t index) {
-    if (index > configurations_m.size()) {
-        throw OpalException(
-                "StepSizeConfig::advanceToIndex", "configuration index is out of range");
-    }
-    it_m = configurations_m.begin();
-    std::advance(it_m, static_cast<container_t::difference_type>(index));
-    return *this;
-}
-
-StepSizeConfig& StepSizeConfig::advanceToResumePosition(const ResumePosition& position) {
-    advanceToIndex(position.segment);
-
-    if (reachedEnd()) {
-        if (position.stepsCompletedInSegment != 0) {
-            throw OpalException(
-                    "StepSizeConfig::advanceToResumePosition",
-                    "checkpoint has a nonzero step offset at the end of the tracking schedule");
-        }
-        return *this;
-    }
-
-    if (position.stepsCompletedInSegment >= getNumSteps()) {
-        throw OpalException(
-                "StepSizeConfig::advanceToResumePosition",
-                "checkpoint step offset is outside the selected tracking segment");
-    }
-
-    return *this;
-}
-
-void StepSizeConfig::resumeFromCheckpoint(
-        const ResumePosition& position, double checkpointDt, unsigned long long globalStep) {
-    Inform m("StepSizeConfig::resumeFromCheckpoint");
-    advanceToResumePosition(position);
-    if (!reachedEnd()) {
-        const double configuredDt = getdT();
-        const double tolerance    = 100.0 * std::numeric_limits<double>::epsilon()
-                                 * std::max(
-                                         {std::abs(configuredDt), std::abs(checkpointDt),
-                                          std::numeric_limits<double>::min()});
-        if (std::abs(configuredDt - checkpointDt) > tolerance) {
-            throw OpalException(
-                    "StepSizeConfig::resumeFromCheckpoint",
-                    "restart input changes the time-step schedule at the checkpointed global "
-                    "step");
-        }
-    }
-    m << level2 << "Restart global step " << globalStep << " resumes step-size "
-      << "segment " << position.segment << " with " << position.stepsCompletedInSegment
-      << " completed steps in that segment." << endl;
-}
-
 bool StepSizeConfig::isLastSegment() const {
     return it_m != configurations_m.end() && std::next(it_m) == configurations_m.end();
-}
-
-std::size_t StepSizeConfig::getCurrentIndex() {
-    return static_cast<std::size_t>(std::distance(configurations_m.begin(), it_m));
 }
 
 StepSizeConfig& StepSizeConfig::operator++() {

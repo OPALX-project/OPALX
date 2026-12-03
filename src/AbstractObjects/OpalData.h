@@ -43,9 +43,6 @@ public:
 
     ~OpalData();
 
-    /// Enum for writing to files
-    enum class OpenMode : unsigned short { UNDEFINED, WRITE, APPEND };
-
     /// Apply a function to all objects.
     //  Loop over the directory and apply the given functor object to each
     //  object in turn.
@@ -141,12 +138,6 @@ public:
     /// Number of RUN commands executed so far in this input.
     int numberOfRuns = 0;
 
-    /// true if we do a restart run
-    bool inRestartRun();
-
-    /// set OPAL in restart mode
-    void setRestartRun(const bool& value = true);
-
     /// get the name of the the additional data directory
     std::string getAuxiliaryOutputDirectory() const;
 
@@ -158,15 +149,6 @@ public:
 
     /// store opals input filename
     void storeInputFn(const std::string& fn);
-
-    /// get opals restart h5 format filename
-    std::string getRestartFileName();
-
-    /// store opals restart h5 format filename
-    void setRestartFileName(std::string s);
-
-    void setOpenMode(OpenMode openMode);
-    OpenMode getOpenMode() const;
 
     void storeArguments(int argc, char* argv[]);
     std::vector<std::string> getArguments();

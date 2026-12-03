@@ -20,5 +20,4 @@
 //
 #include "StatBaseWriter.h"
 
-StatBaseWriter::StatBaseWriter(const std::string& fname, bool restart)
-    : SDDSWriter(fname, restart) {}
+StatBaseWriter::StatBaseWriter(const std::string& fname, bool append) : SDDSWriter(fname, append) {}

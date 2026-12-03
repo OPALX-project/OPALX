@@ -76,12 +76,6 @@ public:
             const std::string& inputBasename, size_t numContainers, size_t index);
 
     /**
-     * Remove diagnostic output beyond the restored checkpoint before appending a continuation.
-     * HDF5 is rewound by time, statistics by per-container path position.
-     */
-    void rewindToCheckpoint(PartBunch_t& beam);
-
-    /**
      * @brief The outputs due at global step @p step: a dump or the rank load at the last step
      *        of every cycle of its frequency, the step line at every multiple of STEPINFOFREQ.
      */

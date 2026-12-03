@@ -37,9 +37,8 @@
 extern Inform* gmsg;
 
 CavityAutophaser::CavityAutophaser(
-        const PartData& ref, std::shared_ptr<ElementBase> cavity, int numRefinements,
-        CavityPhases* phases)
-    : itsReference_m(ref), itsCavity_m(cavity), numRefinements_m(numRefinements), phases_m(phases) {
+        const PartData& ref, std::shared_ptr<ElementBase> cavity, int numRefinements)
+    : itsReference_m(ref), itsCavity_m(cavity), numRefinements_m(numRefinements) {
     double zbegin = 0.0, zend = 0.0;
     cavity->getFieldExtent(zbegin, zend);
     initialR_m = Vector_t<double, 3>(0, 0, zbegin);
@@ -75,7 +74,6 @@ double CavityAutophaser::getPhaseAtMaxEnergy(
         element->setAutophaseVeto();
 
         originalPhase += optimizedPhase;
-        if (phases_m) phases_m->emplace_back(itsCavity_m->getName(), originalPhase);
 
         apVeto  = true;
         isDCGun = true;
@@ -145,8 +143,6 @@ double CavityAutophaser::getPhaseAtMaxEnergy(
         newPhase   = std::fmod(originalPhase + optimizedPhase + Physics::two_pi, Physics::two_pi);
         element->setPhasem(newPhase);
         element->setAutophaseVeto();
-
-        if (phases_m) phases_m->emplace_back(itsCavity_m->getName(), newPhase);
 
         newPhase = std::fmod(newPhase + basePhase, Physics::two_pi);
 

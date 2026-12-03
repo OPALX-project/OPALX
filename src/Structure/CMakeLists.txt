@@ -6,15 +6,13 @@ set (_INPUT_SRCS
   BinningCmd.cpp
 )
 
-# Run side: output writers, checkpoints, bounding box and mesh generator.
+# Run side: output writers, bounding box and mesh generator.
 set (_RUN_SRCS
   BoundingBox.cpp
-  CheckpointFile.cpp
   BinConfigWriter.cpp
   DirichletPlaneWriter.cpp
   DataSink.cpp
   EMFieldDumpWriter.cpp
-  H5FileSpace.cpp
   H5PartWrapper.cpp
   H5PartWrapperForPT.cpp
   H5Writer.cpp
@@ -30,7 +28,6 @@ set (_RUN_SRCS
 set (HDRS
     Beam.h
     EmissionSource.h
-    CheckpointFile.h
     BoundingBox.h
     BinConfigWriter.h
     DirichletPlaneWriter.h

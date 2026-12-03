@@ -34,16 +34,6 @@
  *    - split boundaries are monotonic
  *    - split boundaries cover all local particles
  *
- * 6. Monitor HDF5 checkpoint rewind
- *    - records at and after the checkpoint global step are removed
- *    - earlier records are preserved
- *    - repeated rewind and append does not accumulate duplicate records
- *    - malformed records without GlobalTrackStep are rejected
- *
- * 7. HDF5 file-space management
- *    - rewind physically compacts discarded steps
- *    - repeated rewind and append cycles do not grow the file
- *
  * 9. Rank-local idle-sink cleanup (also run by TestLossDataSinkMPI)
  *    - normal destruction and exception unwinding require no peer participation
  *    - ASCII and HDF5-configured sinks that have not opened files are covered
@@ -105,119 +95,6 @@ namespace {
             std::size_t id, const Vector_t<double, 3>& r, const Vector_t<double, 3>& p,
             double time = 0.0, double charge = -1.0e-17, double mass = 0.51099895) {
         return OpalParticle(id, r, p, time, charge, mass);
-    }
-
-    h5_file_t openCollectiveH5(const std::string& fileName, h5_int32_t mode) {
-        h5_prop_t props = H5CreateFileProp();
-        if (props == static_cast<h5_prop_t>(H5_ERR)) {
-            throw std::runtime_error("Could not create HDF5 file properties");
-        }
-
-        MPI_Comm comm = ippl::Comm->getCommunicator();
-        if (H5SetPropFileMPIOCollective(props, &comm) == H5_ERR) {
-            H5CloseProp(props);
-            throw std::runtime_error("Could not configure collective HDF5 access");
-        }
-
-        h5_file_t file = H5OpenFile(fileName.c_str(), mode, props);
-        H5CloseProp(props);
-        if (file == static_cast<h5_file_t>(H5_ERR)) {
-            throw std::runtime_error("Could not open HDF5 file " + fileName);
-        }
-        return file;
-    }
-
-    void writeGlobalTrackSteps(
-            const std::string& fileName, const std::vector<h5_int64_t>& globalTrackSteps,
-            std::size_t payloadSize = 0) {
-        h5_file_t file                = openCollectiveH5(fileName, H5_O_WRONLY);
-        const h5_int64_t rootMetadata = 17;
-        if (H5WriteFileAttribInt64(file, "TestRootMetadata", &rootMetadata, 1) != H5_SUCCESS) {
-            H5CloseFile(file);
-            throw std::runtime_error("Could not write HDF5 root metadata test data");
-        }
-        for (std::size_t step = 0; step < globalTrackSteps.size(); ++step) {
-            if (H5SetStep(file, static_cast<h5_int64_t>(step)) != H5_SUCCESS
-                || H5WriteStepAttribInt64(file, "GlobalTrackStep", &globalTrackSteps[step], 1)
-                           != H5_SUCCESS) {
-                H5CloseFile(file);
-                throw std::runtime_error("Could not write GlobalTrackStep test data");
-            }
-            if (payloadSize > 0) {
-                std::vector<h5_float64_t> payload(
-                        payloadSize, static_cast<h5_float64_t>(globalTrackSteps[step]));
-                if (H5PartSetNumParticles(file, static_cast<h5_size_t>(payload.size()))
-                            != H5_SUCCESS
-                    || H5PartWriteDataFloat64(file, "x", payload.data()) != H5_SUCCESS) {
-                    H5CloseFile(file);
-                    throw std::runtime_error("Could not write HDF5 payload test data");
-                }
-            }
-        }
-        if (H5CloseFile(file) != H5_SUCCESS) {
-            throw std::runtime_error("Could not close HDF5 test file after writing");
-        }
-    }
-
-    void appendGlobalTrackStep(
-            const std::string& fileName, h5_int64_t globalTrackStep, std::size_t payloadSize = 0) {
-        h5_file_t file            = openCollectiveH5(fileName, H5_O_APPENDONLY);
-        const h5_ssize_t numSteps = H5GetNumSteps(file);
-        if (numSteps < 0 || H5SetStep(file, numSteps) != H5_SUCCESS
-            || H5WriteStepAttribInt64(file, "GlobalTrackStep", &globalTrackStep, 1) != H5_SUCCESS) {
-            H5CloseFile(file);
-            throw std::runtime_error("Could not append GlobalTrackStep test data");
-        }
-        if (payloadSize > 0) {
-            std::vector<h5_float64_t> payload(
-                    payloadSize, static_cast<h5_float64_t>(globalTrackStep));
-            if (H5PartSetNumParticles(file, static_cast<h5_size_t>(payload.size())) != H5_SUCCESS
-                || H5PartWriteDataFloat64(file, "x", payload.data()) != H5_SUCCESS) {
-                H5CloseFile(file);
-                throw std::runtime_error("Could not append HDF5 payload test data");
-            }
-        }
-        if (H5CloseFile(file) != H5_SUCCESS) {
-            throw std::runtime_error("Could not close HDF5 test file after appending");
-        }
-    }
-
-    std::vector<h5_int64_t> readGlobalTrackSteps(const std::string& fileName) {
-        h5_file_t file            = openCollectiveH5(fileName, H5_O_RDONLY);
-        const h5_ssize_t numSteps = H5GetNumSteps(file);
-        if (numSteps < 0) {
-            H5CloseFile(file);
-            throw std::runtime_error("Could not read HDF5 test step count");
-        }
-
-        std::vector<h5_int64_t> globalTrackSteps(static_cast<std::size_t>(numSteps));
-        for (h5_ssize_t step = 0; step < numSteps; ++step) {
-            if (H5SetStep(file, step) != H5_SUCCESS
-                || H5ReadStepAttribInt64(
-                           file, "GlobalTrackStep",
-                           &globalTrackSteps[static_cast<std::size_t>(step)])
-                           != H5_SUCCESS) {
-                H5CloseFile(file);
-                throw std::runtime_error("Could not read GlobalTrackStep test data");
-            }
-        }
-        if (H5CloseFile(file) != H5_SUCCESS) {
-            throw std::runtime_error("Could not close HDF5 test file after reading");
-        }
-        return globalTrackSteps;
-    }
-
-    h5_int64_t readRootMetadata(const std::string& fileName) {
-        h5_file_t file          = openCollectiveH5(fileName, H5_O_RDONLY);
-        h5_int64_t rootMetadata = 0;
-        if (H5ReadFileAttribInt64(file, "TestRootMetadata", &rootMetadata) != H5_SUCCESS) {
-            H5CloseFile(file);
-            throw std::runtime_error("Could not read HDF5 root metadata test data");
-        }
-        if (H5CloseFile(file) != H5_SUCCESS) {
-            throw std::runtime_error("Could not close HDF5 test file after reading metadata");
-        }
-        return rootMetadata;
     }
 
     class LossDataSinkTest : public ::testing::Test {
@@ -566,70 +443,6 @@ namespace {
 
         EXPECT_NEAR(stat.meanKineticEnergy_m, 6.6, 1.0e-6);
         EXPECT_NEAR(stat.totalMass_m, 0.51099895, 1.0e-12);
-    }
-
-    TEST_F(LossDataSinkTest, RewindH5RemovesCheckpointAndLaterStepsBeforeAppend) {
-        const std::string fileName = temporaryDirectory("checkpoint-rewind") + "/monitor.h5";
-        writeGlobalTrackSteps(fileName, {4, 8, 12});
-
-        LossDataSink::rewindH5ToGlobalTrackStep(fileName, 8);
-        EXPECT_EQ(readGlobalTrackSteps(fileName), std::vector<h5_int64_t>({4}));
-
-        appendGlobalTrackStep(fileName, 8);
-        EXPECT_EQ(readGlobalTrackSteps(fileName), std::vector<h5_int64_t>({4, 8}));
-
-        // Restarting from the same checkpoint again removes the abandoned replacement
-        // before appending it once more, so repeated restart cannot accumulate duplicates.
-        LossDataSink::rewindH5ToGlobalTrackStep(fileName, 8);
-        EXPECT_EQ(readGlobalTrackSteps(fileName), std::vector<h5_int64_t>({4}));
-        appendGlobalTrackStep(fileName, 8);
-        EXPECT_EQ(readGlobalTrackSteps(fileName), std::vector<h5_int64_t>({4, 8}));
-    }
-
-    TEST_F(LossDataSinkTest, RewindH5KeepsEveryStepBeforeCheckpoint) {
-        const std::string fileName = temporaryDirectory("checkpoint-keep-all") + "/monitor.h5";
-        writeGlobalTrackSteps(fileName, {2, 5});
-
-        LossDataSink::rewindH5ToGlobalTrackStep(fileName, 8);
-
-        EXPECT_EQ(readGlobalTrackSteps(fileName), std::vector<h5_int64_t>({2, 5}));
-    }
-
-    TEST_F(LossDataSinkTest, RewindH5RejectsStepWithoutGlobalTrackStep) {
-        const std::string fileName = temporaryDirectory("checkpoint-missing-step") + "/monitor.h5";
-        h5_file_t file             = openCollectiveH5(fileName, H5_O_WRONLY);
-        h5_float64_t time          = 1.0e-12;
-        ASSERT_EQ(H5SetStep(file, 0), H5_SUCCESS);
-        ASSERT_EQ(H5WriteStepAttribFloat64(file, "TIME", &time, 1), H5_SUCCESS);
-        ASSERT_EQ(H5CloseFile(file), H5_SUCCESS);
-
-        EXPECT_THROW(LossDataSink::rewindH5ToGlobalTrackStep(fileName, 1), GeneralOpalException);
-    }
-
-    TEST_F(LossDataSinkTest, RewindH5CompactsPhysicalStorageAcrossRestartCycles) {
-        const std::string fileName = temporaryDirectory("checkpoint-compaction") + "/monitor.h5";
-        constexpr std::size_t payloadSize = 32768;
-        writeGlobalTrackSteps(fileName, {4, 8, 12}, payloadSize);
-        const auto originalSize = std::filesystem::file_size(fileName);
-
-        LossDataSink::rewindH5ToGlobalTrackStep(fileName, 8);
-        const auto firstCompactedSize = std::filesystem::file_size(fileName);
-        EXPECT_LT(firstCompactedSize, originalSize);
-        EXPECT_EQ(readRootMetadata(fileName), 17);
-        EXPECT_EQ(readGlobalTrackSteps(fileName), std::vector<h5_int64_t>({4}));
-
-        appendGlobalTrackStep(fileName, 8, payloadSize);
-        appendGlobalTrackStep(fileName, 12, payloadSize);
-        const auto firstRestartSize = std::filesystem::file_size(fileName);
-
-        LossDataSink::rewindH5ToGlobalTrackStep(fileName, 8);
-        const auto secondCompactedSize = std::filesystem::file_size(fileName);
-        EXPECT_EQ(secondCompactedSize, firstCompactedSize);
-
-        appendGlobalTrackStep(fileName, 8, payloadSize);
-        appendGlobalTrackStep(fileName, 12, payloadSize);
-        EXPECT_EQ(std::filesystem::file_size(fileName), firstRestartSize);
-        EXPECT_EQ(readGlobalTrackSteps(fileName), std::vector<h5_int64_t>({4, 8, 12}));
     }
 
 }  // namespace

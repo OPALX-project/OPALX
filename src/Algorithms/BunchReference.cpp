@@ -6,6 +6,7 @@
 #include "Algorithms/BunchReference.h"
 
 #include "AbsBeamline/RFCavity.h"
+#include "Algorithms/CavityAutophaser.h"
 #include "Algorithms/ReferenceTracer.h"
 #include "Algorithms/StepSizeConfig.h"
 #include "Distribution/EmittingSamplers.h"
@@ -38,14 +39,12 @@ track_reference::FieldEvaluator track_reference::beamlineFields(
 
 BunchReference::BunchReference(
         PartBunch_t& bunch, OpalBeamline& beamline, const NumericalIntegrator& scheme,
-        std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta, int autoPhase,
-        CavityPhases cavityPhases)
+        std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta, int autoPhase)
     : bunch_m(bunch),
       beamline_m(beamline),
       scheme_m(scheme),
       beamReferenceMomenta_m(std::move(beamReferenceMomenta)),
       autoPhase_m(autoPhase),
-      cavityPhases_m(std::move(cavityPhases)),
       referencePassTimer_m(IpplTimings::getTimer("ReferencePass")) {}
 
 void BunchReference::setInitialPoses(const EmittingSamplers& emittingSamplers) {
@@ -236,8 +235,7 @@ void BunchReference::tracePrimary(const StepSizeConfig& stepSizes, double minTim
             continue;  // a decay daughter container follows its root's reference
         }
         ReferenceTracer tracer(
-                *pc->getReference(), beamline_m, stepSizes, minTimeStep, autoPhase_m,
-                &cavityPhases_m);
+                *pc->getReference(), beamline_m, stepSizes, minTimeStep, autoPhase_m);
         ReferenceTracer::RayState start;
         start.position   = pc->getRefPartR();
         start.momentum   = pc->getRefPartP();
@@ -359,7 +357,7 @@ void BunchReference::autophaseCavities() {
         }
         const RFCavity* cavity = static_cast<const RFCavity*>(element.get());
         if (!cavity->getAutophaseVeto()) {
-            CavityAutophaser ap(ref, element, autoPhase_m, &cavityPhases_m);
+            CavityAutophaser ap(ref, element, autoPhase_m);
             ap.getPhaseAtMaxEnergy(
                     beamline_m.transformToLocalCS(
                             element, bunch_m.getParticleContainer()->getRefPartR()),

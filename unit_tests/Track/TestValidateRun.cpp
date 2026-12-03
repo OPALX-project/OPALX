@@ -100,22 +100,9 @@ TEST(ValidateRun, ReportsAllErrorsTogether) {
     EXPECT_TRUE(contains(errors, "has both a ZSTOP (from TRACK) and UNTILMAXSTEPS"));
 }
 
-TEST(ValidateRun, RestartRefusesEmittingSourcesAndDecay) {
-    RunDescription run              = validRun();
-    run.context.restart             = true;
-    run.beams[0].sources[0].emitted = true;
-    run.beams[0].globalProcesses    = {"DECAY"};
-    run.beams[0].daughterBeam       = "";
-    const auto errors               = validate(run);
-    EXPECT_TRUE(contains(errors, "time-dependent or delayed emission sources (beam 'B1'"));
-    EXPECT_TRUE(contains(errors, "stochastic global processes such as DECAY (beam 'B1')"));
-}
-
-TEST(ValidateRun, MissingDistributionOnFreshRunAndRestart) {
+TEST(ValidateRun, MissingDistribution) {
     RunDescription run                        = validRun();
     run.beams[0].sources[0].distributionFound = false;
-    EXPECT_TRUE(contains(validate(run), "Distribution \"DI\" not found"));
-    run.context.restart = true;
     EXPECT_TRUE(contains(validate(run), "Distribution \"DI\" not found"));
 }
 

@@ -124,7 +124,7 @@ public:
 
     /**
      * @brief Mark the beam of container @p i as past its ZSTOP and make the container inactive
-     *        for the rest of the run. Called by BeamStops and by a checkpoint restore.
+     *        for the rest of the run. Called by BeamStops.
      */
     void setPcAtSStop(size_t i);
 
@@ -294,7 +294,7 @@ public:
     /// @brief The bunch time (s).
     double getT() const { return t_m; }
 
-    /// @brief Set the step counter to @p n, e.g. from a checkpoint.
+    /// @brief Set the step counter to @p n.
     void setGlobalTrackStep(long long n) { globalTrackStep_m = n; }
 
     /// @brief The number of steps done since the start of the run.

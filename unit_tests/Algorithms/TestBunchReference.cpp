@@ -112,7 +112,7 @@ namespace {
                 opalx::moments::Moment::MeanPosition | opalx::moments::Moment::MeanMomentum);
         const auto sampler = std::make_shared<OffsetSampler>(bunch_m->getParticleContainer(1));
         const auto boris   = scheme("BORIS");
-        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0, {});
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0);
         references.setInitialPoses(EmittingSamplers({{}, {sampler}, {}}));
 
         const auto& withParticles = *bunch_m->getParticleContainer(0);
@@ -135,7 +135,7 @@ namespace {
         const auto mean = opalx::moments::compute(
                 *bunch_m->getParticleContainer(0), opalx::moments::Moment::MeanPosition);
         const auto boris = scheme("BORIS");
-        BunchReference references(*bunch_m, beamline_m, *boris, {Vector({0.0, 0.0, 0.5})}, 0, {});
+        BunchReference references(*bunch_m, beamline_m, *boris, {Vector({0.0, 0.0, 0.5})}, 0);
         references.setInitialPoses(EmittingSamplers());
 
         const auto& pc = *bunch_m->getParticleContainer(0);
@@ -165,7 +165,7 @@ namespace {
             pc->setRefPartP(p0);
             pc->set_sPos(0.3);
             const auto integrator = scheme(name);
-            BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0, {});
+            BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0);
 
             // Nothing moves before the bunch time is positive.
             bunch_m->setT(0.0);

@@ -33,7 +33,6 @@
 #include "Structure/DataSink.h"
 
 #include <memory>
-#include <string>
 #include <vector>
 
 namespace opalx::spacecharge {
@@ -44,11 +43,11 @@ namespace opalx::spacecharge {
  * @brief The time-step loop of one RUN: the order of operations before the first step and within
  *        a step, and the hand-over of results between the components that own the work.
  *
- * The tracker owns the step-size schedule, the restart position and the checkpoints. The
- * integrator (NumericalIntegrator) owns the order of the particle part of a step, the bunch
- * (PartBunch) the particles and their push, the beamline (OpalBeamline) the elements, frames and
- * apertures, BunchReference the reference particles, EmittingSamplers the emission,
- * SpaceChargeSolver the self fields, BeamStops the stop rules; DataSink writes the output.
+ * The tracker owns the step-size schedule. The integrator (NumericalIntegrator) owns the order of
+ * the particle part of a step, the bunch (PartBunch) the particles and their push, the beamline
+ * (OpalBeamline) the elements, frames and apertures, BunchReference the reference particles,
+ * EmittingSamplers the emission, SpaceChargeSolver the self fields, BeamStops the stop rules;
+ * DataSink writes the output.
  *
  * @note RUN in the input file constructs a ParallelTracker and runs ParallelTracker::execute().
  */
@@ -71,27 +70,22 @@ private:
     /**
      * @brief Everything before the first step that needs the tracker: the start of the
      *        reference particles, the reference pass with autophase and the initial output.
-     * @return False if a restart is already at the end of the schedule.
      */
-    bool startTracking();
+    void startTracking();
 
-    /// @brief Put the reference particles at the start: a fresh run sets their poses and moves
-    ///        them to sStart_m, a restart keeps the checkpoint's; then the schedule position.
+    /// @brief Put the reference particles at the start: set their poses and move them to
+    ///        sStart_m; then the schedule position.
     void placeReferences();
 
     /// @brief The track-start banner at bunch time @p time [s], the beam stops and the schedule.
     void printTrackStart(double time);
 
-    /// The step loop and the final output; startTracking() must have returned true.
+    /// The step loop and the final output; startTracking() must have run.
     void trackSteps();
 
-    /**
-     * @brief Start a DT segment: its time step, the container activity, the emitting containers
-     *        and the beams already stopped.
-     * @param stepsCompletedInSegment Nonzero only where a restart resumes inside this segment;
-     *        the container activity of the checkpoint is then kept.
-     */
-    void startSegment(unsigned long long stepsCompletedInSegment);
+    /// @brief Start a DT segment: its time step, the container activity, the emitting
+    ///        containers and the beams already stopped.
+    void startSegment();
 
     /// @brief The particle part of one step: NumericalIntegrator::advance(), the reset of the
     ///        particle dt to the bunch time step, and the global processes with their deletions.
@@ -108,14 +102,6 @@ private:
      *         read; all empty if particles were deleted.
      */
     std::vector<opalx::moments::BeamMoments> removeLostParticles(const DataSink::StepOutputs& due);
-
-    /**
-     * @brief Write a checkpoint every CHECKPOINTFREQ global steps, with the schedule position the
-     *        next step resumes at: the next segment if @p segmentComplete, else this one.
-     */
-    void writeCheckpointIfDue(
-            bool segmentComplete, std::size_t segmentIndex,
-            unsigned long long stepsCompletedInSegment);
 
     /// @brief The last output, elements off, the solver counters and the final banner.
     void finishTracking();
@@ -148,12 +134,7 @@ private:
     StepSizeConfig stepSizes_m;  ///< Step-size segments: s-stop, dt and steps per segment.
     double dtCurrentTrack_m;     ///< DT of the current segment (s).
     double sStart_m;             ///< Path-length start position for the track (m).
-    double globalPhaseShift_m;   ///< A fresh run starts this long before t = 0 (s).
-    bool restarting_m;           ///< Preserve state loaded from a checkpoint at startup.
-    unsigned long long restartGlobalStep_m;  ///< Completed global steps restored from checkpoint.
-    double restartDt_m;                      ///< Time step stored in the checkpoint.
-    StepSizeConfig::ResumePosition restartPosition_m;  ///< Saved schedule segment and offset.
-    std::string checkpointPath_m;  ///< File the CHECKPOINTFREQ checkpoints are written to.
+    double globalPhaseShift_m;   ///< The run starts this long before t = 0 (s).
     std::vector<opalx::run::EMFieldDumpDescription> emFieldDumps_m;  ///< DUMPEMFIELDS requests.
 
     /// Timers of execute() and its parts. They do not overlap and, with the timers of main() and
@@ -169,7 +150,6 @@ private:
     IpplTimings::TimerRef stepRemoveLostTimer_m;
     IpplTimings::TimerRef stepOutputTimer_m;
     IpplTimings::TimerRef stepStopRulesTimer_m;
-    IpplTimings::TimerRef stepCheckpointTimer_m;
     IpplTimings::TimerRef trackFinishTimer_m;
 
     /// Reference particles; borrows the bunch, the beamline and integrator_m, which is declared

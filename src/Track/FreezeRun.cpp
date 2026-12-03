@@ -114,7 +114,6 @@ namespace opalx::run {
             o.seed                    = Options::seed;
             o.psDumpFreq              = Options::psDumpFreq;
             o.statDumpFreq            = Options::statDumpFreq;
-            o.checkpointFreq          = Options::checkpointFreq;
             o.stepInfoFreq            = Options::stepInfoFreq;
             o.printRankDistrFreq      = Options::printRankDistrFreq;
             o.useQMAttributes         = Options::useQMAttributes;
@@ -138,17 +137,6 @@ namespace opalx::run {
             o.loadBalancingThreshold  = Options::loadBalancingThreshold;
             o.loadBalancingPairWeight = Options::loadBalancingPairWeight;
             return o;
-        }
-
-        std::string openModeName(OpalData::OpenMode mode) {
-            switch (mode) {
-                case OpalData::OpenMode::WRITE:
-                    return "WRITE";
-                case OpalData::OpenMode::APPEND:
-                    return "APPEND";
-                default:
-                    return "UNDEFINED";
-            }
         }
 
         /// Run @p read; a parse object that cannot answer (OpalException) leaves the field at its
@@ -275,14 +263,11 @@ namespace opalx::run {
         RunDescription run;
         OpalData* opal = OpalData::getInstance();
 
-        RunContext& context     = run.context;
-        context.runIndex        = runIndex;
-        context.inputBasename   = opal->getInputBasename();
-        context.inputFileName   = opal->getInputFn();
-        context.restart         = opal->inRestartRun();
-        context.restartFileName = context.restart ? opal->getRestartFileName() : "";
-        context.openMode        = openModeName(opal->getOpenMode());
-        context.p0              = opal->getP0();
+        RunContext& context   = run.context;
+        context.runIndex      = runIndex;
+        context.inputBasename = opal->getInputBasename();
+        context.inputFileName = opal->getInputFn();
+        context.p0            = opal->getP0();
 
         run.options = currentOptions();
 

@@ -29,9 +29,6 @@ public:
     H5PartWrapperForPT(
             const std::string& fileName, const DataSinkOptions& options,
             h5_int32_t flags = H5_O_WRONLY);
-    H5PartWrapperForPT(
-            const std::string& fileName, const DataSinkOptions& options, int restartStep,
-            std::string sourceFile, h5_int32_t flags = H5_O_RDWR);
     virtual ~H5PartWrapperForPT();
 
     virtual void writeHeader();

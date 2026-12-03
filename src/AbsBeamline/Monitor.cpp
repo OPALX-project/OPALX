@@ -27,9 +27,7 @@ Monitor::Monitor(const Monitor& right)
       type_m(right.type_m),
       numPassages_m(0),
       asciiDump_m(right.asciiDump_m),
-      computePercentiles_m(right.computePercentiles_m),
-      restart_m(right.restart_m),
-      appendOutput_m(right.appendOutput_m) {}
+      computePercentiles_m(right.computePercentiles_m) {}
 
 Monitor::Monitor(const std::string& name)
     : ElementBase(name),
@@ -258,7 +256,7 @@ void Monitor::recordReference(
 
             auto stats = lossDs_m->computeStatistics(1);
             if (!stats.empty()) {
-                lossDs_m->save(1, numPassages_m > 0 || appendOutput_m);
+                lossDs_m->save(1, numPassages_m > 0);
             }
         }
 
@@ -267,46 +265,25 @@ void Monitor::recordReference(
 }
 
 void Monitor::setRunValues(
-        const opalx::run::OptionValues& options, const opalx::run::RunContext& context) {
+        const opalx::run::OptionValues& options, const opalx::run::RunContext& /*context*/) {
     asciiDump_m          = options.asciidump;
     computePercentiles_m = options.computePercentiles;
-    restart_m            = context.restart;
-    appendOutput_m       = context.openMode == "APPEND";
 }
 
 void Monitor::initialise(PartBunch_t* bunch) {
     RefPartBunch_m = bunch;
 
-    // The monitor's path-length position (its ELEMEDGE, or 0 for a 6D-posed monitor); the
-    // monitor plane straddles it by +-halfLength_s.
-    const double elemEdge     = isElementPositionSet() ? getElementPosition() : 0.0;
-    const double monitorStart = elemEdge - halfLength_s;
-
-    double currentPosition = elemEdge + halfLength_s;
-    if (bunch != nullptr) {
-        const std::shared_ptr<ParticleContainer_t> pc = bunch->getParticleContainer();
-        if (pc) {
-            currentPosition = pc->get_sPos();
-        }
-    }
-
     filename_m = getOutputFN();
 
+    // A loss file of an earlier run is replaced.
     namespace fs = std::filesystem;
     const fs::path lossFileName(filename_m + ".h5");
-    if (restart_m) {
-        if (!asciiDump_m && bunch != nullptr) {
-            LossDataSink::rewindH5ToGlobalTrackStep(
-                    lossFileName.string(), bunch->getGlobalTrackStep());
+    if (fs::exists(lossFileName)) {
+        ippl::Comm->barrier();
+        if (ippl::Comm->rank() == 0) {
+            fs::remove(lossFileName);
         }
-    } else if (!appendOutput_m || currentPosition < monitorStart) {
-        if (fs::exists(lossFileName)) {
-            ippl::Comm->barrier();
-            if (ippl::Comm->rank() == 0) {
-                fs::remove(lossFileName);
-            }
-            ippl::Comm->barrier();
-        }
+        ippl::Comm->barrier();
     }
 
     lossDs_m =
@@ -320,7 +297,7 @@ void Monitor::goOffline() {
     }
 
     if (type_m != CollectionType::TEMPORAL) {
-        lossDs_m->save(numPassages_m, appendOutput_m);
+        lossDs_m->save(numPassages_m, false);
     }
 }
 

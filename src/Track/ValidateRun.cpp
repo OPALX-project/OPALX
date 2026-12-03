@@ -44,7 +44,6 @@ namespace opalx::run {
         std::vector<std::string> errors;
         const TrackDescription& track = run.track;
         const ObjectDescription& cmd  = track.run;
-        const bool restart            = run.context.restart;
 
         // An input stating an older OPTION, VERSION is refused while a later release changed the
         // meaning of some input; without OPTION, VERSION it states this release.
@@ -201,8 +200,7 @@ namespace opalx::run {
             }
         }
 
-        // The distribution of every source; a restart allows only one-shot sources at t = 0 and no
-        // stochastic processes.
+        // The distribution of every source.
         for (std::size_t i = 0; roots && i < beams.size(); ++i) {
             if ((*roots)[i] == i) {
                 for (const SourceDescription& source : beams[i]->sources) {
@@ -211,28 +209,14 @@ namespace opalx::run {
                                 "Distribution \"" + source.distribution
                                 + "\" not found; emission source \"" + source.name
                                 + "\" names it as its DISTRIBUTION.");
-                    } else if (
-                            restart
-                            && (source.emitted || source.t0 > 0.0
-                                || source.distributionType == "EMITTEDFROMFILE")) {
-                        errors.push_back(
-                                "Checkpoint restart does not yet support time-dependent or "
-                                "delayed emission sources (beam '"
-                                + names[i] + "', distribution '" + source.distribution + "').");
                     }
                 }
             }
-            if (restart && !beams[i]->globalProcesses.empty()) {
-                errors.push_back(
-                        "Checkpoint restart does not yet support stochastic global processes "
-                        "such as DECAY (beam '"
-                        + names[i] + "').");
-            }
         }
 
-        // A fresh run samples the distributions: generated ones take the reference momentum from
-        // GAMMA, ENERGY or PC, and REFDIRECTION applies to file distributions only.
-        for (std::size_t i = 0; !restart && roots && i < beams.size(); ++i) {
+        // Generated distributions take the reference momentum from GAMMA, ENERGY or PC, and
+        // REFDIRECTION applies to file distributions only.
+        for (std::size_t i = 0; roots && i < beams.size(); ++i) {
             bool fileSource = false, generatedSource = false;
             if ((*roots)[i] == i) {
                 for (const SourceDescription& source : beams[i]->sources) {

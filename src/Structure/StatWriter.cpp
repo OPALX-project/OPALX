@@ -38,8 +38,8 @@
 
 #include <sstream>
 
-StatWriter::StatWriter(const std::string& fname, const std::string& inputFileName, bool restart)
-    : StatBaseWriter(fname, restart), inputFileName_m(inputFileName) {}
+StatWriter::StatWriter(const std::string& fname, const std::string& inputFileName, bool append)
+    : StatBaseWriter(fname, append), inputFileName_m(inputFileName) {}
 
 void StatWriter::fillHeader(const std::string& species, bool hasSpin) {
     if (this->hasColumns()) {

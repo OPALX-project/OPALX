@@ -37,7 +37,7 @@ namespace opalx::run {
 
     /**
      * @brief Build everything the tracker needs for this RUN: beams, particle containers,
-     *        output, samplers or the checkpoint, the space-charge solver, the step-size
+     *        output, samplers, the space-charge solver, the step-size
      *        schedule and the stop rules.
      *
      * Reads only @p description, never the parsed input objects. The steps, numbered as in the
@@ -52,21 +52,19 @@ namespace opalx::run {
      *  4. The output: one .stat writer and, with ENABLEHDF5, one .h5 file per beam.
      *  5. The bunch: one particle container per beam. Each container gets the global processes
      *     of its beam, and decay daughters are connected to their parents.
-     *  6. The start. A fresh run samples the distributions of every beam, starts at ZSTART (at
-     *     0 if the first beam has no particles yet) and gives the bunch the DT of the segment
-     *     that holds the start. A restart reads particles, reference particles, time, time step
-     *     and step count from the checkpoint and rewinds the output files to it; it samples
-     *     nothing.
+     *  6. The start: sample the distributions of every beam, start at ZSTART (at 0 if the
+     *     first beam has no particles yet) and give the bunch the DT of the segment that holds
+     *     the start.
      *  7. The space-charge solver, which allocates its fields and runs a warmup solve, also
      *     for TYPE = NONE.
      *  8. Print the start summary of each container.
      *  9. The TrackingSetup: the DT/ZSTOP/MAXSTEPS schedule, the start, the emitting samplers,
-     *     the reference momenta from file distributions, the values a restart resumes with, the
+     *     the reference momenta from file distributions, the
      *     OPTION values, the DUMPEMFIELDS requests, the time integrator (TRACK TIMEINTEGRATOR)
      *     and the stop rule of each beam.
      * 10. The beamline: every element gets the OPTION values and the run context, each field
      *     element is initialised and added, then all are placed, the lattice files written,
-     *     the cavity phases of a checkpoint restored, the apertures checked against the reach
+     *     the apertures checked against the reach
      *     and the element grid built.
      *
      * @param description What freeze() read for this RUN, checked by validate(); it names a
@@ -76,7 +74,7 @@ namespace opalx::run {
      *        it must outlive the tracker.
      * @return Everything the tracker reads; the pointers in it borrow from @p objects.
      * @throws OpalException for input that only this step can check: decay settings, sampler
-     *         input, a checkpoint that cannot be read, and an aperture wider than the reach.
+     *         input, and an aperture wider than the reach.
      * @throws LogicalError for a LASER in the tracked line.
      * @note The bunch time step must be set before step 10: an element may read it in
      *       initialise(). Step 6 sets it, and step 10 makes it positive first.

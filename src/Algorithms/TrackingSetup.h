@@ -10,8 +10,6 @@
 #include <vector>
 
 #include "Algorithms/BeamStop.h"
-#include "Algorithms/CavityAutophaser.h"
-#include "Algorithms/StepSizeConfig.h"
 #include "Distribution/EmittingSamplers.h"
 #include "Elements/OpalBeamline.h"
 #include "OPALTypes.h"
@@ -47,8 +45,8 @@ struct TrackingSetup {
     std::vector<double> sStop;
     std::vector<unsigned long long> maxSteps;
     double sStart = 0;  ///< Path length where tracking starts (m).
-    /// A fresh run starts this long before t = 0 (s): the largest time shift of the samplers,
-    /// for flat-top pulses centred on the RF reference time. Zero on a restart.
+    /// The run starts this long before t = 0 (s): the largest time shift of the samplers,
+    /// for flat-top pulses centred on the RF reference time.
     double globalPhaseShift = 0;
 
     /// Per container, the samplers that emit particles during tracking.
@@ -57,23 +55,12 @@ struct TrackingSetup {
     /// distribution; an empty entry uses the bunch mean.
     std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta;
 
-    /// Restart from a checkpoint: completed global steps, the stored time step and the saved
-    /// position in the step-size schedule.
-    bool restarting                      = false;
-    unsigned long long restartGlobalStep = 0;
-    double restartDt                     = 0;
-    StepSizeConfig::ResumePosition restartPosition{0, 0};
-    /// Cavity phases the checkpoint stored; autophase adds to them and checkpoints save them.
-    CavityPhases cavityPhases;
-    /// File the CHECKPOINTFREQ checkpoints of this RUN are written to.
-    std::string checkpointPath;
-
     std::vector<BeamStop> beamStops;  ///< Per container: ZSTOP plane, UNTILMAXSTEPS.
 
     /// Name of the integration scheme of the particle part of a step (makeNumericalIntegrator()).
     std::string timeIntegrator = "BORIS";
 
-    /// OPTION values of this RUN (output frequencies, checkpoints, particle loss, ...).
+    /// OPTION values of this RUN (output frequencies, particle loss, ...).
     opalx::run::OptionValues options;
 
     /// DUMPEMFIELDS field maps, written when tracking starts.

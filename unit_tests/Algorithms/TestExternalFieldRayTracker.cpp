@@ -167,7 +167,6 @@ protected:
         directory_m.create("opalx-external-field-ray-tracker", ippl::Comm->getCommunicator());
         OpalData::getInstance()->storeInputFn(
                 (directory_m.path() / "TestExternalFieldRayTracker.opal").string());
-        OpalData::getInstance()->setOpenMode(OpalData::OpenMode::WRITE);
     }
 
     void TearDown() override {

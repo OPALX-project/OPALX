@@ -43,10 +43,6 @@ public:
 
     void close();
 
-    bool startedFromExistingFile() const;
-
-    /** Remove diagnostic steps after @p checkpointTime in the direction of @p timeStep. */
-    void rewindToTime(double checkpointTime, double timeStep);
     virtual void writeHeader() = 0;
     /// @param moments Snapshot of the container written, holding the groups the format reads.
     virtual void writeStep(
@@ -57,38 +53,20 @@ public:
 
 protected:
     H5PartWrapper(const std::string& fileName, h5_int32_t flags = H5_O_WRONLY);
-    H5PartWrapper(
-            const std::string& fileName, int restartStep, std::string sourceFile,
-            h5_int32_t flags = H5_O_RDWR);
 
     void open(h5_int32_t flags);
-
-    void copyFile(const std::string& sourceFile, int lastStep = -1, h5_int32_t flags = H5_O_WRONLY);
-    void copyFileSystem(const std::string& sourceFile);
-    void copyHeader(h5_file_t source);
-    void copyStep(h5_file_t source, int step);
-    void copyStepHeader(h5_file_t source);
-    void copyStepData(h5_file_t source);
-    void sendFailureMessage(bool failed, const std::string& where, const std::string& what);
-    void receiveFailureMessage(int sourceNode, const std::string& where, const std::string& what);
 
     static void reportOnError(h5_int64_t rc, const char* file, int line);
 
     h5_file_t file_m;
     std::string fileName_m;
-    std::string predecessorOPALFlavour_m;
     h5_int64_t numSteps_m;
-    bool startedFromExistingFile_m;
     IpplTimings::TimerRef h5OpenCloseTimer_m;
-
-    static std::string copyFilePrefix_m;
 };
 
 inline void H5PartWrapper::reportOnError(h5_int64_t rc, const char* file, int line) {
     if (rc != H5_SUCCESS)
         *ippl::Error << "H5 rc= " << rc << " in " << file << " @ line " << line << endl;
 }
-
-inline bool H5PartWrapper::startedFromExistingFile() const { return startedFromExistingFile_m; }
 
 #endif  // OPAL_H5PARTWRAPPER_H

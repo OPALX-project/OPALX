@@ -27,8 +27,6 @@ class H5Writer {
 public:
     explicit H5Writer(H5PartWrapper* h5wrapper);
 
-    void rewindToTime(double checkpointTime, double timeStep);
-
     /** \brief Dumps Phase Space to H5 file.
      *
      * \param beam The beam.
@@ -41,9 +39,5 @@ public:
 private:
     H5PartWrapper* h5wrapper_m;
 };
-
-inline void H5Writer::rewindToTime(double checkpointTime, double timeStep) {
-    h5wrapper_m->rewindToTime(checkpointTime, timeStep);
-}
 
 #endif

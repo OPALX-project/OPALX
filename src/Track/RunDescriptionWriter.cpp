@@ -88,7 +88,6 @@ namespace opalx::run {
                << "seed = " << o.seed << "\n"
                << "psDumpFreq = " << o.psDumpFreq << "\n"
                << "statDumpFreq = " << o.statDumpFreq << "\n"
-               << "checkpointFreq = " << o.checkpointFreq << "\n"
                << "stepInfoFreq = " << o.stepInfoFreq << "\n"
                << "printRankDistrFreq = " << o.printRankDistrFreq << "\n"
                << "useQMAttributes = " << flag(o.useQMAttributes) << "\n"
@@ -125,9 +124,6 @@ namespace opalx::run {
         os << "\n[context]\n"
            << "inputBasename = " << d.context.inputBasename << "\n"
            << "inputFileName = " << d.context.inputFileName << "\n"
-           << "restart = " << flag(d.context.restart) << "\n"
-           << "restartFileName = " << d.context.restartFileName << "\n"
-           << "openMode = " << d.context.openMode << "\n"
            << "p0 = " << number(d.context.p0) << "\n";
 
         os << "\n[options]\n";

@@ -73,7 +73,6 @@ protected:
 
     void SetUp() override {
         OpalData::getInstance()->storeInputFn("TestOpalBeamlinePlacement.opal");
-        OpalData::getInstance()->setOpenMode(OpalData::OpenMode::WRITE);
     }
 
     class TestableFieldSolverCmd : public FieldSolverCmd {

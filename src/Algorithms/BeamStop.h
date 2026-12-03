@@ -120,8 +120,8 @@ namespace beam_stop {
  * @brief The stop rules of a run: the DT segment switch of the primary reference, the ZSTOP
  *        plane of each beam, the beams that are done and the end of the run.
  *
- * Owns one BeamStop per container (from the input, with the planes and done flags of a
- * checkpoint); reads the bunch and the step-size schedule the tracker passes in.
+ * Owns one BeamStop per container (from the input); reads the bunch and the step-size schedule
+ * the tracker passes in.
  */
 class BeamStops {
 public:
@@ -148,7 +148,7 @@ public:
     StopRules applyStopRules(
             PartBunch_t& bunch, const StepSizeConfig& stepSizes, bool referenceHit);
 
-    /// Per container, for the checkpoint.
+    /// Per container.
     [[nodiscard]] const std::vector<BeamStop>& stops() const { return stops_m; }
 
 private:

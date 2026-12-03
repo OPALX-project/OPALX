@@ -15,7 +15,6 @@
 #include "Utilities/LogicalError.h"
 #include "Utilities/Util.h"
 
-#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <regex>
@@ -295,7 +294,7 @@ ElementList OpalBeamline::getElementByType(ElementType type) const {
     return elements_of_requested_type;
 }
 
-void OpalBeamline::save3DLattice(const std::string& inputBasename, const bool append) {
+void OpalBeamline::save3DLattice(const std::string& inputBasename) {
     if (ippl::Comm->rank() != 0) return;
 
     ElementList::iterator it  = elements_m.begin();
@@ -304,11 +303,7 @@ void OpalBeamline::save3DLattice(const std::string& inputBasename, const bool ap
     std::ofstream pos;
     std::string fileName = Util::combineFilePath(
             {Util::auxiliaryOutputDirectory, inputBasename + "_ElementPositions.txt"});
-    if (append && std::filesystem::exists(fileName)) {
-        pos.open(fileName, std::ios_base::app);
-    } else {
-        pos.open(fileName);
-    }
+    pos.open(fileName);
 
     MeshGenerator mesh;
     for (auto scan = it; scan != end; ++scan) {

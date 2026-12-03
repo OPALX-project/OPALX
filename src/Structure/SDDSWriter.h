@@ -49,11 +49,9 @@ public:
     // order: name, type, unit, description
     typedef std::tuple<std::string, std::string, std::string, std::string> cols_t;
 
-    SDDSWriter(const std::string& fname, bool restart);
+    SDDSWriter(const std::string& fname, bool append);
 
     virtual ~SDDSWriter() {};
-
-    bool exists() const;
 
 protected:
     void addDescription(const std::string& text, const std::string& content);
@@ -124,8 +122,6 @@ private:
 
     static constexpr unsigned int precision_m = 15;
 };
-
-inline bool SDDSWriter::exists() const { return std::filesystem::exists(fname_m); }
 
 inline void SDDSWriter::addDescription(const std::string& text, const std::string& content) {
     desc_m = std::make_pair(text, content);

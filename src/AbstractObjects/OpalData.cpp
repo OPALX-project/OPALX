@@ -63,23 +63,13 @@ struct OpalDataImpl {
     std::set<AttributeBase*> exprDirectory;
     typedef std::set<AttributeBase*>::iterator exprIterator;
 
-    // true if we restart a simulation
-    bool isRestart_m;
-
-    // Where to resume in a restart run
-    std::string restartFn_m;
-
     // Input file name
     std::string inputFn_m;
-
-    /// Mode for writing files
-    OpalData::OpenMode openMode_m = OpalData::OpenMode::WRITE;
 
     std::vector<std::string> arguments_m;
 };
 
-OpalDataImpl::OpalDataImpl()
-    : mainDirectory(), referenceMomentum(0), modified(false), isRestart_m(false) {}
+OpalDataImpl::OpalDataImpl() : mainDirectory(), referenceMomentum(0), modified(false) {}
 
 OpalDataImpl::~OpalDataImpl() {
     // Make sure the main directory is cleared before the expressions are deleted.
@@ -109,18 +99,6 @@ void OpalData::deleteInstance() {
 OpalData::OpalData() { p = new OpalDataImpl(); }
 
 OpalData::~OpalData() { delete p; }
-
-bool OpalData::inRestartRun() { return p->isRestart_m; }
-
-void OpalData::setRestartRun(const bool& value) { p->isRestart_m = value; }
-
-std::string OpalData::getRestartFileName() { return p->restartFn_m; }
-
-void OpalData::setRestartFileName(std::string s) { p->restartFn_m = s; }
-
-void OpalData::setOpenMode(OpenMode openMode) { p->openMode_m = openMode; }
-
-OpalData::OpenMode OpalData::getOpenMode() const { return p->openMode_m; }
 
 void OpalData::apply(const ObjectFunction& fun) {
     for (ObjectDir::iterator i = p->mainDirectory.begin(); i != p->mainDirectory.end(); ++i) {

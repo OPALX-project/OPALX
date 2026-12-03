@@ -25,11 +25,11 @@
 
 extern Inform* gmsg;
 
-SDDSWriter::SDDSWriter(const std::string& fname, bool restart)
+SDDSWriter::SDDSWriter(const std::string& fname, bool append)
     : fname_m(fname), mode_m(std::ios::out), indent_m("        ") {
     namespace fs = std::filesystem;
 
-    if (fs::exists(fname_m) && restart) {
+    if (fs::exists(fname_m) && append) {
         mode_m = std::ios::app;
         *gmsg << "* Appending data to existing data file: '" << fname_m << "'" << endl;
     } else {

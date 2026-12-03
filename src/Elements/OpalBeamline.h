@@ -189,9 +189,8 @@ public:
     /**
      * @brief Write the element positions to data/<@p inputBasename>_ElementPositions.txt and
      *        the element meshes to data/<@p inputBasename>_ElementPositions.py, on rank 0 only.
-     *        With @p append, add to an existing positions file instead of replacing it.
      */
-    void save3DLattice(const std::string& inputBasename, bool append);
+    void save3DLattice(const std::string& inputBasename);
 
     /**
      * @brief Write data/<@p inputBasename>_3D.opal: the input file @p inputFileName with each

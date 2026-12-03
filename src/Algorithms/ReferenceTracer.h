@@ -18,7 +18,6 @@
 #ifndef OPALX_REFERENCE_TRACER_H
 #define OPALX_REFERENCE_TRACER_H
 
-#include "Algorithms/CavityAutophaser.h"
 #include "Algorithms/ExternalFieldRayTracker.h"
 #include "Algorithms/GeneralElementMapping.h"
 #include "Algorithms/StepSizeConfig.h"
@@ -59,11 +58,10 @@ public:
      * @param dt Time step of the pass [s], normally the smallest DT of the schedule.
      * @param autoPhase Value of OPTION AUTOPHASE: 0 leaves the cavity phases alone, else the
      *        number of refinements of the phase search.
-     * @param cavityPhases If given, autophase adds the phase it sets on each cavity.
      */
     ReferenceTracer(
             const PartData& reference, OpalBeamline& beamline, const StepSizeConfig& stepSizes,
-            double dt, int autoPhase, CavityPhases* cavityPhases = nullptr);
+            double dt, int autoPhase);
 
     /**
      * @brief Trace the reference particle.
@@ -110,8 +108,6 @@ private:
 
     std::set<std::string> visitedElements_m;
     ElementSet previousFields_m;
-    /// Receives the phase autophase sets on each cavity; may be null.
-    CavityPhases* cavityPhases_m;
 };
 
 #endif  // OPALX_REFERENCE_TRACER_H

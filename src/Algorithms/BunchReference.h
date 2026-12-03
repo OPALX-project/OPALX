@@ -6,7 +6,6 @@
 #ifndef OPALX_BUNCH_REFERENCE_H
 #define OPALX_BUNCH_REFERENCE_H
 
-#include "Algorithms/CavityAutophaser.h"
 #include "OPALTypes.h"
 #include "Steppers/TrackReferenceStep.h"
 #include "Utility/IpplTimings.h"
@@ -41,8 +40,8 @@ namespace track_reference {
  * lattice and advances them in every step with the single-particle step of the integration
  * scheme, so that a particle on the reference stays on it.
  *
- * Borrows the bunch, the beamline and the scheme of the tracker; owns the cavity phases that
- * autophase sets and a checkpoint stores, and whether a reference particle hit an element.
+ * Borrows the bunch, the beamline and the scheme of the tracker; owns whether a reference
+ * particle hit an element.
  */
 class BunchReference {
 public:
@@ -51,12 +50,10 @@ public:
      * @param beamReferenceMomenta Per container, the reference momentum [beta*gamma] set on BEAM;
      *        an empty entry uses the bunch mean.
      * @param autoPhase Value of OPTION AUTOPHASE.
-     * @param cavityPhases Phases a checkpoint restored; autophase adds to them.
      */
     BunchReference(
             PartBunch_t& bunch, OpalBeamline& beamline, const NumericalIntegrator& scheme,
-            std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta, int autoPhase,
-            CavityPhases cavityPhases);
+            std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta, int autoPhase);
 
     /**
      * @brief Set the lab-frame pose of each beam's reference particle and its reference-to-lab
@@ -108,9 +105,6 @@ public:
     /// the ranks.
     [[nodiscard]] bool hitElement() const { return hitElement_m; }
 
-    /// Phases autophase set (and a restart restored), for the checkpoint.
-    [[nodiscard]] const CavityPhases& cavityPhases() const { return cavityPhases_m; }
-
 private:
     /// Advance reference positions and momenta through the beamline for one step.
     void updateReferenceParticles();
@@ -129,7 +123,6 @@ private:
     const NumericalIntegrator& scheme_m;
     std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta_m;
     int autoPhase_m;
-    CavityPhases cavityPhases_m;
     bool hitElement_m = false;
     IpplTimings::TimerRef referencePassTimer_m;
 };

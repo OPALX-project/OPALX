@@ -129,7 +129,7 @@ namespace opalx::run {
     struct OptionValues {
         bool echo = false, info = false, mtrace = false, warn = false;
         int seed       = 0;
-        int psDumpFreq = 0, statDumpFreq = 0, checkpointFreq = 0, stepInfoFreq = 0;
+        int psDumpFreq = 0, statDumpFreq = 0, stepInfoFreq = 0;
         int printRankDistrFreq = 0;
         bool useQMAttributes   = false;
         int repartFreq = 0, minBinEmitted = 0;
@@ -165,10 +165,7 @@ namespace opalx::run {
         int runIndex = 0;  ///< 1 for the first RUN of the input file, 2 for the second, ...
         std::string inputBasename;
         std::string inputFileName;  ///< The input file as given on the command line.
-        bool restart = false;
-        std::string restartFileName;
-        std::string openMode;
-        double p0 = 0;  ///< The input variable P0, used to scale magnet strengths.
+        double p0 = 0;              ///< The input variable P0, used to scale magnet strengths.
     };
 
     /**

@@ -53,7 +53,6 @@ protected:
         // Give diagnostic writers an absolute stem so their files stay in this directory.
         testStem_ = (directory_.path() / (std::string("solenoid_") + info->name())).string();
         OpalData::getInstance()->storeInputFn(testStem_ + ".opal");
-        OpalData::getInstance()->setOpenMode(OpalData::OpenMode::WRITE);
     }
 
     void TearDown() override {
@@ -221,7 +220,7 @@ TEST_F(SolenoidPlacementTest, LatticeExportsUseFieldMapEdgesAndSolenoidMeshType)
     EXPECT_EQ(beamline.getElements(Vector_t<double, 3>(0.0, 0.0, 1.10)).size(), 1u);
     EXPECT_TRUE(beamline.getElements(Vector_t<double, 3>(0.0, 0.0, 1.30)).empty());
 
-    ASSERT_NO_THROW(beamline.save3DLattice(testStem_, false));
+    ASSERT_NO_THROW(beamline.save3DLattice(testStem_));
 
     std::ifstream txt(outputPath("_ElementPositions.txt"));
     ASSERT_TRUE(txt.is_open());
@@ -334,7 +333,7 @@ TEST_F(SolenoidPlacementTest, DriftMeshesAsBlueCylinderUsingFirstNonDriftReferen
     beamline.addElement(drift, *bunch);
     beamline.addElement(solenoid, *bunch);
     beamline.placeElements();
-    beamline.save3DLattice(testStem_, false);
+    beamline.save3DLattice(testStem_);
 
     std::ifstream py(outputPath("_ElementPositions.py"));
     ASSERT_TRUE(py.is_open());
@@ -355,7 +354,7 @@ TEST_F(SolenoidPlacementTest, QuadrupoleMeshesAsPoleBodyRatherThanGenericCylinde
     OpalBeamline beamline;
     beamline.addElement(quadrupole, *bunch);
     beamline.placeElements();
-    beamline.save3DLattice(testStem_, false);
+    beamline.save3DLattice(testStem_);
 
     std::ifstream py(outputPath("_ElementPositions.py"));
     ASSERT_TRUE(py.is_open());

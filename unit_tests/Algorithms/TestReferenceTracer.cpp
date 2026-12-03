@@ -61,7 +61,6 @@ protected:
 
     void SetUp() override {
         OpalData::getInstance()->storeInputFn("TestReferenceTracer.opal");
-        OpalData::getInstance()->setOpenMode(OpalData::OpenMode::WRITE);
         std::filesystem::create_directories(OpalData::getInstance()->getAuxiliaryOutputDirectory());
         bunch_m = makeBunch();
     }

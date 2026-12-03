@@ -296,18 +296,3 @@ void DataSink::dumpBinConfig(
 
     binConfigWriter_m->writeEntry(step, time, preMerge, binCounts, binWidths, xMin);
 }
-
-void DataSink::rewindToCheckpoint(PartBunch_t& beam) {
-    for (const auto& writer : h5Writers_m) {
-        writer->rewindToTime(beam.getT(), beam.getdT());
-    }
-
-    const std::size_t count = std::min(statWriters_m.size(), beam.getNumParticleContainers());
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto pc = beam.getParticleContainer(i);
-        if (!pc || !statWriters_m[i]->exists()) {
-            continue;
-        }
-        statWriters_m[i]->rewindToSpos(pc->get_sPos());
-    }
-}

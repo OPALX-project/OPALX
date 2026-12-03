@@ -27,7 +27,6 @@
 
 #include "SpaceCharge/SpaceChargeSolver.h"
 
-#include "Structure/CheckpointFile.h"
 #include "Structure/DataSink.h"
 #include "Utilities/Timer.h"
 #include "Utilities/Util.h"
@@ -50,11 +49,6 @@ ParallelTracker::ParallelTracker(TrackingSetup setup)
       dtCurrentTrack_m(0.0),
       sStart_m(setup.sStart),
       globalPhaseShift_m(setup.globalPhaseShift),
-      restarting_m(setup.restarting),
-      restartGlobalStep_m(setup.restartGlobalStep),
-      restartDt_m(setup.restartDt),
-      restartPosition_m(setup.restartPosition),
-      checkpointPath_m(std::move(setup.checkpointPath)),
       emFieldDumps_m(std::move(setup.emFieldDumps)),
       trackStartTimer_m(IpplTimings::getTimer("Track: start")),
       stepTimeStepTimer_m(IpplTimings::getTimer("Step: time step")),
@@ -67,11 +61,10 @@ ParallelTracker::ParallelTracker(TrackingSetup setup)
       stepRemoveLostTimer_m(IpplTimings::getTimer("Step: remove lost")),
       stepOutputTimer_m(IpplTimings::getTimer("Step: output")),
       stepStopRulesTimer_m(IpplTimings::getTimer("Step: stop rules")),
-      stepCheckpointTimer_m(IpplTimings::getTimer("Step: checkpoint")),
       trackFinishTimer_m(IpplTimings::getTimer("Track: finish")),
       references_m(
               *setup.bunch, itsOpalBeamline_m, *integrator_m, std::move(setup.beamReferenceMomenta),
-              options_m.autoPhase, std::move(setup.cavityPhases)) {
+              options_m.autoPhase) {
     for (unsigned int i = 0; i < setup.sStop.size(); ++i) {
         stepSizes_m.push_back(setup.dt[i], setup.sStop[i], setup.maxSteps[i]);
     }
@@ -84,25 +77,20 @@ ParallelTracker::ParallelTracker(TrackingSetup setup)
 
 void ParallelTracker::execute() {
     IpplTimings::startTimer(trackStartTimer_m);
-    const bool started = startTracking();
+    startTracking();
     IpplTimings::stopTimer(trackStartTimer_m);
-    if (started) trackSteps();
+    trackSteps();
 }
 
-bool ParallelTracker::startTracking() {
+void ParallelTracker::startTracking() {
     Inform m("ParallelTracker::startTracking");
     // The reference start and pass may cross a MONITOR; only the step loop records.
     itsOpalBeamline_m.setMonitorsRecordReference(false);
-    if (restarting_m) {
-        stepSizes_m.resumeFromCheckpoint(restartPosition_m, restartDt_m, restartGlobalStep_m);
-    }
 
     // PartBunch::resetPcActive() ran in the constructor while containers were still empty
     // (allocate-then-destroy for capacity). Initial particles are loaded later in TrackRun
     // without refreshing these flags, so reference updates must not skip all containers.
-    if (!restarting_m || restartPosition_m.stepsCompletedInSegment == 0) {
-        itsBunch_m->resetPcActive();
-    }
+    itsBunch_m->resetPcActive();
     emittingSamplers_m.activateEmittingContainers(*itsBunch_m, itsBunch_m->getT());
 
     // Ensure the time step is positive for the setup phase (buildTracking() did so as well,
@@ -114,23 +102,12 @@ bool ParallelTracker::startTracking() {
 
     placeReferences();
 
-    if (stepSizes_m.reachedEnd()) {
-        *gmsg << level1 << "* Checkpoint is already at the end of the configured tracking "
-              << "schedule; no integration steps remain." << endl;
-        itsOpalBeamline_m.switchElementsOff();
-        Kokkos::fence();
-        return false;
-    }
-
     references_m.tracePrimary(stepSizes_m, minTimeStep);
 
-    // Legacy OPAL emission starts a fresh tracker before the RF reference time for centered
-    // flat-top pulses. Checkpoint time already contains this shift and must not be shifted again.
-    double time = itsBunch_m->getT();
-    if (!restarting_m) {
-        time -= globalPhaseShift_m;
-        itsBunch_m->setT(time);
-    }
+    // Legacy OPAL emission starts the tracker before the RF reference time for centered
+    // flat-top pulses.
+    const double time = itsBunch_m->getT() - globalPhaseShift_m;
+    itsBunch_m->setT(time);
     m << level4 << "Reset bunch time to " << time << "." << endl;
 
     printTrackStart(time);
@@ -140,27 +117,22 @@ bool ParallelTracker::startTracking() {
 
     // Only crossings in the step loop write MONITOR output.
     itsOpalBeamline_m.setMonitorsRecordReference(true);
-    return true;
 }
 
 void ParallelTracker::placeReferences() {
-    // A fresh run derives each reference pose from its initial distribution. A restart must keep
-    // the per-container reference pose and reference-to-lab transform stored in the checkpoint.
-    if (!restarting_m) {
-        references_m.setInitialPoses(emittingSamplers_m);
+    // Each reference pose comes from the initial distribution of its container.
+    references_m.setInitialPoses(emittingSamplers_m);
 
-        // Integrate reference orbits forward until all container path lengths reach sStart_m.
-        const auto selectTimeStep = [this](double dt) {
-            dtCurrentTrack_m = dt;
-            itsBunch_m->setdT(selectDT());
-        };
-        if (references_m.findStartPositions(sStart_m, stepSizes_m, selectTimeStep)) changeDT();
-        stepSizes_m.advanceToPos(sStart_m);
-    } else {
-        stepSizes_m.advanceToIndex(restartPosition_m.segment);
-    }
+    // Integrate reference orbits forward until all container path lengths reach sStart_m.
+    const auto selectTimeStep = [this](double dt) {
+        dtCurrentTrack_m = dt;
+        itsBunch_m->setdT(selectDT());
+    };
+    if (references_m.findStartPositions(sStart_m, stepSizes_m, selectTimeStep)) changeDT();
+    stepSizes_m.advanceToPos(sStart_m);
+
     // Decay daughter containers use their root's reference particle, frame and path length.
-    // Copy them after the start search, and after a restart in case the checkpoint differs.
+    // Copy them after the start search.
     references_m.copyFollowers();
 }
 
@@ -183,16 +155,12 @@ void ParallelTracker::printTrackStart(double time) {
 void ParallelTracker::trackSteps() {
     Inform m("ParallelTracker::trackSteps");
 
-    // The position within the step-size schedule.
-    std::size_t segmentIndex = stepSizes_m.getCurrentIndex();
-    unsigned long long stepsCompletedInSegment =
-            restarting_m ? restartPosition_m.stepsCompletedInSegment : 0;
-
     bool stopRun = false;
     while (!stepSizes_m.reachedEnd()) {
         IpplTimings::startTimer(stepTimeStepTimer_m);
-        const unsigned long long stepsInSegment = stepSizes_m.getNumSteps();
-        startSegment(stepsCompletedInSegment);
+        const unsigned long long stepsInSegment    = stepSizes_m.getNumSteps();
+        unsigned long long stepsCompletedInSegment = 0;
+        startSegment();
 
         while (stepsCompletedInSegment < stepsInSegment) {
             // In the first pass the timer still runs from startSegment(); starting a running
@@ -231,11 +199,7 @@ void ParallelTracker::trackSteps() {
 
             const auto stop =
                     beamStops_m.applyStopRules(*itsBunch_m, stepSizes_m, references_m.hitElement());
-            const bool segmentComplete = !itsBunch_m->anyPcActive()
-                                         || stepsCompletedInSegment == stepsInSegment
-                                         || stop.switchSegment;
             IpplTimings::stopTimer(stepStopRulesTimer_m);
-            writeCheckpointIfDue(segmentComplete, segmentIndex, stepsCompletedInSegment);
 
             if (stop.runFinished) {
                 stopRun = true;
@@ -254,26 +218,21 @@ void ParallelTracker::trackSteps() {
 
         if (stopRun) break;
         ++stepSizes_m;
-        ++segmentIndex;
-        stepsCompletedInSegment = 0;
     }
     IpplTimings::startTimer(trackFinishTimer_m);
     finishTracking();
     IpplTimings::stopTimer(trackFinishTimer_m);
 }
 
-void ParallelTracker::startSegment(unsigned long long stepsCompletedInSegment) {
+void ParallelTracker::startSegment() {
     Inform m("ParallelTracker::startSegment");
-    const unsigned long long step = itsBunch_m->getGlobalTrackStep();
-    const unsigned long long trackSteps =
-            step + (stepSizes_m.getNumSteps() - stepsCompletedInSegment);
-    dtCurrentTrack_m = stepSizes_m.getdT();
+    const unsigned long long step       = itsBunch_m->getGlobalTrackStep();
+    const unsigned long long trackSteps = step + stepSizes_m.getNumSteps();
+    dtCurrentTrack_m                    = stepSizes_m.getdT();
 
     // Select global dt from dtCurrentTrack_m and copy to all container dt views.
     changeDT();
-    if (stepsCompletedInSegment == 0) {
-        itsBunch_m->resetPcActive();
-    }
+    itsBunch_m->resetPcActive();
     emittingSamplers_m.activateEmittingContainers(*itsBunch_m, itsBunch_m->getT());
 
     m << level2 << "Starting track with dt = " << Util::getTimeString(dtCurrentTrack_m)
@@ -287,7 +246,7 @@ void ParallelTracker::advanceParticles() {
     integrator_m->advance();
 
     // Emitted particles used a fraction of the step as their dt in their creation step; from here
-    // on they use the bunch dt. Decay copies dt to the daughters and the checkpoint stores it.
+    // on they use the bunch dt. Decay copies dt to the daughters.
     IpplTimings::startTimer(stepTimeStepTimer_m);
     itsBunch_m->setTimeStep(itsBunch_m->getdT());
     IpplTimings::stopTimer(stepTimeStepTimer_m);
@@ -349,24 +308,6 @@ std::vector<opalx::moments::BeamMoments> ParallelTracker::removeLostParticles(
         stepMoments.assign(stepMoments.size(), {});
     }
     return stepMoments;
-}
-
-void ParallelTracker::writeCheckpointIfDue(
-        bool segmentComplete, std::size_t segmentIndex,
-        unsigned long long stepsCompletedInSegment) {
-    if (options_m.checkpointFreq > 0
-        && itsBunch_m->getGlobalTrackStep() % options_m.checkpointFreq == 0) {
-        IpplTimings::startTimer(stepCheckpointTimer_m);
-        Inform m("ParallelTracker::writeCheckpointIfDue");
-        const std::size_t nextSegment = segmentComplete ? segmentIndex + 1 : segmentIndex;
-        const unsigned long long nextSegmentSteps = segmentComplete ? 0 : stepsCompletedInSegment;
-        CheckpointFile::write(
-                checkpointPath_m, *itsBunch_m, nextSegment, nextSegmentSteps, beamStops_m.stops(),
-                references_m.cavityPhases());
-        m << level2 << "Wrote checkpoint '" << checkpointPath_m << "' after global step "
-          << itsBunch_m->getGlobalTrackStep() << "." << endl;
-        IpplTimings::stopTimer(stepCheckpointTimer_m);
-    }
 }
 
 void ParallelTracker::finishTracking() {

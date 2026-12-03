@@ -35,14 +35,13 @@ extern Inform* gmsg;
 
 ReferenceTracer::ReferenceTracer(
         const PartData& reference, OpalBeamline& beamline, const StepSizeConfig& stepSizes,
-        const double dt, int autoPhase, CavityPhases* cavityPhases)
+        const double dt, int autoPhase)
     : reference_m(reference),
       beamline_m(beamline),
       stepSizes_m(stepSizes),
       dt_m(dt),
       autoPhase_m(autoPhase),
-      rayTracker_m(beamline, reference),
-      cavityPhases_m(cavityPhases) {
+      rayTracker_m(beamline, reference) {
     if (!(std::isfinite(dt_m) && dt_m > 0.0))
         throw OpalException("ReferenceTracer", "The reference pass needs a positive DT.");
 }
@@ -148,7 +147,7 @@ void ReferenceTracer::autophaseCavities(const ElementSet& fields) {
             && visitedElements_m.find(element->getName()) == visitedElements_m.end()) {
             const auto initialR = beamline_m.transformToLocalCS(element, ray_m.position);
             const auto initialP = beamline_m.rotateToLocalCS(element, ray_m.momentum);
-            CavityAutophaser autophaser(reference_m, element, autoPhase_m, cavityPhases_m);
+            CavityAutophaser autophaser(reference_m, element, autoPhase_m);
             autophaser.getPhaseAtMaxEnergy(initialR, initialP, ray_m.time, dt_m);
         }
     }

@@ -27,7 +27,7 @@
 class StatWriter : public StatBaseWriter {
 public:
     /// @param inputFileName Input file named in the header.
-    StatWriter(const std::string& fname, const std::string& inputFileName, bool restart);
+    StatWriter(const std::string& fname, const std::string& inputFileName, bool append);
 
     /** \brief Write statistical data.
      *

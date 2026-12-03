@@ -36,16 +36,6 @@ H5PartWrapperForPT::H5PartWrapperForPT(
       h5DeviceHostCopyTimer_m(IpplTimings::getTimer("H5 device host copy")),
       h5DatasetWriteTimer_m(IpplTimings::getTimer("H5 dataset write")) {}
 
-H5PartWrapperForPT::H5PartWrapperForPT(
-        const std::string& fileName, const DataSinkOptions& options, int restartStep,
-        std::string sourceFile, h5_int32_t flags)
-    : H5PartWrapper(fileName, restartStep, sourceFile, flags),
-      options_m(options),
-      h5TotalStepTimer_m(IpplTimings::getTimer("H5 total step")),
-      h5StepHeaderTimer_m(IpplTimings::getTimer("H5 step header")),
-      h5DeviceHostCopyTimer_m(IpplTimings::getTimer("H5 device host copy")),
-      h5DatasetWriteTimer_m(IpplTimings::getTimer("H5 dataset write")) {}
-
 H5PartWrapperForPT::~H5PartWrapperForPT() {}
 
 void H5PartWrapperForPT::writeHeader() {

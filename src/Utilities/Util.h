@@ -168,9 +168,6 @@ namespace Util {
         KahanAccumulation& operator+=(double value);
     };
 
-    unsigned int rewindLinesSDDS(
-            const std::string& fileName, double maxSPos, bool checkForTime = true);
-
     std::string base64_encode(
             const std::string& string_to_encode);  // unsigned char const* , unsigned int len);
 

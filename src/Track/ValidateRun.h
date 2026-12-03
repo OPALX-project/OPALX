@@ -18,7 +18,7 @@ namespace opalx::run {
      * @brief Check a run description before anything is allocated.
      *
      * Holds the checks that TrackRun::execute() and ParallelTracker::execute() used to make one
-     * by one: missing objects, photon and decay beams, restart limits and beam stops. Each
+     * by one: missing objects, photon and decay beams and beam stops. Each
      * message is the one the old check threw.
      *
      * @note Checks that need built elements stay where they are: ElementBase::checkRegions()

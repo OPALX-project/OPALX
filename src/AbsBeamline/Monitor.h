@@ -45,7 +45,7 @@ public:
     virtual void recordReference(
             const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, const double t);
 
-    /// Takes ASCIIDUMP, COMPUTEPERCENTILES, the restart flag and the open mode of the loss file.
+    /// Takes ASCIIDUMP and COMPUTEPERCENTILES.
     void setRunValues(
             const opalx::run::OptionValues& options,
             const opalx::run::RunContext& context) override;
@@ -87,8 +87,6 @@ private:
     // Run values, see setRunValues(); the defaults are those of a fresh run without OPTION.
     bool asciiDump_m          = false;
     bool computePercentiles_m = false;
-    bool restart_m            = false;
-    bool appendOutput_m       = false;  ///< Append to an existing loss file (restart).
 
     std::unique_ptr<LossDataSink> lossDs_m;
 

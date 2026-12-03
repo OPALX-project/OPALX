@@ -49,9 +49,7 @@ DistributionSettings::DistributionSettings(
     }
     distrTypeT_m = typeStringToDistType_s.at(distT_m);
 
-    // This flag is used for every distribution type during checkpoint restart
-    // validation. Initialize it from the input before dispatching to the
-    // type-specific setup.
+    // Every distribution type reads EMITTED; set it before the type-specific setup.
     emitting_m = values.getBool("EMITTED");
 
     switch (distrTypeT_m) {

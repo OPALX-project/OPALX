@@ -23,9 +23,7 @@
 #include <regex>
 
 #include <cctype>
-#include <fstream>
 #include <iostream>
-#include <queue>
 
 namespace Util {
     std::string getGitRevision() { return std::string(GIT_VERSION); }
@@ -86,118 +84,6 @@ namespace Util {
         this->correction = (t - this->sum) - y;
         this->sum        = t;
         return *this;
-    }
-
-    /** \brief
-     *  rewind the SDDS file such that the spos of the last step is less or equal to maxSPos
-     */
-    unsigned int rewindLinesSDDS(const std::string& fileName, double maxSPos, bool checkForTime) {
-        if (ippl::Comm->rank() > 0) return 0;
-
-        std::fstream fs(fileName.c_str(), std::fstream::in);
-        if (!fs.is_open()) return 0;
-
-        std::string line;
-        std::queue<std::string> allLines;
-        unsigned int numParameters = 0;
-        unsigned int numColumns    = 0;
-        unsigned int sposColumnNr  = 0;
-        unsigned int timeColumnNr  = 0;
-        double spos, time = 0.0;
-        double lastTime = -1.0;
-
-        std::regex parameters("&parameter");
-        std::regex column("&column");
-        std::regex data("&data");
-        std::regex end("&end");
-        std::regex name("name=([a-zA-Z0-9\\$_]+)");
-        std::smatch match;
-
-        std::istringstream linestream;
-
-        while (std::getline(fs, line)) {
-            allLines.push(line);
-        }
-        fs.close();
-
-        fs.open(fileName.c_str(), std::fstream::out);
-
-        if (!fs.is_open()) return 0;
-
-        do {
-            line = allLines.front();
-            allLines.pop();
-            fs << line << "\n";
-            if (std::regex_search(line, match, parameters)) {
-                ++numParameters;
-                while (!std::regex_search(line, match, end)) {
-                    line = allLines.front();
-                    allLines.pop();
-                    fs << line << "\n";
-                }
-            } else if (std::regex_search(line, match, column)) {
-                ++numColumns;
-                while (!std::regex_search(line, match, name)) {
-                    line = allLines.front();
-                    allLines.pop();
-                    fs << line << "\n";
-                }
-                if (match[1] == "s") {
-                    sposColumnNr = numColumns;
-                }
-                if (match[1] == "t") {
-                    timeColumnNr = numColumns;
-                }
-                while (!std::regex_search(line, match, end)) {
-                    line = allLines.front();
-                    allLines.pop();
-                    fs << line << "\n";
-                }
-            }
-        } while (!std::regex_search(line, match, data));
-
-        while (!std::regex_search(line, match, end)) {
-            line = allLines.front();
-            allLines.pop();
-            fs << line << "\n";
-        }
-
-        for (unsigned int i = 0; i < numParameters; ++i) {
-            fs << allLines.front() << "\n";
-            allLines.pop();
-        }
-
-        while (!allLines.empty()) {
-            line = allLines.front();
-
-            linestream.str(line);
-            if (checkForTime) {
-                for (unsigned int i = 0; i < timeColumnNr; ++i) {
-                    linestream >> time;
-                }
-            }
-
-            linestream.str(line);
-            for (unsigned int i = 0; i < sposColumnNr; ++i) {
-                linestream >> spos;
-            }
-
-            if ((spos - maxSPos) > 1e-20 * Physics::c) break;
-
-            allLines.pop();
-
-            if (!checkForTime || (time - lastTime) > 1e-20) fs << line << "\n";
-
-            lastTime = time;
-        }
-
-        fs.close();
-
-        if (!allLines.empty())
-            *ippl::Info << level2 << "rewind " + fileName + " to " + std::to_string(maxSPos) << " m"
-                        << endl;
-
-        return allLines.size();
     }
 
     /*

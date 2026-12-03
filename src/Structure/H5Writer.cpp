@@ -20,9 +20,7 @@
 #include "Physics/Units.h"
 
 H5Writer::H5Writer(H5PartWrapper* h5wrapper) : h5wrapper_m(h5wrapper) {
-    if (!h5wrapper->startedFromExistingFile()) {
-        h5wrapper->writeHeader();
-    }
+    h5wrapper->writeHeader();
     h5wrapper->close();
 }
 

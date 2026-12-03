@@ -112,7 +112,6 @@ protected:
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
         testStem_        = std::string("fieldmapelement_") + info->name();
         OpalData::getInstance()->storeInputFn((directory_.path() / (testStem_ + ".opal")).string());
-        OpalData::getInstance()->setOpenMode(OpalData::OpenMode::WRITE);
     }
 
     void TearDown() override {

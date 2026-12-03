@@ -4,9 +4,8 @@
 //
 #include "Track/BuildTracking.h"
 
+#include "Algorithms/StepSizeConfig.h"
 #include "Moments/BeamMoments.h"
-
-#include "AbsBeamline/RFCavity.h"
 
 #include "Distribution/DistributionSettings.h"
 
@@ -37,7 +36,6 @@
 #include "Utilities/LogicalError.h"
 #include "Utilities/OpalException.h"
 
-#include "Structure/CheckpointFile.h"
 #include "Structure/DataSink.h"
 #include "Structure/EmissionSource.h"
 #include "Structure/FieldSolverCmd.h"
@@ -158,7 +156,6 @@ namespace opalx::run {
             objects.phaseSpaceSinks.clear();
             objects.phaseSpaceSinks.reserve(numParticleContainers);
 
-            const bool isRestart        = context.restart;
             const std::string inputBase = context.inputBasename;
 
             // The OPTION values the writers need.
@@ -173,30 +170,23 @@ namespace opalx::run {
             sinkOptions.rhoDump            = options.rhoDump;
             sinkOptions.beamHaloBoundary   = options.beamHaloBoundary;
 
-            // One .h5 file per beam: a restart reopens an existing file, otherwise a new one.
+            // One new .h5 file per beam.
             for (size_t i = 0; sinkOptions.enableHDF5 && i < numParticleContainers; ++i) {
                 const std::string stem =
                         DataSink::diagnosticStemForContainer(inputBase, numParticleContainers, i);
-                const std::string dest = stem + std::string(".h5");
-
-                if (isRestart && std::filesystem::exists(dest)) {
-                    objects.phaseSpaceSinks.push_back(
-                            std::make_unique<H5PartWrapperForPT>(
-                                    dest, sinkOptions, -1, dest, H5_O_RDWR));
-                } else {
-                    objects.phaseSpaceSinks.push_back(
-                            std::make_unique<H5PartWrapperForPT>(dest, sinkOptions, H5_O_WRONLY));
-                }
+                objects.phaseSpaceSinks.push_back(
+                        std::make_unique<H5PartWrapperForPT>(
+                                stem + std::string(".h5"), sinkOptions, H5_O_WRONLY));
             }
 
-            // The DataSink borrows the .h5 files. It appends to the .stat files on a restart and
-            // on a later RUN of the same input.
+            // The DataSink borrows the .h5 files. It appends to the .stat files on a later RUN of
+            // the same input.
             std::vector<H5PartWrapper*> sinks;
             for (const auto& sink : objects.phaseSpaceSinks)
                 sinks.push_back(sink.get());
             objects.dataSink = std::make_unique<DataSink>(
                     sinkOptions, sinks, numParticleContainers, inputBase, context.inputFileName,
-                    isRestart || context.runIndex > 1);
+                    context.runIndex > 1);
             return objects.dataSink.get();
         }
 
@@ -220,11 +210,9 @@ namespace opalx::run {
         /**
          * @brief Stop condition of every beam: TRACK ZSTOP for the first, BEAM ZSTOP or
          *        UNTILMAXSTEPS for the others.
-         * @param restored Planes and done flags from a checkpoint; empty for a fresh run.
          */
         std::vector<BeamStop> makeBeamStops(
-                const std::vector<BeamDescription>& beams, const TrackDescription& track,
-                const std::vector<BeamStop>& restored) {
+                const std::vector<BeamDescription>& beams, const TrackDescription& track) {
             // validate() checked the combinations of TRACK ZSTOP, BEAM ZSTOP and UNTILMAXSTEPS.
             std::vector<BeamStop> stops(beams.size());
             for (std::size_t i = 0; i < beams.size(); ++i) {
@@ -232,13 +220,6 @@ namespace opalx::run {
                 stops[i].untilMaxSteps = beams[i].untilMaxSteps;
             }
             if (track.zStopGiven) stops[0].zStop = track.zStop.back();
-            for (std::size_t i = 0; i < stops.size() && i < restored.size(); ++i) {
-                // A restart continues with the planes and done flags of the checkpoint.
-                stops[i].planeSet    = restored[i].planeSet;
-                stops[i].planeOrigin = restored[i].planeOrigin;
-                stops[i].planeNormal = restored[i].planeNormal;
-                stops[i].done        = restored[i].done;
-            }
             return stops;
         }
 
@@ -338,26 +319,6 @@ namespace opalx::run {
             }
         }
 
-        /// Set the phases of the RF cavities that a checkpoint stored; autophase leaves these
-        /// cavities alone.
-        void restoreCavityPhases(OpalBeamline& beamline, const CavityPhases& phases) {
-            ElementList cavities       = beamline.getElementByType(ElementType::RFCAVITY);
-            ElementList travelingWaves = beamline.getElementByType(ElementType::TRAVELINGWAVE);
-            cavities.insert(cavities.end(), travelingWaves.begin(), travelingWaves.end());
-            for (auto it = phases.begin(); it != phases.end(); ++it) {
-                for (const auto& cavity : cavities) {
-                    if (cavity->getName() != it->first) continue;
-                    auto* element = static_cast<RFCavity*>(cavity.get());
-                    element->setPhasem(it->second);
-                    element->setAutophaseVeto();
-                    *gmsg << level3
-                          << "Restored cavity phase from the h5 file. Name: " << element->getName()
-                          << ", phase: " << it->second << " rad" << endl;
-                    break;
-                }
-            }
-        }
-
         /**
          * @brief Hand the elements of the line to an OpalBeamline in line order (addElement()
          *        calls initialise()), place them, write the 3D lattice files and build the
@@ -365,13 +326,11 @@ namespace opalx::run {
          *
          * Every element gets the OPTION values and the run context first (setRunValues()); an
          * element without REACH gets OPTION ELEMENTMAPPINGREACH before it is added.
-         * @param cavityPhases The cavity phases a checkpoint stored; empty for a fresh run.
          */
         OpalBeamline buildBeamline(
                 const LineDescription& line,
                 const std::vector<std::shared_ptr<ElementBase>>& elements, PartBunch_t& bunch,
-                const CavityPhases& cavityPhases, const OptionValues& options,
-                const RunContext& context) {
+                const OptionValues& options, const RunContext& context) {
             OpalBeamline beamline(
                     Vector_t<double, 3>(line.origin[0], line.origin[1], line.origin[2]),
                     Quaternion(
@@ -398,12 +357,10 @@ namespace opalx::run {
             beamline.placeElements();
 
             // Save file with element position
-            beamline.save3DLattice(context.inputBasename, context.openMode == "APPEND");
+            beamline.save3DLattice(context.inputBasename);
 
             // Save input file with 6D positions of elements
             beamline.save3DInput(context.inputFileName, context.inputBasename);
-
-            restoreCavityPhases(beamline, cavityPhases);
 
             beamline.buildElementMapping(options.elementMappingGrid, options.elementMappingReach);
             return beamline;
@@ -645,30 +602,10 @@ namespace opalx::run {
             std::vector<std::vector<std::shared_ptr<SamplingBase>>> emittingSamplers;
             /// Reference momentum along REFDIRECTION of a beam with a file distribution.
             std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta;
-            CheckpointFile::Metadata checkpoint;  ///< Empty for a fresh run.
         };
 
         /**
-         * @brief A restart: particles, reference particles, time and time step come from the
-         *        checkpoint, and the output files are rewound to it. Nothing is sampled.
-         */
-        StartState restoreCheckpoint(
-                const RunDescription& description, PartBunch_t& bunch, DataSink& dataSink) {
-            const RunContext& context = description.context;
-            StartState start;
-            start.sStart = description.track.zStart;
-            start.emittingSamplers.resize(bunch.getNumParticleContainers());
-            start.beamReferenceMomenta.resize(bunch.getNumParticleContainers());
-            start.checkpoint = CheckpointFile::read(context.restartFileName, bunch);
-            dataSink.rewindToCheckpoint(bunch);
-            *gmsg << level1 << "* Restored checkpoint '" << context.restartFileName
-                  << "' at global step " << start.checkpoint.globalTrackStep
-                  << ", t = " << Util::getTimeString(start.checkpoint.time) << "." << endl;
-            return start;
-        }
-
-        /**
-         * @brief A fresh run: sample the distributions of every beam. The run starts at ZSTART,
+         * @brief Sample the distributions of every beam. The run starts at ZSTART,
          *        or at 0 if the first beam has no particles yet, and the bunch gets the DT of the
          *        segment that holds the start.
          */
@@ -762,11 +699,9 @@ namespace opalx::run {
         setupGlobalProcesses(bunch, beamSetups);
         wireDaughterContainers(bunch, description.beams, track.beamNames, beamSetups);
 
-        // 6. The start. A fresh run samples its distributions and sets the start position and
-        //    the bunch time step. A restart restores the exact saved particle state instead, so
-        //    sampling it again would duplicate particles and consume random numbers.
-        StartState start = context.restart ? restoreCheckpoint(description, bunch, *dataSink)
-                                           : sampleBeams(description, bunch, beamSetups);
+        // 6. The start: sample the distributions, set the start position and the bunch time
+        //    step.
+        StartState start = sampleBeams(description, bunch, beamSetups);
 
         // 7. The space-charge solver: fields and a warmup solve, also for TYPE = NONE.
         objects.spaceChargeSolver = opalx::spacecharge::makeSpaceChargeSolver(
@@ -779,10 +714,9 @@ namespace opalx::run {
         }
         bunch.print(*gmsg, initialMoments);
 
-        // 9. Everything the tracker reads, in one struct: schedule, start, emission, restart
-        //    values, OPTION values, field dumps, the time integrator and the stop rule of each
+        // 9. Everything the tracker reads, in one struct: schedule, start, emission,
+        //    OPTION values, field dumps, the time integrator and the stop rule of each
         //    beam.
-        const CheckpointFile::Metadata& checkpoint = start.checkpoint;
         TrackingSetup setup;
         setup.bunch                = &bunch;
         setup.spaceChargeSolver    = objects.spaceChargeSolver.get();
@@ -795,24 +729,16 @@ namespace opalx::run {
         setup.globalPhaseShift     = start.globalPhaseShift;
         setup.emittingSamplers     = EmittingSamplers(std::move(start.emittingSamplers));
         setup.beamReferenceMomenta = std::move(start.beamReferenceMomenta);
-        setup.restarting           = context.restart;
-        setup.restartGlobalStep    = static_cast<unsigned long long>(checkpoint.globalTrackStep);
-        setup.restartDt            = checkpoint.dt;
-        setup.restartPosition      = StepSizeConfig::ResumePosition{
-                checkpoint.stepSizeSegment, checkpoint.stepsCompletedInSegment};
-        setup.cavityPhases   = checkpoint.cavityPhases;
-        setup.checkpointPath = CheckpointFile::defaultPath(context.inputBasename);
-        setup.options        = options;
-        setup.emFieldDumps   = description.emFieldDumps;
-        setup.timeIntegrator = track.timeIntegrator;
-        setup.beamStops      = makeBeamStops(description.beams, track, checkpoint.beamStops);
+        setup.options              = options;
+        setup.emFieldDumps         = description.emFieldDumps;
+        setup.timeIntegrator       = track.timeIntegrator;
+        setup.beamStops            = makeBeamStops(description.beams, track);
 
         // 10. The beamline: initialise, place and check the elements and build the element
         //     grid. The tracker steps with a positive time step, and elements read it in
         //     initialise().
         bunch.setdT(std::abs(bunch.getdT()));
-        setup.beamline = buildBeamline(
-                description.line, elements, bunch, checkpoint.cavityPhases, options, context);
+        setup.beamline = buildBeamline(description.line, elements, bunch, options, context);
         return setup;
     }
 
