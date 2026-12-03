@@ -269,10 +269,11 @@ namespace opalx::spacecharge {
                     const Vector d = points[i + 1] - points[i];
                     for (unsigned c = 0; c < 3; ++c)
                         ASSERT_EQ(data(i, c), d[c]);
-                    ASSERT_EQ(data(i, 3), d.dot(d));
-                    ASSERT_EQ(data(i, 4), euclidean_norm(d));
+                    // Independent evaluations may contract floating-point operations differently.
+                    ASSERT_DOUBLE_EQ(data(i, 3), d.dot(d));
+                    ASSERT_DOUBLE_EQ(data(i, 4), euclidean_norm(d));
                     ASSERT_EQ(data(i, 5), prefix);
-                    prefix += euclidean_norm(d);
+                    prefix += data(i, 4);
                 }
                 EXPECT_EQ(path.length(), prefix);
                 for (std::size_t node = 2 * view.leaves - 1; node > 0; --node)
