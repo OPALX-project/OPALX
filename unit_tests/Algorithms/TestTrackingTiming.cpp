@@ -7,6 +7,21 @@
 #include "Utilities/TrackingTiming.h"
 #include "gtest/gtest.h"
 
+namespace {
+    // Kernels live in free functions: nvcc rejects device lambdas in the private TestBody().
+    template <class View>
+    void fillIndices(View values) {
+        Kokkos::parallel_for(
+                "first phase", values.extent(0), KOKKOS_LAMBDA(size_t i) { values(i) = int(i); });
+    }
+
+    template <class View>
+    void tripleValues(View values) {
+        Kokkos::parallel_for(
+                "second phase", values.extent(0), KOKKOS_LAMBDA(size_t i) { values(i) *= 3; });
+    }
+}  // namespace
+
 class TrackingTimingTest : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
@@ -55,11 +70,9 @@ TEST_F(TrackingTimingTest, AdjacentPhasesCompleteWorkAndExceptionsStopScopes) {
     {
         Region parent(Stage::Step);
         Region phase(Stage::Control);
-        Kokkos::parallel_for(
-                "first phase", values.extent(0), KOKKOS_LAMBDA(size_t i) { values(i) = int(i); });
+        fillIndices(values);
         phase.switchTo(Stage::Transport1);
-        Kokkos::parallel_for(
-                "second phase", values.extent(0), KOKKOS_LAMBDA(size_t i) { values(i) *= 3; });
+        tripleValues(values);
         phase.stop();
         phase.stop();
     }

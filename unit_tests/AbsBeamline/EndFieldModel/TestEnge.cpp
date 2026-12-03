@@ -61,6 +61,29 @@ namespace {
                     result(1) = guarded.guard;
                 });
     }
+
+    // Kernels live in free functions: nvcc rejects device lambdas in the private TestBody().
+    void evaluateTailDerivatives(endfieldmodel::EngeConfig config, Kokkos::View<double*> result) {
+        Kokkos::parallel_for(
+                "general recurrence tails", 1, KOKKOS_LAMBDA(int) {
+                    endfieldmodel::EngeWorkspace ws;
+                    endfieldmodel::Enge::getEnge(
+                            config, 0., endfieldmodel::EngeConfig::max_derivative, ws);
+                    for (int k = 0; k <= endfieldmodel::EngeConfig::max_derivative; ++k)
+                        result(k) = ws.enge[k];
+                });
+    }
+
+    void evaluateLegacyWorkspaceHelpers(
+            endfieldmodel::EngeConfig config, Kokkos::View<double*> result) {
+        Kokkos::parallel_for(
+                "legacy Enge helpers", 1, KOKKOS_LAMBDA(int) {
+                    endfieldmodel::EngeWorkspace ws;
+                    endfieldmodel::Enge::setupWorkspace(config, .2, 4, ws);
+                    for (int k = 0; k <= 4; ++k)
+                        result(k) = endfieldmodel::Enge::gN(config, k, ws);
+                });
+    }
 }  // namespace
 
 class TestEnge : public testing::Test {
@@ -442,14 +465,7 @@ TEST_F(TestEnge, RecurrencePreservesSmallTailDerivativesAndLegacyWorkspaceHelper
         Enge model({exponent, .8, -.1}, .3, .7);
         model.initialise();
         Kokkos::View<double*> result("tail derivatives", EngeConfig::max_derivative + 1);
-        const auto config = model.getConfig();
-        Kokkos::parallel_for(
-                "general recurrence tails", 1, KOKKOS_LAMBDA(int) {
-                    EngeWorkspace ws;
-                    Enge::getEnge(config, 0., EngeConfig::max_derivative, ws);
-                    for (int k = 0; k <= EngeConfig::max_derivative; ++k)
-                        result(k) = ws.enge[k];
-                });
+        evaluateTailDerivatives(model.getConfig(), result);
         const auto host   = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), result);
         const double tail = std::exp(-std::abs(exponent));
         const double expectedFirst = -(.8 / .7) * tail / ((1 + tail) * (1 + tail));
@@ -464,14 +480,7 @@ TEST_F(TestEnge, RecurrencePreservesSmallTailDerivativesAndLegacyWorkspaceHelper
     Enge model({.2, .8, -.1}, .3, .7);
     model.initialise();
     Kokkos::View<double*> result("legacy workspace derivatives", 5);
-    const auto config = model.getConfig();
-    Kokkos::parallel_for(
-            "legacy Enge helpers", 1, KOKKOS_LAMBDA(int) {
-                EngeWorkspace ws;
-                Enge::setupWorkspace(config, .2, 4, ws);
-                for (int k = 0; k <= 4; ++k)
-                    result(k) = Enge::gN(config, k, ws);
-            });
+    evaluateLegacyWorkspaceHelpers(model.getConfig(), result);
     const auto host     = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), result);
     const auto expected = enge_test::referenceEnd({.2, .8, -.1}, .2, .7);
     for (int k = 0; k <= 4; ++k)

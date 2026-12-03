@@ -5,6 +5,16 @@
 #include "Utilities/ExternalFieldTiming.h"
 #include "gtest/gtest.h"
 
+namespace {
+    // Kernels live in free functions: nvcc rejects device lambdas in the private TestBody().
+    template <class View>
+    void fillIndices(View values) {
+        Kokkos::parallel_for(
+                "timed work", values.extent(0),
+                KOKKOS_LAMBDA(size_t i) { values(i) = static_cast<int>(i); });
+    }
+}  // namespace
+
 class ExternalFieldTimingTest : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
@@ -57,9 +67,7 @@ TEST_F(ExternalFieldTimingTest, NestedContextRestoresStateAndCompletedWorkIsReco
         const size_t before = enabled() ? IpplTimings::getMeasurements("Ext bounds").size() : 0;
         {
             Region timer(Stage::Bounds);
-            Kokkos::parallel_for(
-                    "timed work", values.extent(0),
-                    KOKKOS_LAMBDA(size_t i) { values(i) = static_cast<int>(i); });
+            fillIndices(values);
             timer.stop();
             timer.stop();
         }

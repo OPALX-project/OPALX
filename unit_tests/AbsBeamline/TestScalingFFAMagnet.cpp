@@ -71,6 +71,50 @@ namespace {
             return out << "fallback polynomial";
         }
     };
+
+    // Kernels live in free functions: nvcc rejects device lambdas in the private TestBody().
+
+    /// Per position: contains() and outsideAperture(), on the Cartesian position and its chart.
+    template <class Config, class Positions, class Results>
+    void evaluateApertureDecisions(Config config, Positions positions, Results results) {
+        Kokkos::parallel_for(
+                "signed aperture boundaries", positions.extent(0), KOKKOS_LAMBDA(size_t i) {
+                    Vector_t<double, 5> chart;
+                    config.getCylindricalCoordinates(positions(i), chart);
+                    results(i, 0) = config.contains(positions(i));
+                    results(i, 1) = config.outsideAperture(positions(i));
+                    results(i, 2) = config.contains(chart);
+                    results(i, 3) = config.outsideAperture(chart);
+                });
+    }
+
+    template <class View>
+    void fillScratchRows(View d, size_t rows, size_t columns) {
+        Kokkos::parallel_for(
+                "scratch exact active layout", rows, KOKKOS_LAMBDA(size_t i) {
+                    for (size_t j = 0; j < columns; ++j)
+                        d(i, j) = 100. * i + j;
+                });
+    }
+
+    template <class View>
+    void writeScratchColumn(View d) {
+        Kokkos::parallel_for(
+                "scratch queued write", 3, KOKKOS_LAMBDA(size_t i) { d(i, 5) = i + 7.; });
+    }
+
+    template <class Out, class View>
+    void readScratchColumn(Out observed, View d) {
+        Kokkos::parallel_for(
+                "scratch queued read", 3, KOKKOS_LAMBDA(size_t i) { observed(i) = d(i, 5); });
+    }
+
+    template <class Out, class View>
+    void readScratchWidth(Out observed, View d) {
+        Kokkos::parallel_for(
+                "scratch queued release", 3,
+                KOKKOS_LAMBDA(size_t i) { observed(i) = d.extent(1); });
+    }
 }  // namespace
 
 class ScalingFFAMagnetTest : public ::testing::Test {
@@ -922,15 +966,7 @@ TEST_F(ScalingFFAMagnetTest, SignedApertureBoundariesAgreeOnDeviceAndInCylindric
             host(i) = Vector_t<double, 3>(sign * (radii[i] - 24.), heights[i], 0.);
         Kokkos::deep_copy(positions, host);
         Kokkos::View<int* [4]> results("aperture decisions", radii.size());
-        Kokkos::parallel_for(
-                "signed aperture boundaries", radii.size(), KOKKOS_LAMBDA(size_t i) {
-                    Vector_t<double, 5> chart;
-                    config.getCylindricalCoordinates(positions(i), chart);
-                    results(i, 0) = config.contains(positions(i));
-                    results(i, 1) = config.outsideAperture(positions(i));
-                    results(i, 2) = config.contains(chart);
-                    results(i, 3) = config.outsideAperture(chart);
-                });
+        evaluateApertureDecisions(config, positions, results);
         const auto actual = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), results);
         for (size_t i = 0; i < radii.size(); ++i) {
             SCOPED_TRACE(::testing::Message() << "sign=" << sign << " case=" << i);
@@ -1018,11 +1054,7 @@ TEST_F(ScalingFFAMagnetTest, ScratchCapacityRetainsExactActiveShapesAndFinishesQ
         EXPECT_EQ(active.derivatives.extent(0), 3u);
         EXPECT_EQ(active.derivatives.extent(1), columns);
         const auto d = active.derivatives;
-        Kokkos::parallel_for(
-                "scratch exact active layout", 3, KOKKOS_LAMBDA(size_t i) {
-                    for (size_t j = 0; j < columns; ++j)
-                        d(i, j) = 100. * i + j;
-                });
+        fillScratchRows(d, 3, columns);
         const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), d);
         for (size_t i = 0; i < 3; ++i)
             for (size_t j = 0; j < columns; ++j)
@@ -1033,9 +1065,8 @@ TEST_F(ScalingFFAMagnetTest, ScratchCapacityRetainsExactActiveShapesAndFinishesQ
     Kokkos::View<double*> observed("scratch queued result", 3);
     auto active = workspace.prepare(3, 6);
     auto d      = active.derivatives;
-    Kokkos::parallel_for("scratch queued write", 3, KOKKOS_LAMBDA(size_t i) { d(i, 5) = i + 7.; });
-    Kokkos::parallel_for(
-            "scratch queued read", 3, KOKKOS_LAMBDA(size_t i) { observed(i) = d(i, 5); });
+    writeScratchColumn(d);
+    readScratchColumn(observed, d);
     auto grown = workspace.prepare(53, 21);
     EXPECT_GT(workspace.allocationEpoch(), epoch);
     EXPECT_GE(workspace.particleCapacity(), 53u);
@@ -1044,8 +1075,7 @@ TEST_F(ScalingFFAMagnetTest, ScratchCapacityRetainsExactActiveShapesAndFinishesQ
     for (size_t i = 0; i < 3; ++i)
         EXPECT_DOUBLE_EQ(host(i), i + 7.);
     d = grown.derivatives;
-    Kokkos::parallel_for(
-            "scratch queued release", 3, KOKKOS_LAMBDA(size_t i) { observed(i) = d.extent(1); });
+    readScratchWidth(observed, d);
     workspace.release();
     Kokkos::deep_copy(host, observed);
     for (size_t i = 0; i < 3; ++i)
