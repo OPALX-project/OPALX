@@ -19,6 +19,9 @@ add_opalx_test(TestSpaceChargeTransportMPI SOURCES TestSpaceChargeTransport.cpp
 # runs exactly once per rank count through the standard test helper/launcher.
 # Reserve two CPU slots per rank for the host/OpenMP work; CTest otherwise counts
 # a two-rank job as one slot and oversubscribes concurrent numerical studies.
+# The one-rank targets are SINGLE_THREAD: these host studies gain nothing from
+# more threads, and sharing a core or spare threads slows them down by several
+# times, up to the CTest timeout.
 set(_dba_studies
     ActualDbaHalfMapsAndMidpointKicksConvergeToKvTransport
     FiniteBunchLengthConvergesToKvReference
@@ -28,15 +31,15 @@ set(_dba_studies
     OuterIterationKeepsPlaneActionsWhenPositivePhaseOrderIsReversed)
 list(TRANSFORM _dba_studies PREPEND "DbaKvTest." OUTPUT_VARIABLE _dba_exclude)
 list(JOIN _dba_exclude ":" _dba_exclude)
-add_opalx_test(TestDbaKvSpaceCharge USE_GTEST_MAIN LABELS tps
+add_opalx_test(TestDbaKvSpaceCharge SINGLE_THREAD USE_GTEST_MAIN LABELS tps
                ARGS --gtest_filter=-${_dba_exclude} PROPERTIES PROCESSORS 2)
 add_opalx_test(TestDbaKvSpaceChargeMPI SOURCES TestDbaKvSpaceCharge.cpp
                NUM_PROCS 2 USE_GTEST_MAIN LABELS tps ARGS --gtest_filter=-${_dba_exclude}
                PROPERTIES PROCESSORS 4)
 foreach(_study IN LISTS _dba_studies)
   add_opalx_test(TestDbaKvSpaceCharge_${_study} SOURCES TestDbaKvSpaceCharge.cpp
-                 USE_GTEST_MAIN LABELS tps ARGS --gtest_filter=DbaKvTest.${_study}
-                 PROPERTIES PROCESSORS 2)
+                 SINGLE_THREAD USE_GTEST_MAIN LABELS tps
+                 ARGS --gtest_filter=DbaKvTest.${_study} PROPERTIES PROCESSORS 2)
   add_opalx_test(TestDbaKvSpaceCharge_${_study}MPI SOURCES TestDbaKvSpaceCharge.cpp
                  NUM_PROCS 2 USE_GTEST_MAIN LABELS tps ARGS --gtest_filter=DbaKvTest.${_study}
                  PROPERTIES PROCESSORS 4)
