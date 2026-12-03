@@ -315,10 +315,6 @@ ElementList OpalBeamline::getElementByType(ElementType type) {
 void OpalBeamline::save3DLattice(const std::string& inputBasename, const bool append) {
     if (ippl::Comm->rank() != 0) return;
 
-    // Write elements in s-sorted order (the order placeElements established). This is stable
-    // for 6D-posed elements too, unlike the former application-order sort.
-    elements_m.sort(byFieldStart);
-
     ElementList::iterator it  = elements_m.begin();
     ElementList::iterator end = elements_m.end();
 
@@ -415,7 +411,6 @@ void OpalBeamline::save3DLattice(const std::string& inputBasename, const bool ap
                 << exit3D(0) << std::setw(18) << std::setprecision(10) << exit3D(1) << std::endl;
         }
     }
-    elements_m.sort(byFieldStart);
     mesh.write(inputBasename);
 }
 
@@ -429,7 +424,9 @@ namespace {
         const std::regex empty("^[ \t]*$");
         const std::regex lineEnd(";");
         const std::string lineEndFormat(";\n");
-        const std::regex cppCommentExpr("//.*");
+        // A quoted string is matched first and kept ($1), so a "//" inside it is not a comment.
+        const std::regex cppCommentExpr("(\"[^\"]*\"|'[^']*')|//.*");
+        const std::string cppCommentFormat("$1");
         const std::regex cCommentExpr(
                 "/\\*.*?\\*/");  // "/\\*(?>[^*/]+|\\*[^/]|/[^*])*(?>(?R)(?>[^*/]+|\\*[^/]|/[^*])*)*\\*/"
         bool priorEmpty = true;
@@ -441,7 +438,7 @@ namespace {
 
             std::getline(in, str);
             str = std::regex_replace(
-                    str, cppCommentExpr, commentFormat, std::regex_constants::format_default);
+                    str, cppCommentExpr, cppCommentFormat, std::regex_constants::format_default);
             str = std::regex_replace(
                     str, empty, commentFormat, std::regex_constants::format_default);
             if (!str.empty()) {
@@ -459,15 +456,6 @@ namespace {
         source = std::regex_replace(
                 source, lineEnd, lineEndFormat,
                 std::regex_constants::match_default | std::regex_constants::format_default);
-
-        // Since the positions of the elements are absolute in the laboratory coordinate system we
-        // have to make sure that the line command doesn't provide an origin and orientation.
-        // Everything after the sequence of elements can be deleted and only "LINE = (...);", the
-        // first sub-expression (denoted by '\1'), should be kept.
-        const std::regex lineCommand(
-                "(LINE[ \t]*=[ \t]*\\([^\\)]*\\))[ \t]*,[^;]*;", std::regex::icase);
-        const std::string firstSubExpression("\\1;");
-        source = std::regex_replace(source, lineCommand, firstSubExpression);
 
         return source;
     }
@@ -511,14 +499,20 @@ void OpalBeamline::save3DInput(const std::string& inputFileName, const std::stri
     for (; it != end; ++it) {
         std::shared_ptr<ElementBase> element = (*it);
         std::string elementName              = element->getName();
-        const std::regex replacePSI(
-                "(" + elementName + "\\s*:[^\\n]*)PSI\\s*=[^,;]*,?", std::regex::icase);
-        input = std::regex_replace(input, replacePSI, "\\1\\2");
+        // Group 1 is the definition up to the attribute. It must start the statement, so that
+        // FOCUS does not match inside DEFOCUS; the name's '.' must not match any character.
+        const std::string definition =
+                "((?:^|[^A-Za-z0-9_.'])"
+                + std::regex_replace(elementName, std::regex("[.^$|()\\[\\]{}*+?\\\\]"), "\\$&")
+                + "\\s*:[^\\n]*)";
+        const std::regex replacePSI(definition + "\\bPSI\\s*=[^,;]*,?", std::regex::icase);
+        input = std::regex_replace(input, replacePSI, "$1");
 
-        const std::regex replaceELEMEDGE(
-                "(" + elementName + "\\s*:[^\\n]*)ELEMEDGE\\s*=[^,;]*(.)", std::regex::icase);
+        const std::regex replaceELEMEDGE(definition + "ELEMEDGE\\s*=[^,;]*(.)", std::regex::icase);
 
-        CoordinateSystemTrafo cst  = getCSTrafoLab2Local(element);
+        // X, Y, Z, THETA, PHI, PSI are relative to the LINE start, which stays in the file.
+        CoordinateSystemTrafo cst =
+                getCSTrafoLab2Local(element) * coordTransformationTo_m.inverted();
         Vector_t<double, 3> origin = cst.getOrigin();
         Vector_t<double, 3> orient =
                 Util::getTaitBryantAngles(cst.getRotation().conjugate(), elementName);
@@ -529,8 +523,8 @@ void OpalBeamline::save3DInput(const std::string& inputFileName, const std::stri
                 (std::abs(origin(0)) > 1e-10 ? "X = " + round2string(origin(0), 10) + ", " : "");
         std::string y =
                 (std::abs(origin(1)) > 1e-10 ? "Y = " + round2string(origin(1), 10) + ", " : "");
-        std::string z =
-                (std::abs(origin(2)) > 1e-10 ? "Z = " + round2string(origin(2), 10) + ", " : "");
+        // Always written, so that the replacement of ELEMEDGE is never empty.
+        std::string z = "Z = " + round2string(origin(2), 10) + ", ";
 
         std::string theta =
                 (orient(0) > 1e-10 ? "THETA = " + round2string(orient(0), 6) + " * PI / 180, "
@@ -540,11 +534,9 @@ void OpalBeamline::save3DInput(const std::string& inputFileName, const std::stri
         std::string psi =
                 (orient(2) > 1e-10 ? "PSI = " + round2string(orient(2), 6) + " * PI / 180, " : "");
         std::string coordTrafo = x + y + z + theta + phi + psi;
-        if (coordTrafo.length() > 2) {
-            coordTrafo = coordTrafo.substr(0, coordTrafo.length() - 2);  // remove last ', '
-        }
+        coordTrafo             = coordTrafo.substr(0, coordTrafo.length() - 2);  // remove last ', '
 
-        std::string position = ("\\1" + coordTrafo + "\\2");
+        std::string position = ("$1" + coordTrafo + "$2");
 
         input = std::regex_replace(input, replaceELEMEDGE, position);
     }

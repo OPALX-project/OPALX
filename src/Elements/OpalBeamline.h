@@ -186,8 +186,8 @@ public:
      * @param append Append to an existing positions file instead of replacing it.
      */
     void save3DLattice(const std::string& inputBasename, bool append);
-    /// Write data/<inputBasename>_3D.opal: the input file @p inputFileName with every element
-    /// placed by absolute coordinates (rank 0 only).
+    /// Write data/<inputBasename>_3D.opal: the input file @p inputFileName with each ELEMEDGE
+    /// replaced by X, Y, Z, THETA, PHI, PSI relative to the LINE start (rank 0 only).
     void save3DInput(const std::string& inputFileName, const std::string& inputBasename);
 
     ElementList getElementByType(ElementType);
