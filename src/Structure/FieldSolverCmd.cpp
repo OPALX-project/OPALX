@@ -44,7 +44,9 @@ FieldSolverCmd::FieldSolverCmd()
               "The \"FIELDSOLVER\" statement defines data for a the field solver") {
     itsAttr[FIELDSOLVER::TYPE] = Attributes::makePredefinedString(
             "TYPE", "Name of the attached field solver.",
-            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5"});
+            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5", "KV"});
+    itsAttr[FIELDSOLVER::CURRENT] =
+            Attributes::makeReal("CURRENT", "Explicit coasting current magnitude [A], KV only.");
 
     itsAttr[FIELDSOLVER::BINS] = Attributes::makeString(
             "BINS", "Name of BINNING definition to be used, or NONE for no binning.", "NONE");
@@ -159,6 +161,11 @@ FieldSolverCmd* FieldSolverCmd::find(const std::string& name) {
 
 std::string FieldSolverCmd::getType() const {
     return Attributes::getString(itsAttr[FIELDSOLVER::TYPE]);
+}
+double FieldSolverCmd::getCoastingCurrent() const {
+    if (itsAttr[FIELDSOLVER::CURRENT].defaultUsed())
+        throw OpalException("FIELDSOLVER", "KV requires explicit CURRENT [A].");
+    return Attributes::getReal(itsAttr[FIELDSOLVER::CURRENT]);
 }
 
 std::string FieldSolverCmd::getBinsName() const {
@@ -285,7 +292,8 @@ FieldSolverCmdType FieldSolverCmd::getFieldSolverCmdType() const {
     static const std::map<std::string, FieldSolverCmdType> types = {
             {"NONE", FieldSolverCmdType::NONE}, {"FFT", FieldSolverCmdType::FFT},
             {"P3M", FieldSolverCmdType::P3M},   {"OPEN", FieldSolverCmdType::OPEN},
-            {"CG", FieldSolverCmdType::CG},     {"FFT2D5", FieldSolverCmdType::FFT2D5}};
+            {"CG", FieldSolverCmdType::CG},     {"FFT2D5", FieldSolverCmdType::FFT2D5},
+            {"KV", FieldSolverCmdType::KV}};
     const auto found = types.find(getType());
     if (found == types.end()) {
         throw OpalException("FieldSolverCmd::getFieldSolverCmdType", "Unknown or missing TYPE.");
@@ -310,6 +318,17 @@ BinningCmd* FieldSolverCmd::getBinningCmd() const {
 Inform& FieldSolverCmd::printInfo(Inform& os) const {
     os << "* ************* F I E L D S O L V E R ********************************************** "
        << endl;
+    if (getType() == "KV") {
+        os << "* FIELDSOLVER  " << getOpalName() << '\n'
+           << "* TYPE         KV (transverse coasting RMS force closure)\n"
+           << "* CURRENT      " << getCoastingCurrent() << " [A]\n"
+           << "* RANKS        " << ippl::Comm->size() << '\n'
+           << "* No longitudinal match; effective forces are not physical self E/B diagnostics.\n"
+           << "* "
+              "********************************************************************************** "
+           << endl;
+        return os;
+    }
     os << "* FIELDSOLVER  " << getOpalName() << '\n'
        << "* BINS         " << getBinsName() << '\n'
        << "* TYPE         " << getType() << '\n'

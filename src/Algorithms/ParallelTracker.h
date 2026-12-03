@@ -153,7 +153,7 @@ private:
     bool bareTracking_m =
             false;  ///< NONE backend; diagnostic eligibility is independent of retries.
     bool allowBoundaryControl_m =
-            true;  ///< Restrict retries to bare, undiagnosed Cartesian solves.
+            true;  ///< Restrict retries to repeatable NONE or analytic KV solves.
     std::optional<ClosedOrbitInitialState> initialOrbit_m;
     /// Per-container reference momentum [beta*gamma] set on BEAM; empty uses the bunch mean.
     std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta_m;

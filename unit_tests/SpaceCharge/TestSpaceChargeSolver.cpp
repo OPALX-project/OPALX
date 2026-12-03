@@ -41,8 +41,12 @@ namespace opalx::spacecharge {
 
             const std::vector<std::uint8_t> activity{1, 0};
             SpaceChargeSolveContext context(activity, {});
-            solver.solve(context);
-            solver.solve(context);
+            solver.solveForPopulation(11, 10, [&] {
+                return context;
+            });
+            solver.solveForPopulation(11, 10, [&] {
+                return context;
+            });
 
             EXPECT_EQ(observer->calls, 2u);
             EXPECT_EQ(observer->activity, activity);
@@ -52,7 +56,13 @@ namespace opalx::spacecharge {
 
             const std::vector<std::uint8_t> wrongActivity{1};
             SpaceChargeSolveContext wrongContext(wrongActivity, {});
-            EXPECT_THROW(solver.solve(wrongContext), OpalException);
+            EXPECT_THROW(
+                    solver.solveForPopulation(
+                            11, 10,
+                            [&] {
+                                return wrongContext;
+                            }),
+                    OpalException);
             EXPECT_EQ(observer->calls, 2u);
         }
 
@@ -64,11 +74,36 @@ namespace opalx::spacecharge {
                     OpalException);
         }
 
+        TEST(SpaceChargeSolverTest, EmissionGateDoesNotPrepareContextOrDispatchTooEarly) {
+            auto algorithm       = std::make_unique<RecordingAlgorithm>(SpaceChargeSolveResult{});
+            const auto* observer = algorithm.get();
+            SpaceChargeSolver solver(std::move(algorithm), 1);
+            const std::vector<std::uint8_t> activity{1};
+            unsigned preparations = 0;
+            const auto prepare    = [&] {
+                ++preparations;
+                return SpaceChargeSolveContext(activity, {});
+            };
+            EXPECT_FALSE(solver.solveForPopulation(0, 10, prepare));
+            EXPECT_FALSE(solver.solveForPopulation(10, 10, prepare));
+            EXPECT_EQ(preparations, 0u);
+            EXPECT_EQ(observer->calls, 0u);
+            EXPECT_TRUE(solver.solveForPopulation(11, 10, prepare));
+            EXPECT_EQ(preparations, 1u);
+            EXPECT_EQ(observer->calls, 1u);
+        }
+
         TEST(SpaceChargeSolverTest, PropagatesAlgorithmFailures) {
             SpaceChargeSolver solver(std::make_unique<ThrowingAlgorithm>(), 1);
             const std::vector<std::uint8_t> activity{1};
             SpaceChargeSolveContext context(activity, {});
-            EXPECT_THROW(solver.solve(context), std::runtime_error);
+            EXPECT_THROW(
+                    solver.solveForPopulation(
+                            11, 10,
+                            [&] {
+                                return context;
+                            }),
+                    std::runtime_error);
             EXPECT_EQ(solver.backendSolveCount(), 0u);
         }
 

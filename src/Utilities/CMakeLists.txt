@@ -1,6 +1,7 @@
 set (_SRCS
     ExternalFieldScratch.cpp
     ExpressionRandom.cpp
+    ResultJson.cpp
     ComplexErrorFun.cpp
     ConvergenceError.cpp
     GeneralOpalException.cpp
@@ -37,6 +38,7 @@ set (HDRS
     PortableGraymapReader.h
     Util.h
     OpalException.h
+    ResultJson.h
     OpalFilter.h
     RegularExpression.h
     Timer.h

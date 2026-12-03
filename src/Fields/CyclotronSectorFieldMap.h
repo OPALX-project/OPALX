@@ -1,6 +1,7 @@
 #ifndef OPALX_CYCLOTRON_SECTOR_FIELD_MAP_H
 #define OPALX_CYCLOTRON_SECTOR_FIELD_MAP_H
 
+#include <Kokkos_Array.hpp>
 #include <Kokkos_Core.hpp>
 #include <memory>
 #include <string>
@@ -41,6 +42,15 @@ public:
     /// Host mirror for scalar reference tracking; same layout and values as data.
     decltype(Kokkos::create_mirror_view(std::declval<View>())) host;
 
+    /// Bilinear cell indices, including the upper-endpoint convention. Inputs must be valid.
+    KOKKOS_INLINE_FUNCTION static Kokkos::Array<int, 2> interpolationCell(
+            double u, double v, int nr, int nt) {
+        int i = static_cast<int>(u), j = static_cast<int>(v);
+        if (i >= nr - 1) i = nr - 2;
+        if (j >= nt) j = nt - 1;
+        return {i, j};
+    }
+
     /** @brief Bilinear interpolation of one channel, callable on host or device.
      * @param grid View with dimensions (nr, nt+1, 3), accessible in the calling space.
      * @param channel 0=F, 1=dF/dr, 2=dF/dtheta; output units follow the channel.
@@ -56,15 +66,18 @@ public:
     template <class V>
     KOKKOS_INLINE_FUNCTION static double interpolate(
             const V& grid, int channel, double u, double v, int nr, int nt) {
-        int i = static_cast<int>(u), j = static_cast<int>(v);
-        if (i >= nr - 1) i = nr - 2;
-        if (j >= nt) j = nt - 1;
+        const auto cell = interpolationCell(u, v, nr, nt);
+        const int i = cell[0], j = cell[1];
         const double a = u - i, b = v - j;
         return (1 - a) * (1 - b) * grid(i, j, channel) + a * (1 - b) * grid(i + 1, j, channel)
                + (1 - a) * b * grid(i, j + 1, channel) + a * b * grid(i + 1, j + 1, channel);
     }
 
 private:
+    friend struct LatticeConfiguration;
+    // Plain-memory identity shared by immutable copies. Launch snapshots pin the
+    // token, not the Kokkos grid, so identities cannot be reused across COF reruns.
+    std::shared_ptr<const char> identity_m = std::make_shared<const char>(0);
     explicit CyclotronSectorFieldMap(const std::string& filename);
 };
 #endif

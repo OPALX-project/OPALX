@@ -32,7 +32,8 @@
 
 // The transverse aperture of a bend is bounded vertically by the pole gap (HGAP) and
 // horizontally by HAPERT or by APERTURE. HAPERT and APERTURE are mutually exclusive, and
-// neither works without a positive HGAP.
+// HAPERT requires a positive HGAP. An ideal hard-edge SBEND (HGAP=0) may
+// instead use an independent explicit APERTURE; RBEND keeps its existing policy.
 
 namespace {
 
@@ -181,12 +182,26 @@ TEST_P(TestOpalBend, ScrapingWithoutAPositiveHgapThrows) {
 
     BendSpec apertureNoHgap;
     apertureNoHgap.aperture = "RECTANGLE(0.3,0.04)";
-    EXPECT_THROW(makeBend(GetParam(), apertureNoHgap), OpalException);
+    if (GetParam() == BendKind::SBend)
+        expectAperture(makeBend(GetParam(), apertureNoHgap), ApertureType::RECTANGULAR, {.15, .02});
+    else
+        EXPECT_THROW(makeBend(GetParam(), apertureNoHgap), OpalException);
 
     BendSpec apertureZeroHgap;
     apertureZeroHgap.hgap     = 0.0;
     apertureZeroHgap.aperture = "RECTANGLE(0.3,0.04)";
-    EXPECT_THROW(makeBend(GetParam(), apertureZeroHgap), OpalException);
+    if (GetParam() == BendKind::SBend) {
+        const auto bend = makeBend(GetParam(), apertureZeroHgap);
+        expectAperture(bend, ApertureType::RECTANGULAR, {.15, .02});
+        double begin = 0, end = 0;
+        bend->getElement()->getFieldExtent(begin, end);
+        EXPECT_DOUBLE_EQ(begin, 0);
+        EXPECT_DOUBLE_EQ(end, 1);
+        auto invalid = apertureZeroHgap;
+        invalid.hgap = -.01;
+        EXPECT_THROW(makeBend(GetParam(), invalid), OpalException);
+    } else
+        EXPECT_THROW(makeBend(GetParam(), apertureZeroHgap), OpalException);
 }
 
 TEST_P(TestOpalBend, ExplicitZeroHapertThrows) {
@@ -198,8 +213,7 @@ TEST_P(TestOpalBend, ExplicitZeroHapertThrows) {
 }
 
 TEST_P(TestOpalBend, HardEdgeWithoutScrapingStillWorks) {
-    // HGAP = 0 means "no fringe modelled". It is only an error together with HAPERT or
-    // APERTURE; on its own it must leave the bend unrestricted.
+    // HGAP = 0 means "no fringe modelled"; on its own it leaves the bend unrestricted.
     BendSpec spec;
     spec.hgap = 0.0;
     expectAperture(makeBend(GetParam(), spec), ApertureType::ELLIPTICAL, {1e6, 1e6});

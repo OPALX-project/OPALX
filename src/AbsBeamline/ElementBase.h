@@ -546,6 +546,7 @@ protected:
     bool online_m;
 
 private:
+    friend struct LatticeConfiguration;  // COF/TRACK configuration comparison.
     // Not implemented.
     void operator=(const ElementBase&);
 
