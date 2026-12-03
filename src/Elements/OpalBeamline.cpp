@@ -1,20 +1,8 @@
-//
-// Class OpalBeamline
-//   :FIXME: add class description
-//
-// Copyright (c) 200x - 2020, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPAL.
-//
-// OPAL is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPAL. If not, see <https://www.gnu.org/licenses/>.
-//
+/**
+ * @file OpalBeamline.cpp
+ * @brief Method definitions for OpalBeamline.
+ */
+
 #include "Elements/OpalBeamline.h"
 
 #include "AbsBeamline/Monitor.h"
@@ -33,14 +21,16 @@
 #include <regex>
 
 namespace {
-    /// Order the element list by ascending field-start position (path length s), ties broken by
-    /// name. The field start is the ELEMEDGE for path-length-placed (Mode B) elements and 0 for
-    /// 6D-pose (Mode A) ones — getElementPosition() throws when ELEMEDGE is unset, so it is only
-    /// read for Mode B. This reproduces the former BeamlineFieldElement::SortAsc.
+    /**
+     * @brief Where the field of @p e starts along the reference path: its ELEMEDGE, or 0 for an
+     *        element placed by X, Y, Z, THETA, PHI, PSI (getElementPosition() throws without
+     *        ELEMEDGE).
+     */
     double fieldStart(const std::shared_ptr<ElementBase>& e) {
         return e->isElementPositionSet() ? e->getElementPosition() : 0.0;
     }
 
+    /// @brief Order by fieldStart(), ties by name.
     bool byFieldStart(
             const std::shared_ptr<ElementBase>& a, const std::shared_ptr<ElementBase>& b) {
         return fieldStart(a) < fieldStart(b)
@@ -236,8 +226,7 @@ ParticleFrame OpalBeamline::elementFrame(
 
 size_t OpalBeamline::markBackwardParticlesAtSourcePlane(
         PartBunch_t& bunch, const opalx::spacecharge::DirichletPlaneConfig& plane) const {
-    /// \todo this function should probably be integrated as a GunSource element similar to old
-    /// OPAL.
+    // TODO: make this a SOURCE element, as in OPAL.
     using namespace opalx::spacecharge;
     if (plane.kind == DirichletPlaneType::None) {
         return 0;
@@ -427,8 +416,7 @@ namespace {
         // A quoted string is matched first and kept ($1), so a "//" inside it is not a comment.
         const std::regex cppCommentExpr("(\"[^\"]*\"|'[^']*')|//.*");
         const std::string cppCommentFormat("$1");
-        const std::regex cCommentExpr(
-                "/\\*.*?\\*/");  // "/\\*(?>[^*/]+|\\*[^/]|/[^*])*(?>(?R)(?>[^*/]+|\\*[^/]|/[^*])*)*\\*/"
+        const std::regex cCommentExpr("/\\*.*?\\*/");
         bool priorEmpty = true;
 
         in.get(testBit);

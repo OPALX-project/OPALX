@@ -1,20 +1,8 @@
-//
-// Class OpalBeamline
-//   Runtime tracking elements, placement and field selection.
-//
-// Copyright (c) 200x - 2020, Paul Scherrer Institut, Villigen PSI, Switzerland
-// All rights reserved
-//
-// This file is part of OPAL.
-//
-// OPAL is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// You should have received a copy of the GNU General Public License
-// along with OPAL. If not, see <https://www.gnu.org/licenses/>.
-//
+/**
+ * @file OpalBeamline.h
+ * @brief The elements of one RUN, their placement, and the fields and losses they apply.
+ */
+
 #ifndef OPAL_BEAMLINE_H
 #define OPAL_BEAMLINE_H
 
@@ -37,120 +25,134 @@
 #include "OPALTypes.h"
 
 /**
- * @brief Placed runtime lattice used for external-field queries.
- *
- * addElement() takes the runtime elements into a flat element list. Element lookups by position
- * go through one GeneralElementMapping built from the placed elements.
+ * @brief The elements of one RUN in one list, placed in the lab. addElement() adds an element,
+ *        placeElements() places them all, and buildElementMapping() builds the element grid
+ *        (GeneralElementMapping) through which elements are found by position.
  */
 class OpalBeamline {
 public:
+    /// @brief Empty beamline whose LINE starts at the lab origin.
     OpalBeamline();
+
+    /**
+     * @brief Empty beamline.
+     *
+     * @param origin    Position of the LINE start in the lab (m), from LINE ORIGIN.
+     * @param rotation  Rotation from the lab to the LINE start frame, from LINE ORIENTATION.
+     */
     OpalBeamline(const Vector_t<double, 3>& origin, const Quaternion& rotation);
 
-    /// Select runtime elements whose isInside() support contains lab position x [m], placed with
-    /// their misalignment (transformToLocalCS()), as the bunch and the reference see them.
-    /// Includes aperture checks; selection does not imply a nonzero field. Candidates come
-    /// from the element grid once placement is final, otherwise every element is tested.
+    /**
+     * @brief The elements whose isInside() holds at lab position @p x (m), each tested in its
+     *        own frame with misalignment (transformToLocalCS()). Being selected does not mean
+     *        the element has a field at @p x. The candidates come from the element grid; before
+     *        placeElements() every element is tested, and between placeElements() and
+     *        buildElementMapping() the call throws.
+     */
     ElementSet getElements(const Vector_t<double, 3>& x) const;
 
     /**
-     * @brief Build the element grid from the placed elements.
-     *
-     * Call once placement, misalignment and field-map extents are final. A later change of the
-     * element list discards the grid. First checks that each element's aperture lies inside its
-     * reach (ElementBase::checkRegions()), and throws if not.
-     * @param grid Cells along x, y and z (OPTION ELEMENTMAPPINGGRID).
-     * @param reach Reach [m] of the elements without REACH (OPTION ELEMENTMAPPINGREACH).
+     * @brief Build the element grid from the placed elements, with @p grid cells along x, y and
+     *        z (OPTION ELEMENTMAPPINGGRID) and @p reach (m) for the elements without REACH
+     *        (OPTION ELEMENTMAPPINGREACH). First checks that each element's aperture lies inside
+     *        its reach (ElementBase::checkRegions()) and throws if not. Call once placement,
+     *        misalignment and field-map extents are final; a later addElement() drops the grid.
      */
     void buildElementMapping(const std::array<unsigned, 3>& grid, double reach);
 
-    /// The element grid. @throws LogicalError if buildElementMapping() has not built it.
+    /// @brief The element grid. Throws if buildElementMapping() has not built it.
     const GeneralElementMapping& getElementMapping() const;
 
-    /**
-     * Get all elements in the beamline, regardless of their position.
-     * @return Set of shared pointers to all runtime elements, not a reference-path ordering.
-     */
+    /// @brief All elements, in the order they were added (ElementSet orders by line index).
     ElementSet getElements() const;
 
-    /// Lab <-> element frame, placement and misalignment (getCSTrafoLab2Element()): the frame in
-    /// which the bunch (elementFrame()) and the reference see the element.
+    /**
+     * @brief Lab position @p r in the frame of @p comp, misalignment included
+     *        (getCSTrafoLab2Element()). The bunch and the reference see the element there.
+     */
     static Vector_t<double, 3> transformToLocalCS(
             const std::shared_ptr<ElementBase>& comp, const Vector_t<double, 3>& r);
+
+    /// @brief Position @p r in the frame of @p comp, misalignment included, in the lab.
     static Vector_t<double, 3> transformFromLocalCS(
             const std::shared_ptr<ElementBase>& comp, const Vector_t<double, 3>& r);
+
+    /// @brief Lab vector @p r rotated into the frame of @p comp, misalignment included.
     static Vector_t<double, 3> rotateToLocalCS(
             const std::shared_ptr<ElementBase>& comp, const Vector_t<double, 3>& r);
+
+    /// @brief Vector @p r in the frame of @p comp, misalignment included, rotated into the lab.
     static Vector_t<double, 3> rotateFromLocalCS(
             const std::shared_ptr<ElementBase>& comp, const Vector_t<double, 3>& r);
 
-    /// Return the element's nominal body transform (global→local), without misalignment.
+    /// @brief Lab -> frame of @p comp, without misalignment: its placement.
     static CoordinateSystemTrafo getCSTrafoLab2Local(const std::shared_ptr<ElementBase>& comp);
-    /// Lab -> element frame with the misalignment: getMisalignment() * getCSTrafoLab2Local().
+
+    /// @brief Lab -> frame of @p comp, with misalignment: getMisalignment() * placement.
     static CoordinateSystemTrafo getCSTrafoLab2Element(const std::shared_ptr<ElementBase>& comp);
+
+    /// @brief Lab -> LINE start (LINE ORIGIN and ORIENTATION).
     CoordinateSystemTrafo getCSTrafoLab2Local() const;
+
+    /// @brief Misalignment of @p comp (DX, DY, DZ, DTHETA, DPHI, DPSI), in its own frame.
     static CoordinateSystemTrafo getMisalignment(const std::shared_ptr<ElementBase>& comp);
+
+    /// @brief Lab -> entrance edge of @p comp, without misalignment.
     CoordinateSystemTrafo getNominalEntryTransform(const std::shared_ptr<ElementBase>& comp) const;
+
+    /// @brief Lab -> exit edge of @p comp, without misalignment.
     CoordinateSystemTrafo getNominalExitTransform(const std::shared_ptr<ElementBase>& comp) const;
 
+    /// @brief Switch every element off (ElementBase::goOffline()).
     void switchElementsOff();
 
-    /// Turn reference recording of every MONITOR on or off (Monitor::setRecordReference()).
+    /// @brief Turn the recording of the reference particle by every MONITOR on or off.
     void setMonitorsRecordReference(bool record);
 
     /**
-     * @brief Apply the field of every element near each active container whose fieldFrame() is
-     *        ElementFrame::Local, with the container in that element's local frame. Collective.
-     *
-     * Elements get the bunch time, time step and step number (ElementBase::apply()). Each
-     * container goes from one element's frame directly to the next and returns to its reference
-     * frame after its last element, also when an element throws.
-     * @param fieldFraction Elements sample their fields at t + fieldFraction dt.
-     * @param record Whether MONITORs record (StepTime::record).
+     * @brief Apply the field of every element near each active container of @p bunch whose
+     *        fieldFrame() is ElementFrame::Local, with the container in that element's frame.
+     *        Elements get the bunch time, time step and step number (ElementBase::apply()) and
+     *        sample their fields at t + @p fieldFraction dt; MONITORs record if @p record. Each
+     *        container goes from one element's frame directly to the next and returns to its
+     *        reference frame after its last element, also when an element throws. Collective.
      */
     void applyExternalFields(PartBunch_t& bunch, double fieldFraction = 0.5, bool record = true);
 
     /**
-     * @brief Mark the particles outside the transverse aperture of each element near their
-     *        container. The particles stay in their frame; the marks wait for the next deletion.
-     * @return Global number of newly marked particles. Collective.
+     * @brief Mark the particles of @p bunch outside the transverse aperture of each element near
+     *        their container. The particles stay where they are; the marks wait for the next
+     *        deletion. Returns the global number of newly marked particles. Collective.
      */
     size_t applyElementApertures(PartBunch_t& bunch);
 
-    /// Beamline (emission source) frame for the particles of @p pc.
+    /// @brief The LINE start frame, in which particles are emitted, for the particles of @p pc.
     ParticleFrame beamlineFrame(const ParticleContainer_t& pc) const;
 
     /**
-     * @brief Mark the particles of the active containers that move backwards at or behind the
-     *        source plane, read in the beamline frame; the particles stay where they are.
-     *
-     * The source plane is the Dirichlet plane of the space-charge solver at z = R0Z of the
-     * emitting EMISSIONSOURCE; particles are lost 5 cm upstream of it, at the entrance of the
-     * legacy OPAL SOURCE element.
-     * @return Global number of newly marked particles; 0 without a Dirichlet plane. Collective.
+     * @brief Mark the particles of the active containers of @p bunch that move backwards at or
+     *        behind the source plane, read in the LINE start frame; the particles stay where
+     *        they are. The source plane is the Dirichlet plane @p plane of the space-charge
+     *        solver, at z = R0Z of the emitting EMISSIONSOURCE; particles are lost 5 cm upstream
+     *        of it, at the entrance of the old OPAL SOURCE element. Returns the global number of
+     *        newly marked particles, 0 without a Dirichlet plane. Collective.
      */
     size_t markBackwardParticlesAtSourcePlane(
             PartBunch_t& bunch, const opalx::spacecharge::DirichletPlaneConfig& plane) const;
 
     /**
-     * @brief Add the fields of @p elements at one lab position to E and B, in lab coordinates.
-     *
-     * The one host loop over elements: each element gets the position in its frame
-     * (transformToLocalCS()), adds its field with ElementBase::applyOnHost(), and the field is
-     * rotated back. Elements are summed in line order.
-     * @param elements The elements to sum, e.g. getElements(r).
-     * @param r Lab position [m].
-     * @param t Time [s].
-     * @param E Electric field [V/m], added to.
-     * @param B Magnetic field [T], added to.
-     * @return Whether r is in the loss region of one of the elements, by the test of
-     *         ElementBase::markOutsideAperture().
+     * @brief Add the fields of @p elements at lab position @p r (m) and time @p t (s) to @p E
+     *        (V/m) and @p B (T), in lab coordinates. Each element gets @p r in its frame
+     *        (transformToLocalCS()) and adds its field with ElementBase::applyOnHost(); the field
+     *        is rotated back to the lab. Elements are summed in line order. Returns whether @p r
+     *        is in the loss region of one of the elements, by the test of
+     *        ElementBase::markOutsideAperture().
      */
     static bool applyOnHost(
             const ElementSet& elements, const Vector_t<double, 3>& r, double t,
             Vector_t<double, 3>& E, Vector_t<double, 3>& B);
 
-    /// The same over getElements(r).
+    /// @brief The static applyOnHost() over getElements(@p r).
     bool applyOnHost(
             const Vector_t<double, 3>& r, double t, Vector_t<double, 3>& E,
             Vector_t<double, 3>& B) const;
@@ -171,8 +173,8 @@ public:
             const PartBunch_t& bunch) const;
 
     /**
-     * @brief Add @p element itself (no copy) to the tracked elements and call its initialise().
-     * @note For elements built for one RUN only (opalx::run::buildElements()).
+     * @brief Add @p element itself (no copy) to the elements and call its initialise() with
+     *        @p bunch. For elements built for one RUN only (opalx::run::buildElements()).
      */
     void addElement(std::shared_ptr<ElementBase> element, PartBunch_t& bunch);
 
@@ -183,28 +185,31 @@ public:
      *        walking the reference path through the sorted elements, turning at each bend.
      */
     void placeElements();
+
     /**
-     * @brief Write the element positions to data/<inputBasename>_ElementPositions.txt and the
-     *        element meshes to data/<inputBasename>_ElementPositions.py (rank 0 only).
-     * @param append Append to an existing positions file instead of replacing it.
+     * @brief Write the element positions to data/<@p inputBasename>_ElementPositions.txt and
+     *        the element meshes to data/<@p inputBasename>_ElementPositions.py, on rank 0 only.
+     *        With @p append, add to an existing positions file instead of replacing it.
      */
     void save3DLattice(const std::string& inputBasename, bool append);
-    /// Write data/<inputBasename>_3D.opal: the input file @p inputFileName with each ELEMEDGE
-    /// replaced by X, Y, Z, THETA, PHI, PSI relative to the LINE start (rank 0 only).
+
+    /**
+     * @brief Write data/<@p inputBasename>_3D.opal: the input file @p inputFileName with each
+     *        ELEMEDGE replaced by X, Y, Z, THETA, PHI, PSI relative to the LINE start, on rank 0
+     *        only.
+     */
     void save3DInput(const std::string& inputFileName, const std::string& inputBasename);
 
+    /// @brief The elements of type @p type, in the order of the element list.
     ElementList getElementByType(ElementType type) const;
 
 private:
     /**
-     * @brief Call @p func for each selected element intersecting each active container, with
-     * the container in that element's local frame.
-     *
-     * The container goes from one selected element's frame directly to the next and returns to
-     * its reference frame after its last element, so no frame outlives the call. Unselected
-     * elements cost no transform.
-     *
-     * @param selects Whether @p func runs for an element.
+     * @brief Call @p func for each element near each active container of @p bunch for which
+     *        @p selects is true, with the container in that element's frame. The container
+     *        goes from one selected element's frame directly to the next and returns to its
+     *        reference frame after its last element, so no frame outlives the call. Unselected
+     *        elements cost no transform.
      */
     void forEachElementInBunchFrame(
             PartBunch_t& bunch, const std::function<bool(const ElementBase&)>& selects,
@@ -212,22 +217,28 @@ private:
                     void(const std::shared_ptr<ElementBase>&,
                          const std::shared_ptr<ParticleContainer_t>&)>& func);
 
-    /// Elements near container @p ci in the order of the element grid; empty for an inactive
-    /// container or one without its own or its root's reference particle. Collective.
+    /**
+     * @brief The elements near container @p ci of @p bunch, in the order of the element grid;
+     *        empty for an inactive container or one without its own or its root's reference
+     *        particle. Collective.
+     */
     std::vector<std::shared_ptr<ElementBase>> candidateElements(
             const PartBunch_t& bunch, size_t ci) const;
 
-    /// Local frame of @p element, misalignment included, for the particles of @p pc.
+    /// @brief The frame of @p element, misalignment included, for the particles of @p pc.
     ParticleFrame elementFrame(
             const std::shared_ptr<ElementBase>& element, const ParticleContainer_t& pc) const;
 
+    /// The elements, sorted by ELEMEDGE once placeElements() has run.
     ElementList elements_m;
-    /// PlacementResolver::resolve() has run. Placing again would apply the LINE start twice to
-    /// 6D-posed elements.
+
+    /// placeElements() has placed the elements; placing twice would apply the LINE start twice.
     bool placed_m;
-    /// Element grid for lookups by position; empty until built.
+
+    /// Element grid for lookups by position; empty until buildElementMapping().
     std::unique_ptr<const GeneralElementMapping> elementMapping_m;
 
+    /// Lab -> LINE start (LINE ORIGIN and ORIENTATION).
     CoordinateSystemTrafo coordTransformationTo_m;
 };
 

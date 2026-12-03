@@ -21,14 +21,25 @@
 #include "PartBunch/CartesianDomainConfig.h"
 #include "PartBunch/ParticleContainer.hpp"
 
-/// What PartBunch needs to know about one beam; one entry per particle container.
+/// @brief What PartBunch needs to know about one beam; one entry per particle container.
 struct BunchBeam {
-    double chargePerParticle = 0;      ///< Macro charge per particle (C).
-    double massPerParticle   = 0;      ///< Macro mass per particle (GeV/c^2).
-    PartData reference;                ///< Charge, rest mass and start momentum of the species.
-    std::string particleName;          ///< PARTICLE of the BEAM.
-    bool hasSpin             = false;  ///< Store Pol and track spin (POLARIZATION is set).
-    std::size_t numParticles = 0;      ///< Particles to reserve room for.
+    /// Macro charge per particle (C).
+    double chargePerParticle = 0;
+
+    /// Macro mass per particle (GeV/c^2).
+    double massPerParticle = 0;
+
+    /// Charge, rest mass and start momentum of the species.
+    PartData reference;
+
+    /// PARTICLE of the BEAM.
+    std::string particleName;
+
+    /// Store Pol and track spin (POLARIZATION is set).
+    bool hasSpin = false;
+
+    /// Particles to reserve room for.
+    std::size_t numParticles = 0;
 };
 
 /**
@@ -171,14 +182,18 @@ public:
     /// @brief Half drift of every active container, each particle over half its own dt.
     void pushParticles();
 
-    /// @brief Momentum kick of every active container, each particle over its own dt with the
-    ///        E and B it holds.
+    /**
+     * @brief Momentum kick of every active container, each particle over its own dt with the
+     *        E and B it holds.
+     */
     void kickParticles();
 
-    /// @brief Half of the Thomas-BMT spin rotation for every active container that stores Pol,
-    ///        each particle over half its own dt with its current P, E and B. Called once before
-    ///        and once after kickParticles(), with the momentum before and after the kick, so the
-    ///        spin update is second order in dt. E and B must hold the full field of the kick.
+    /**
+     * @brief Half of the Thomas-BMT spin rotation for every active container that stores Pol,
+     *        each particle over half its own dt with its current P, E and B. Called once before
+     *        and once after kickParticles(), with the momentum before and after the kick, so the
+     *        spin update is second order in dt. E and B must hold the full field of the kick.
+     */
     void evolveSpinHalfStep();
 
     /// @brief Zero E and B on every active container.
@@ -301,7 +316,7 @@ private:
     /// Per container: PARTICLE of its BEAM.
     std::vector<std::string> particleNames_m;
 
-    ///Per-container index of the container whose reference particle it uses:
+    /// Per container: index of the container whose reference particle it uses.
     std::vector<size_t> pcRoot_m;
 
     /// The state all containers share: their frames and the fixed solver bounds.
