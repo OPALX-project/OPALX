@@ -47,7 +47,10 @@ namespace opalx::spacecharge {
                         double best    = Kokkos::Experimental::infinity_v<double>;
                         double prefix  = 0.;
                         distances(n)   = Kokkos::Experimental::infinity_v<double>;
-                        local(n)       = Vector(Kokkos::Experimental::quiet_NaN_v<double>);
+                        // A local copy: the Vector constructor takes a reference, and nvcc
+                        // cannot bind one to the host constant.
+                        const double nan = Kokkos::Experimental::quiet_NaN_v<double>;
+                        local(n)         = Vector(nan);
                         for (std::size_t i = 0; i + 1 < ref.extent(0); ++i) {
                             const Vector d       = ref(i + 1) - ref(i);
                             const double length2 = d.dot(d);
