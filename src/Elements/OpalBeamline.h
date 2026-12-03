@@ -51,13 +51,14 @@ public:
     /// their misalignment (transformToLocalCS()), as the bunch and the reference see them.
     /// Includes aperture checks; selection does not imply a nonzero field. Candidates come
     /// from the element grid once placement is final, otherwise every element is tested.
-    ElementSet getElements(const Vector_t<double, 3>& x);
+    ElementSet getElements(const Vector_t<double, 3>& x) const;
 
     /**
      * @brief Build the element grid from the placed elements.
      *
      * Call once placement, misalignment and field-map extents are final. A later change of the
-     * element list discards the grid.
+     * element list discards the grid. First checks that each element's aperture lies inside its
+     * reach (ElementBase::checkRegions()), and throws if not.
      * @param grid Cells along x, y and z (OPTION ELEMENTMAPPINGGRID).
      * @param reach Reach [m] of the elements without REACH (OPTION ELEMENTMAPPINGREACH).
      */
@@ -70,7 +71,7 @@ public:
      * Get all elements in the beamline, regardless of their position.
      * @return Set of shared pointers to all runtime elements, not a reference-path ordering.
      */
-    ElementSet getElements();
+    ElementSet getElements() const;
 
     /// Lab <-> element frame, placement and misalignment (getCSTrafoLab2Element()): the frame in
     /// which the bunch (elementFrame()) and the reference see the element.
@@ -151,7 +152,8 @@ public:
 
     /// The same over getElements(r).
     bool applyOnHost(
-            const Vector_t<double, 3>& r, double t, Vector_t<double, 3>& E, Vector_t<double, 3>& B);
+            const Vector_t<double, 3>& r, double t, Vector_t<double, 3>& E,
+            Vector_t<double, 3>& B) const;
 
     /**
      * @brief Let every MONITOR in @p elements record the reference particle at lab position @p r
@@ -165,7 +167,8 @@ public:
      * @brief The external fields {B (T), E (V/m)} at the reference particle of each container of
      *        @p bunch, at the end of the last time step; zero for an empty container.
      */
-    std::vector<std::array<Vector_t<double, 3>, 2>> getReferenceFields(const PartBunch_t& bunch);
+    std::vector<std::array<Vector_t<double, 3>, 2>> getReferenceFields(
+            const PartBunch_t& bunch) const;
 
     /**
      * @brief Add @p element itself (no copy) to the tracked elements and call its initialise().
@@ -190,7 +193,7 @@ public:
     /// replaced by X, Y, Z, THETA, PHI, PSI relative to the LINE start (rank 0 only).
     void save3DInput(const std::string& inputFileName, const std::string& inputBasename);
 
-    ElementList getElementByType(ElementType);
+    ElementList getElementByType(ElementType type) const;
 
 private:
     /**
@@ -223,7 +226,7 @@ private:
     /// 6D-posed elements.
     bool placed_m;
     /// Element grid for lookups by position; empty until built.
-    std::shared_ptr<const GeneralElementMapping> elementMapping_m;
+    std::unique_ptr<const GeneralElementMapping> elementMapping_m;
 
     CoordinateSystemTrafo coordTransformationTo_m;
 };

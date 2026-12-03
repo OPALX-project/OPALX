@@ -405,10 +405,6 @@ namespace opalx::run {
 
             restoreCavityPhases(beamline, cavityPhases);
 
-            // Placement, misalignment and field-map extents are final here: each element's
-            // aperture must lie inside its reach before the grid is built from the reaches.
-            for (const auto& element : beamline.getElementByType(ElementType::ANY))
-                element->checkRegions();
             beamline.buildElementMapping(options.elementMappingGrid, options.elementMappingReach);
             return beamline;
         }

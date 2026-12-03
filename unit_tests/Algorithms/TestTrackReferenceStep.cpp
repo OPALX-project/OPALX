@@ -150,7 +150,7 @@ TEST_F(TrackReferenceStepTest, LineOrderMakesReferenceFieldSumsIndependentOfAddr
             lattice.addElement(magnets[role], bunch);
             magnet.setName(names[role]);
             magnet.setNormalComponent(0, dipoles[role]);
-            magnet.setAperture(ApertureType::RECTANGULAR, {2., 2.});
+            magnet.setAperture(ApertureType::RECTANGULAR, {0.4, 0.4});
             magnet.setCSTrafoGlobal2Local(CoordinateSystemTrafo());
             magnet.fixPosition();
         }

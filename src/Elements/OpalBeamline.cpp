@@ -53,7 +53,7 @@ OpalBeamline::OpalBeamline() : elements_m(), placed_m(false) {}
 OpalBeamline::OpalBeamline(const Vector_t<double, 3>& origin, const Quaternion& rotation)
     : elements_m(), placed_m(false), coordTransformationTo_m(origin, rotation) {}
 
-ElementSet OpalBeamline::getElements(const Vector_t<double, 3>& x) {
+ElementSet OpalBeamline::getElements(const Vector_t<double, 3>& x) const {
     ElementSet elementSet;
     const auto selectIfInside = [&](const std::shared_ptr<ElementBase>& element) {
         if (element->isInside(transformToLocalCS(element, x))) elementSet.insert(element);
@@ -70,7 +70,11 @@ ElementSet OpalBeamline::getElements(const Vector_t<double, 3>& x) {
 }
 
 void OpalBeamline::buildElementMapping(const std::array<unsigned, 3>& grid, double reach) {
-    elementMapping_m = std::make_shared<const GeneralElementMapping>(elements_m, grid, reach);
+    // The grid places each element by its reach, so every aperture must lie inside it.
+    for (const auto& element : elements_m) {
+        element->checkRegions();
+    }
+    elementMapping_m = std::make_unique<const GeneralElementMapping>(elements_m, grid, reach);
 }
 
 const GeneralElementMapping& OpalBeamline::getElementMapping() const {
@@ -82,7 +86,7 @@ const GeneralElementMapping& OpalBeamline::getElementMapping() const {
     return *elementMapping_m;
 }
 
-ElementSet OpalBeamline::getElements() {
+ElementSet OpalBeamline::getElements() const {
     ElementSet elementSet;
     for (auto& item : elements_m) {
         elementSet.insert(item);
@@ -109,7 +113,7 @@ bool OpalBeamline::applyOnHost(
 
 bool OpalBeamline::applyOnHost(
         const Vector_t<double, 3>& r, const double t, Vector_t<double, 3>& E,
-        Vector_t<double, 3>& B) {
+        Vector_t<double, 3>& B) const {
     return applyOnHost(getElements(r), r, t, E, B);
 }
 
@@ -124,7 +128,7 @@ void OpalBeamline::recordReference(
 }
 
 std::vector<std::array<Vector_t<double, 3>, 2>> OpalBeamline::getReferenceFields(
-        const PartBunch_t& bunch) {
+        const PartBunch_t& bunch) const {
     Inform m("OpalBeamline::getReferenceFields");
     // The reference position is the one at the end of the step, and so is the time.
     const double t = bunch.getT();
@@ -298,15 +302,11 @@ void OpalBeamline::placeElements() {
     elementMapping_m.reset();
 }
 
-ElementList OpalBeamline::getElementByType(ElementType type) {
-    if (type == ElementType::ANY) {
-        return elements_m;
-    }
-
+ElementList OpalBeamline::getElementByType(ElementType type) const {
     ElementList elements_of_requested_type;
-    for (ElementList::iterator fit = elements_m.begin(); fit != elements_m.end(); ++fit) {
-        if ((*fit)->getType() == type) {
-            elements_of_requested_type.push_back((*fit));
+    for (const auto& element : elements_m) {
+        if (element->getType() == type) {
+            elements_of_requested_type.push_back(element);
         }
     }
     return elements_of_requested_type;
