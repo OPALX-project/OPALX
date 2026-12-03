@@ -154,7 +154,7 @@ namespace {
         int fieldCalls        = 0;
         const auto zeroFields = [&fieldCalls] {
             ++fieldCalls;
-            return DataSink::ReferenceFields(2, {Vector(0.0), Vector(0.0)});
+            return DataSink::ReferenceFields(2);
         };
         sink.writeStep(*bunch_m, {}, {}, zeroFields, 1);
         EXPECT_EQ(fieldCalls, 0);

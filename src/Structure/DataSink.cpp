@@ -213,17 +213,17 @@ void DataSink::writeDumps(
 }
 
 void DataSink::dumpH5(
-        PartBunch_t& beam, const std::vector<std::array<Vector_t<double, 3>, 2>>& fdextPerContainer,
+        PartBunch_t& beam, const ReferenceFields& referenceFields,
         std::span<const opalx::moments::BeamMoments> moments) const {
     if (!options_m.enableHDF5) {
         return;
     }
 
     const size_t n = beam.getNumParticleContainers();
-    if (fdextPerContainer.size() < n || moments.size() < n) {
+    if (referenceFields.size() < n || moments.size() < n) {
         throw OpalException(
-                "DataSink::dumpH5", "fdextPerContainer size ("
-                                            + std::to_string(fdextPerContainer.size())
+                "DataSink::dumpH5", "referenceFields size ("
+                                            + std::to_string(referenceFields.size())
                                             + ") < num containers (" + std::to_string(n) + ").");
     }
 
@@ -235,19 +235,18 @@ void DataSink::dumpH5(
         if (!pc || pc->getTotalNum() == 0) {
             continue;
         }
-        Vector_t<double, 3> fd[2] = {fdextPerContainer[i][0], fdextPerContainer[i][1]};
-        h5Writers_m[i]->writePhaseSpace(beam, moments[i], fd, i);
+        h5Writers_m[i]->writePhaseSpace(beam, moments[i], referenceFields[i], i);
     }
 }
 
 void DataSink::dumpSDDS(
-        PartBunch_t& beam, const std::vector<std::array<Vector_t<double, 3>, 2>>& fdextPerContainer,
+        PartBunch_t& beam, const ReferenceFields& referenceFields,
         std::span<const opalx::moments::BeamMoments> moments, int reportedBinCount) const {
     const size_t n = beam.getNumParticleContainers();
-    if (fdextPerContainer.size() < n || moments.size() < n) {
+    if (referenceFields.size() < n || moments.size() < n) {
         throw OpalException(
-                "DataSink::dumpSDDS", "fdextPerContainer size ("
-                                              + std::to_string(fdextPerContainer.size())
+                "DataSink::dumpSDDS", "referenceFields size ("
+                                              + std::to_string(referenceFields.size())
                                               + ") < num containers (" + std::to_string(n) + ").");
     }
 
@@ -262,9 +261,8 @@ void DataSink::dumpSDDS(
             continue;
         }
 
-        Vector_t<double, 3> fd[2] = {fdextPerContainer[i][0], fdextPerContainer[i][1]};
         // Particles outside BEAMHALOBOUNDARY are not counted; partsOutside keeps the file layout.
-        statWriters_m[i]->write(beam, moments[i], fd, reportedBinCount, 0, i);
+        statWriters_m[i]->write(beam, moments[i], referenceFields[i], reportedBinCount, 0, i);
     }
 
     IpplTimings::stopTimer(StatMarkerTimer_m);

@@ -241,11 +241,11 @@ void H5PartWrapperForPT::writeStepHeader(
 
     try {
         Vector_t<double, 3> referenceB(
-                additionalStepAttributes.at("B-ref_x"), additionalStepAttributes.at("B-ref_z"),
-                additionalStepAttributes.at("B-ref_y"));
+                additionalStepAttributes.at("B-ref_x"), additionalStepAttributes.at("B-ref_y"),
+                additionalStepAttributes.at("B-ref_z"));
         Vector_t<double, 3> referenceE(
-                additionalStepAttributes.at("E-ref_x"), additionalStepAttributes.at("E-ref_z"),
-                additionalStepAttributes.at("E-ref_y"));
+                additionalStepAttributes.at("E-ref_x"), additionalStepAttributes.at("E-ref_y"),
+                additionalStepAttributes.at("E-ref_z"));
 
         WRITESTEPATTRIB(Float64, file_m, "B-ref", (h5_float64_t*)&referenceB, 3);
         WRITESTEPATTRIB(Float64, file_m, "E-ref", (h5_float64_t*)&referenceE, 3);

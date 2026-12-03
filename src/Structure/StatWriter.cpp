@@ -149,8 +149,9 @@ void StatWriter::fillHeader(const std::string& species, bool hasSpin) {
 }
 
 void StatWriter::write(
-        PartBunch_t& beam, const opalx::moments::BeamMoments& moments, Vector_t<double, 3> FDext[],
-        int reportedBinCount, const size_t npOutside, size_t particleContainerIndex) {
+        PartBunch_t& beam, const opalx::moments::BeamMoments& moments,
+        const ReferenceField& referenceField, int reportedBinCount, const size_t npOutside,
+        size_t particleContainerIndex) {
     using ParticleContainer_t               = ParticleContainer<T, Dim>;
     std::shared_ptr<ParticleContainer_t> pc = beam.getParticleContainer(particleContainerIndex);
     if (!pc) {
@@ -253,13 +254,13 @@ void StatWriter::write(
     columns_m.addColumnValue("DDy", ddy);  // 33
 
     // Write head/reference particle/tail field information.
-    columns_m.addColumnValue("Bx_ref", FDext[0](0));  // 34 B-ref x
-    columns_m.addColumnValue("By_ref", FDext[0](1));  // 35 B-ref y
-    columns_m.addColumnValue("Bz_ref", FDext[0](2));  // 36 B-ref z
+    columns_m.addColumnValue("Bx_ref", referenceField.B(0));  // 34 B-ref x
+    columns_m.addColumnValue("By_ref", referenceField.B(1));  // 35 B-ref y
+    columns_m.addColumnValue("Bz_ref", referenceField.B(2));  // 36 B-ref z
 
-    columns_m.addColumnValue("Ex_ref", FDext[1](0) * Units::Vpm2MVpm);  // 37 E-ref x
-    columns_m.addColumnValue("Ey_ref", FDext[1](1) * Units::Vpm2MVpm);  // 38 E-ref y
-    columns_m.addColumnValue("Ez_ref", FDext[1](2) * Units::Vpm2MVpm);  // 39 E-ref z
+    columns_m.addColumnValue("Ex_ref", referenceField.E(0) * Units::Vpm2MVpm);  // 37 E-ref x
+    columns_m.addColumnValue("Ey_ref", referenceField.E(1) * Units::Vpm2MVpm);  // 38 E-ref y
+    columns_m.addColumnValue("Ez_ref", referenceField.E(2) * Units::Vpm2MVpm);  // 39 E-ref z
 
     columns_m.addColumnValue("dE", dE);                          // 40 dE energy spread
     columns_m.addColumnValue("dt", beam.getdT() * Units::s2ns);  // 41 dt time step size

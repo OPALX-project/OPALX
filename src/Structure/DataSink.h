@@ -29,6 +29,7 @@
 #include "Structure/DataSinkOptions.h"
 #include "Structure/DirichletPlaneWriter.h"
 #include "Structure/H5Writer.h"
+#include "Structure/ReferenceField.h"
 #include "Structure/StatWriter.h"
 
 #include <array>
@@ -55,7 +56,8 @@ public:
     };
 
     /// Per container the external fields {B (T), E (V/m)} at its reference particle.
-    using ReferenceFields = std::vector<std::array<Vector_t<double, 3>, 2>>;
+    /// The external field at the reference particle of each container.
+    using ReferenceFields = std::vector<ReferenceField>;
 
     /**
      * @param h5wrappers One H5 wrapper per particle container if @p options enable HDF5, none
@@ -116,26 +118,23 @@ public:
     /**
      * @brief Write H5 phase-space data with per-container external fields.
      * @param beam Borrowed particle bunch; DataSink does not own or retain it.
-     * @param fdextPerContainer External fields {B (T), E (V/m)} at the reference particle of each
-     *        container.
+     * @param referenceFields External field at the reference particle of each container.
      * @param moments One snapshot per container holding H5PartWrapperForPT::requiredMoments;
      *        empty containers are skipped.
      */
     void dumpH5(
-            PartBunch_t& beam,
-            const std::vector<std::array<Vector_t<double, 3>, 2>>& fdextPerContainer,
+            PartBunch_t& beam, const ReferenceFields& referenceFields,
             std::span<const opalx::moments::BeamMoments> moments) const;
 
     /**
      * @brief Write SDDS statistics with per-container external fields.
      * @param beam Borrowed particle bunch; DataSink does not own or retain it.
-     * @param fdextPerContainer As for dumpH5().
+     * @param referenceFields As for dumpH5().
      * @param moments One snapshot per container holding StatWriter::requiredMoments; not read
      *        for empty containers.
      */
     void dumpSDDS(
-            PartBunch_t& beam,
-            const std::vector<std::array<Vector_t<double, 3>, 2>>& fdextPerContainer,
+            PartBunch_t& beam, const ReferenceFields& referenceFields,
             std::span<const opalx::moments::BeamMoments> moments, int reportedBinCount) const;
 
     /**

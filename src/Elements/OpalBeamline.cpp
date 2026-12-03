@@ -117,25 +117,19 @@ void OpalBeamline::recordReference(
     }
 }
 
-std::vector<std::array<Vector_t<double, 3>, 2>> OpalBeamline::getReferenceFields(
-        const PartBunch_t& bunch) const {
+std::vector<ReferenceField> OpalBeamline::getReferenceFields(const PartBunch_t& bunch) const {
     Inform m("OpalBeamline::getReferenceFields");
     // The reference position is the one at the end of the step, and so is the time.
     const double t = bunch.getT();
-    std::vector<std::array<Vector_t<double, 3>, 2>> fields(bunch.getNumParticleContainers());
+    std::vector<ReferenceField> fields(bunch.getNumParticleContainers());
     for (size_t i = 0; i < fields.size(); ++i) {
         const auto pc = bunch.getParticleContainer(i);
         if (!pc || pc->getTotalNum() == 0) {
-            fields[i][0] = Vector_t<double, 3>(0.0);
-            fields[i][1] = Vector_t<double, 3>(0.0);
             continue;
         }
-        Vector_t<double, 3> externalE(0.0), externalB(0.0);
-        applyOnHost(pc->getRefPartR(), t, externalE, externalB);
-        fields[i][0] = externalB;
-        fields[i][1] = externalE;
-        m << level5 << "External fields (container " << i << "): externalE = " << externalE
-          << ", externalB = " << externalB << endl;
+        applyOnHost(pc->getRefPartR(), t, fields[i].E, fields[i].B);
+        m << level5 << "External fields (container " << i << "): externalE = " << fields[i].E
+          << ", externalB = " << fields[i].B << endl;
     }
     return fields;
 }

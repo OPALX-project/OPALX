@@ -22,6 +22,7 @@
 #include "StatBaseWriter.h"
 
 #include "Moments/BeamMoments.h"
+#include "Structure/ReferenceField.h"
 
 class StatWriter : public StatBaseWriter {
 public:
@@ -34,12 +35,11 @@ public:
      * parameters etc.
      *
      * \param beam The beam.
-     * \param FDext The external fields at the reference particle: FDext[0] = B (T),
-     * FDext[1] = E (V/m), written in MV/m.
+     * \param referenceField The external field at the reference particle; E is written in MV/m.
      */
     void write(
             PartBunch_t& beam, const opalx::moments::BeamMoments& moments,
-            Vector_t<double, 3> FDext[], int reportedBinCount, const size_t npOutside = 0,
+            const ReferenceField& referenceField, int reportedBinCount, const size_t npOutside = 0,
             size_t particleContainerIndex = 0);
 
     /// Moment groups write() reads for a non-empty container; Polarization only with spin.

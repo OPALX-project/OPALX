@@ -21,6 +21,7 @@
 #include "H5hut.h"
 #include "PartBunch/PartBunch.h"
 #include "Structure/H5PartWrapper.h"
+#include "Structure/ReferenceField.h"
 
 class H5Writer {
 public:
@@ -31,12 +32,11 @@ public:
     /** \brief Dumps Phase Space to H5 file.
      *
      * \param beam The beam.
-     * \param FDext The external fields at the reference particle: FDext[0] = B (T),
-     * FDext[1] = E (V/m), written in MV/m.
+     * \param referenceField The external field at the reference particle; E is written in MV/m.
      */
     void writePhaseSpace(
             PartBunch_t& beam, const opalx::moments::BeamMoments& moments,
-            Vector_t<double, 3> FDext[], size_t particleContainerIndex = 0);
+            const ReferenceField& referenceField, size_t particleContainerIndex = 0);
 
 private:
     H5PartWrapper* h5wrapper_m;

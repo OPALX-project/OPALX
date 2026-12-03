@@ -21,6 +21,7 @@
 #include "Algorithms/CoordinateSystemTrafo.h"
 #include "Algorithms/GeneralElementMapping.h"
 #include "SpaceCharge/SpaceChargeConfig.h"
+#include "Structure/ReferenceField.h"
 
 #include "OPALTypes.h"
 
@@ -166,11 +167,10 @@ public:
             double t);
 
     /**
-     * @brief The external fields {B (T), E (V/m)} at the reference particle of each container of
-     *        @p bunch, at the end of the last time step; zero for an empty container.
+     * @brief The external field at the reference particle of each container of @p bunch, at the
+     *        end of the last time step; zero for an empty container.
      */
-    std::vector<std::array<Vector_t<double, 3>, 2>> getReferenceFields(
-            const PartBunch_t& bunch) const;
+    std::vector<ReferenceField> getReferenceFields(const PartBunch_t& bunch) const;
 
     /**
      * @brief Add @p element itself (no copy) to the elements and call its initialise() with

@@ -27,15 +27,15 @@ H5Writer::H5Writer(H5PartWrapper* h5wrapper) : h5wrapper_m(h5wrapper) {
 }
 
 void H5Writer::writePhaseSpace(
-        PartBunch_t& beam, const opalx::moments::BeamMoments& moments, Vector_t<double, 3> FDext[],
-        size_t particleContainerIndex) {
+        PartBunch_t& beam, const opalx::moments::BeamMoments& moments,
+        const ReferenceField& referenceField, size_t particleContainerIndex) {
     std::map<std::string, double> additionalAttributes = {
-            std::make_pair("B-ref_x", FDext[0](0)),
-            std::make_pair("B-ref_z", FDext[0](1)),
-            std::make_pair("B-ref_y", FDext[0](2)),
-            std::make_pair("E-ref_x", FDext[1](0) * Units::Vpm2MVpm),
-            std::make_pair("E-ref_z", FDext[1](1) * Units::Vpm2MVpm),
-            std::make_pair("E-ref_y", FDext[1](2) * Units::Vpm2MVpm)};
+            std::make_pair("B-ref_x", referenceField.B(0)),
+            std::make_pair("B-ref_y", referenceField.B(1)),
+            std::make_pair("B-ref_z", referenceField.B(2)),
+            std::make_pair("E-ref_x", referenceField.E(0) * Units::Vpm2MVpm),
+            std::make_pair("E-ref_y", referenceField.E(1) * Units::Vpm2MVpm),
+            std::make_pair("E-ref_z", referenceField.E(2) * Units::Vpm2MVpm)};
 
     h5wrapper_m->writeStep(&beam, moments, additionalAttributes, particleContainerIndex);
 }

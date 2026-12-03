@@ -166,13 +166,6 @@ namespace {
         /// Stem of the diagnostic files the sinks of a test write, in the test directory.
         std::string outputStem() const { return (outputDirectory_m.path() / "unit_test").string(); }
 
-        static std::array<Vector_t<double, 3>, 2> zeroFdPair() {
-            std::array<Vector_t<double, 3>, 2> fd{};
-            fd[0] = Vector_t<double, 3>(0.0);
-            fd[1] = Vector_t<double, 3>(0.0);
-            return fd;
-        }
-
         opalx::test::TemporaryDirectory outputDirectory_m;
         std::string savedInput_m;
         opalx::spacecharge::CartesianDomainConfig3D storageConfig;
@@ -398,8 +391,7 @@ namespace {
         createParticlesInContainer(1, 6u, 0.1, 0.3);
 
         DataSink ds(DataSinkOptions{}, {}, 2, outputStem(), "unit_test.opal");
-        std::vector<std::array<Vector_t<double, 3>, 2>> fdTooSmall;
-        fdTooSmall.push_back(zeroFdPair());
+        DataSink::ReferenceFields fdTooSmall(1);
 
         EXPECT_THROW(ds.dumpSDDS(*bunch, fdTooSmall, outputMoments(), 1), OpalException);
     }
@@ -409,9 +401,7 @@ namespace {
         createParticlesInContainer(1, 6u, 0.1, 0.3);
 
         DataSink ds(DataSinkOptions{}, {}, 2, outputStem(), "unit_test.opal");
-        std::vector<std::array<Vector_t<double, 3>, 2>> fd(2);
-        fd[0] = zeroFdPair();
-        fd[1] = zeroFdPair();
+        DataSink::ReferenceFields fd(2);
 
         EXPECT_NO_THROW(ds.dumpSDDS(*bunch, fd, outputMoments(), 1));
     }
@@ -421,8 +411,7 @@ namespace {
         createParticlesInContainer(0, 4u, 0.1, 0.2);
 
         DataSink ds(DataSinkOptions{}, {}, 2, outputStem(), "unit_test.opal");
-        std::vector<std::array<Vector_t<double, 3>, 2>> fdTooSmall;
-        fdTooSmall.push_back(zeroFdPair());
+        DataSink::ReferenceFields fdTooSmall(1);
 
         EXPECT_NO_THROW(ds.dumpH5(*bunch, fdTooSmall, outputMoments()));
         EXPECT_TRUE(ds.requiredMoments({true, false}, false).empty());
@@ -443,8 +432,7 @@ namespace {
 
         {
             DataSink ds(options, wrappers, 2, outputStem(), "unit_test.opal");
-            std::vector<std::array<Vector_t<double, 3>, 2>> fdTooSmall;
-            fdTooSmall.push_back(zeroFdPair());
+            DataSink::ReferenceFields fdTooSmall(1);
             EXPECT_THROW(ds.dumpH5(*bunch, fdTooSmall, outputMoments()), OpalException);
             EXPECT_EQ(
                     ds.requiredMoments({true, false}, false), H5PartWrapperForPT::requiredMoments);
@@ -472,9 +460,7 @@ namespace {
 
         {
             DataSink ds(options, wrappers, 2, base, "unit_test.opal");
-            std::vector<std::array<Vector_t<double, 3>, 2>> fd(2);
-            fd[0] = zeroFdPair();
-            fd[1] = zeroFdPair();
+            DataSink::ReferenceFields fd(2);
 
             bunch->setdT(1.0e-12);
             bunch->setT(1.0e-12);
