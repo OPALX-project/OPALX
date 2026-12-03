@@ -6,6 +6,7 @@
 #include "Utilities/OpalException.h"
 #include "VectorMath.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -15,9 +16,10 @@
 namespace opalx::spacecharge {
     namespace {
 
-        using Vector  = ReferencePath::Vector;
-        using Vectors = Kokkos::View<Vector*>;
-        using Indices = Kokkos::View<std::size_t*>;
+        using Vector    = ReferencePath::Vector;
+        using Vectors   = Kokkos::View<Vector*>;
+        using Indices   = Kokkos::View<std::size_t*>;
+        using Distances = Kokkos::View<double*>;
 
         // Kernel launch sites are free functions: CUDA cannot launch lambdas from a TestBody.
         void projectAll(PathView path, Vectors positions, Indices seeds, Vectors local) {
@@ -29,44 +31,44 @@ namespace opalx::spacecharge {
                     });
         }
 
-        /// Exhaustive scan of the points alone; the first of equally near segments wins.
+        /**
+         * Exhaustive scan of the points alone, without the segment data and the tree: the
+         * smallest squared distance to a segment, and the squared distance and local coordinates
+         * of the segment @p chosen by the search (infinite and NaN if it is not a segment of
+         * nonzero length).
+         */
         void projectExhaustively(
-                PathView path, Vectors positions, Indices segments, Vectors local) {
+                PathView path, Vectors positions, Indices chosen, Distances nearest,
+                Distances distances, Vectors local) {
             const auto ref = path.points;
             Kokkos::parallel_for(
                     "projectExhaustively", positions.extent(0), KOKKOS_LAMBDA(std::size_t n) {
-                        const Vector r      = positions(n);
-                        double bestDistance = Kokkos::Experimental::finite_max_v<double>;
-                        std::size_t best    = 0;
-                        double fraction     = 0.;
-                        Vector closest(0.);
+                        const Vector r = positions(n);
+                        double best    = Kokkos::Experimental::infinity_v<double>;
+                        double prefix  = 0.;
+                        distances(n)   = Kokkos::Experimental::infinity_v<double>;
+                        local(n)       = Vector(Kokkos::Experimental::quiet_NaN_v<double>);
                         for (std::size_t i = 0; i + 1 < ref.extent(0); ++i) {
                             const Vector d       = ref(i + 1) - ref(i);
                             const double length2 = d.dot(d);
-                            if (length2 <= 0.) continue;
-                            const double u = Kokkos::clamp(d.dot(r - ref(i)) / length2, 0., 1.);
-                            const Vector q = ref(i) + u * d;
-                            const Vector difference = r - q;
-                            const double distance   = difference.dot(difference);
-                            if (distance < bestDistance) {
-                                bestDistance = distance;
-                                best         = i;
-                                fraction     = u;
-                                closest      = q;
+                            const double length  = euclidean_norm(d);
+                            if (length2 > 0.) {
+                                const double u = Kokkos::clamp(d.dot(r - ref(i)) / length2, 0., 1.);
+                                const Vector offset   = r - (ref(i) + u * d);
+                                const double distance = offset.dot(offset);
+                                best                  = Kokkos::min(best, distance);
+                                if (i == chosen(n)) {
+                                    const Vector normal(0., 1., 0.);
+                                    const Vector binormal = ippl::cross(normal, Vector(d / length));
+                                    distances(n)          = distance;
+                                    local(n) =
+                                            Vector(offset.dot(binormal), offset.dot(normal),
+                                                   prefix + u * length);
+                                }
                             }
+                            prefix += length;
                         }
-                        double prefix = 0.;
-                        for (std::size_t i = 0; i < best; ++i)
-                            prefix += euclidean_norm(Vector(ref(i + 1) - ref(i)));
-                        const Vector direction = ref(best + 1) - ref(best);
-                        const double length    = euclidean_norm(direction);
-                        const Vector normal(0., 1., 0.);
-                        const Vector binormal = ippl::cross(normal, Vector(direction / length));
-                        const Vector offset   = r - closest;
-                        local(n) =
-                                Vector(offset.dot(binormal), offset.dot(normal),
-                                       prefix + fraction * length);
-                        segments(n) = best;
+                        nearest(n) = best;
                     });
         }
 
@@ -122,25 +124,55 @@ namespace opalx::spacecharge {
                 return ReferencePath::load(file_m.string());
             }
 
-            /// Projects with seeds carried over from the previous call and checks the oracle.
+            /**
+             * Projects with seeds carried over from the previous call and checks the search
+             * against the exhaustive scan: the chosen segment is a nearest one and its local
+             * coordinates agree. The two kernels round differently (the scan does not read the
+             * segment data built on the host, and GPU compilers contract a * b + c into FMAs
+             * differently in each), so both hold to rounding and a near tie may go either way.
+             * The bounds take L as the largest absolute coordinate of the probe and the path:
+             * the distance allowance of PathView::searchTree, 16 eps L for each coordinate, and
+             * one more eps times the path length per segment summed into s.
+             */
             void expectOracle(const ReferencePath& path, const std::vector<Vector>& probes) {
+                const auto view      = path.view();
                 const auto positions = toDevice(probes);
                 if (seeds_m.extent(0) != probes.size()) {
                     seeds_m = Indices("seeds", probes.size());
-                    Kokkos::deep_copy(seeds_m, path.view().segments);
+                    Kokkos::deep_copy(seeds_m, view.segments);
                 }
                 Vectors local("local", probes.size()), expectedLocal("expected", probes.size());
-                Indices expectedSegments("expectedSegments", probes.size());
-                projectAll(path.view(), positions, seeds_m, local);
-                projectExhaustively(path.view(), positions, expectedSegments, expectedLocal);
-                const auto actual   = toHost(seeds_m, local);
-                const auto expected = toHost(expectedSegments, expectedLocal);
-                for (std::size_t n = 0; n < probes.size(); ++n) {
-                    ASSERT_EQ(actual.segments[n], expected.segments[n]) << n;
+                Distances nearest("nearest", probes.size()), distances("distances", probes.size());
+                projectAll(view, positions, seeds_m, local);
+                projectExhaustively(view, positions, seeds_m, nearest, distances, expectedLocal);
+                last_m              = toHost(seeds_m, local);  // valid even if a check fails
+                const auto expected = toHost(seeds_m, expectedLocal);
+                const auto nearestDistance =
+                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), nearest);
+                const auto chosenDistance =
+                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), distances);
+                const auto points =
+                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), view.points);
+                double pathScale = 0.;
+                for (std::size_t i = 0; i < points.extent(0); ++i)
                     for (unsigned d = 0; d < 3; ++d)
-                        ASSERT_EQ(actual.local[n][d], expected.local[n][d]) << n << " " << d;
+                        pathScale = std::max(pathScale, std::abs(points(i)[d]));
+                constexpr double eps = std::numeric_limits<double>::epsilon();
+                const double sum     = eps * path.length() * double(view.segments);
+                for (std::size_t n = 0; n < probes.size(); ++n) {
+                    double scale = pathScale;
+                    for (unsigned d = 0; d < 3; ++d)
+                        scale = std::max(scale, std::abs(probes[n][d]));
+                    const double allowance =
+                            256 * eps * scale * scale + 256 * std::numeric_limits<double>::min();
+                    ASSERT_LE(chosenDistance(n), nearestDistance(n) + allowance)
+                            << n << ": segment " << last_m.segments[n] << " is not a nearest one";
+                    for (unsigned d = 0; d < 3; ++d)
+                        ASSERT_NEAR(
+                                last_m.local[n][d], expected.local[n][d],
+                                16 * eps * scale + (d == 2 ? sum : 0.))
+                                << n << " " << d;
                 }
-                last_m = actual;
             }
 
             Projections projectOnce(const ReferencePath& path, const std::vector<Vector>& probes) {
@@ -174,7 +206,7 @@ namespace opalx::spacecharge {
             return points;
         }
 
-        TEST_F(ReferencePathTest, ProjectionMatchesExhaustiveScanExactly) {
+        TEST_F(ReferencePathTest, ProjectionMatchesExhaustiveScan) {
             // Self-intersections, non-power-of-two leaf counts, repeated vertices, large
             // translations, tiny and large scales, and equally near segments.
             for (unsigned scenario = 0; scenario < 8; ++scenario) {
