@@ -397,7 +397,10 @@ namespace opalx::run {
             // Sorts the elements by starting position and places them.
             beamline.placeElements();
 
+            // Save file with element position
             beamline.save3DLattice(context.inputBasename, context.openMode == "APPEND");
+
+            // Save input file with 6D positions of elements
             beamline.save3DInput(context.inputFileName, context.inputBasename);
 
             restoreCavityPhases(beamline, cavityPhases);
