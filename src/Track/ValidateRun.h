@@ -22,7 +22,7 @@ namespace opalx::run {
      * message is the one the old check threw.
      *
      * @note Checks that need built elements stay where they are: ElementBase::checkRegions()
-     *       needs placement and field-map extents, and ReferenceTracer::checkElementLengths()
+     *       needs placement and field-map extents, and BunchReference::checkElementLengths()
      *       needs the traced reference momentum.
      * @return All errors found, empty if the run is valid.
      */

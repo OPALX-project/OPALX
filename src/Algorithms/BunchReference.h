@@ -6,6 +6,7 @@
 #ifndef OPALX_BUNCH_REFERENCE_H
 #define OPALX_BUNCH_REFERENCE_H
 
+#include "AbsBeamline/ElementBase.h"
 #include "OPALTypes.h"
 #include "Steppers/TrackReferenceStep.h"
 #include "Utility/IpplTimings.h"
@@ -18,6 +19,7 @@ class EmittingSamplers;
 class Inform;
 class NumericalIntegrator;
 class OpalBeamline;
+class PartData;
 class StepSizeConfig;
 
 namespace track_reference {
@@ -91,13 +93,37 @@ public:
     void setLaunchPlanes();
 
     /**
-     * @brief Trace the primary beam's reference particle once through the lattice
-     *        (ReferenceTracer: autophase, element-length and reach checks), starting a bunch
-     *        length behind it. On a closed line the pass ends when the reference returns to
-     *        its launch plane. Collective.
-     * @param minTimeStep Time step of the pass [s], the smallest DT of @p stepSizes.
+     * @brief Trace the reference particle of the primary beam once through the lattice before
+     *        tracking, on a copy of its state. Collective.
+     *
+     * The primary beam is the first container with a reference that is not a decay daughter
+     * container. The pass takes steps of @p minTimeStep with the reference step of the scheme,
+     * the one advance() takes, but without monitor records. It first steps back by the length
+     * of the bunch tail (minus the smallest lab z of all particles, if positive), but not before
+     * path length 0, then forward. In each step it selects the elements at the point half a
+     * drift ahead (OpalBeamline::getElements()) and
+     * - when that set changes in a forward step, checks that the DT of the current segment
+     *   resolves each element (ElementBase::getRequiredNumberOfTimeSteps()) and, unless
+     *   AUTOPHASE is 0, autophases each RFCAVITY and TRAVELINGWAVE the reference reaches for the
+     *   first time,
+     * - checks that no element would delete the reference at that point
+     *   (GeneralElementMapping::checkReferencePoint()).
+     *
+     * The pass ends when the reference hits an element, after the steps of the schedule at the
+     * finest DT (StepSizeConfig::getNumStepsFinestResolution()), or when the reference is
+     * outside every element and either has left the lab box of all elements and moves away
+     * from it, or is twice the bunch tail past the last ZSTOP. On a closed line it also ends at
+     * the first return of the reference through its launch plane (setLaunchPlanes()) and logs
+     * how far from the launch point it came back.
+     *
+     * The stored reference position, momentum, path length and turn count and hitElement() do
+     * not change.
+     * @param stepSizes Tracking schedule: DT, ZSTOP and MAXSTEPS per segment.
+     * @param minTimeStep Time step of the pass (s), the smallest DT of @p stepSizes.
+     * @throws OpalException If @p minTimeStep is not positive, if the DT of a segment does not
+     *         resolve an element or if an element would delete the reference.
      */
-    void tracePrimary(const StepSizeConfig& stepSizes, double minTimeStep);
+    void referencePass(const StepSizeConfig& stepSizes, double minTimeStep);
 
     /**
      * @brief Advance the reference particles of the tracked containers over the bunch time step
@@ -139,25 +165,88 @@ public:
     [[nodiscard]] bool hitElement() const { return hitElement_m; }
 
 private:
+    /// The reference particle in the reference pass; defined in BunchReference.cpp.
+    struct ReferenceParticle;
+    /// What the reference pass keeps from step to step; defined in BunchReference.cpp.
+    struct ReferencePass;
+
     /// Advance reference positions and momenta through the beamline for one step and count the
     /// forward passes through the launch planes.
     void updateReferenceParticles();
 
     /**
-     * @brief One step of the reference particle of @p pc with the scheme's reference step in
-     *        the fields of the beamline; @p pc is not changed.
-     * @param dt Duration of the step (s).
+     * @brief One step of a reference particle from @p start with the scheme's reference step in
+     *        the fields of the beamline.
+     * @param particle Mass and charge of the reference particle.
+     * @param dt Duration of the step (s); negative for a step back in time.
      * @param endTime Time at the end of the step (s).
      * @param diagnostics Let the monitors record the reference (track_reference::beamlineFields()).
      */
     track_reference::State referenceStep(
-            const ParticleContainer_t& pc, double dt, double endTime, bool diagnostics) const;
+            const PartData& particle, const track_reference::State& start, double dt,
+            double endTime, bool diagnostics) const;
 
     /// Move each container's reference-to-lab transform onto its advanced reference particle.
     void updateRefToLabCSTrafo();
 
-    /// Autophase the RFCAVITY and TRAVELINGWAVE elements at the primary reference.
-    void autophaseCavities();
+    /**
+     * @brief Autophase the RFCAVITY and TRAVELINGWAVE elements of @p elements for a reference
+     *        particle at lab @p position with @p momentum at @p time
+     *        (CavityAutophaser::getPhaseAtMaxEnergy()).
+     *
+     * The autophaser sets the phase of a cavity and then its autophase veto; a cavity whose veto
+     * is set keeps its phase.
+     * @param particle Mass and charge of the reference particle.
+     * @param dt Time step of the on-axis tracking in the autophaser (s).
+     * @param logVetoed Hand a cavity whose veto is set to the autophaser too, which only logs its
+     *        energy gain at the set phase; otherwise skip it.
+     */
+    void autophaseCavities(
+            const ElementSet& elements, const PartData& particle,
+            const Vector_t<double, 3>& position, const Vector_t<double, 3>& momentum, double time,
+            double dt, bool logVetoed) const;
+
+    /**
+     * @brief The lab position after a drift over half of @p dt from @p position with
+     *        @p momentum (beta gamma): where the Boris step (track_reference::advance())
+     *        evaluates the fields, with the same arithmetic.
+     */
+    static Vector_t<double, 3> halfDriftPoint(
+            const Vector_t<double, 3>& position, const Vector_t<double, 3>& momentum, double dt);
+
+    /**
+     * @brief One step of @p dt of the reference pass (referencePass()) with referenceStep(),
+     *        with the element checks of the pass at the point half a drift ahead.
+     * @param dt Time step (s); negative for a step back over the bunch tail, which runs neither
+     *        the element length check nor autophase.
+     * @return False if the reference hit an element; the reference then stays where it was.
+     */
+    bool passStep(ReferencePass& pass, double dt) const;
+
+    /**
+     * @brief Throw if the DT of the segment at the reference's path length does not resolve an
+     *        element of the last step of @p pass, other than a MARKER or MONITOR: the element's
+     *        field extent must be at least ElementBase::getRequiredNumberOfTimeSteps() drifts of
+     *        that DT.
+     */
+    static void checkElementLengths(ReferencePass& pass);
+
+    /**
+     * @brief Whether the reference pass may end: the reference is outside every element and
+     *        either past the path length where the pass may end, or outside the lab box of all
+     *        elements and moving away from it.
+     */
+    static bool reachedPassEnd(const ReferencePass& pass);
+
+    /**
+     * @brief Log where the reference came back to @p plane in the step from @p before to
+     *        @p after: the path length and time since @p start, the distance of the crossing
+     *        point from the plane origin, and the angle between the momentum there and the plane
+     *        normal. The crossing is interpolated linearly between the two step ends.
+     */
+    static void logReturn(
+            const track_reference::LaunchPlane& plane, const ReferenceParticle& start,
+            const ReferenceParticle& before, const ReferenceParticle& after);
 
     /// Log the reference state of each container at track start. Collective.
     void printInitialContainerRefs(Inform& m) const;
@@ -178,7 +267,7 @@ private:
     std::vector<std::optional<track_reference::LaunchPlane>> launchPlanes_m;
     /// A reference particle hit an element on this rank.
     bool hitElement_m = false;
-    /// Timer of the reference pass before tracking (tracePrimary()).
+    /// Timer of the reference pass before tracking (referencePass()).
     IpplTimings::TimerRef referencePassTimer_m;
 };
 

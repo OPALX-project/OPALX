@@ -4,8 +4,6 @@ set (_SRCS
     BunchReference.cpp
     CavityAutophaser.cpp
     GeneralElementMapping.cpp
-    ExternalFieldRayTracker.cpp
-    ReferenceTracer.cpp
     ParallelTracker.cpp
     PartData.cpp
     PolynomialTimeDependence.cpp
@@ -21,11 +19,8 @@ set (HDRS
     BeamStop.h
     BunchReference.h
     CavityAutophaser.h
-    CompensatedSum.h
     GeneralElementMapping.h
-    ExternalFieldRayTracker.h
     ParallelTracker.h
-    ReferenceTracer.h
     PartData.h
     PolynomialTimeDependence.h
     SplineTimeDependence.h

@@ -102,7 +102,7 @@ void ParallelTracker::startTracking() {
 
     placeReferences();
 
-    references_m.tracePrimary(stepSizes_m, minTimeStep);
+    references_m.referencePass(stepSizes_m, minTimeStep);
 
     // Legacy OPAL emission starts the tracker before the RF reference time for centered
     // flat-top pulses.

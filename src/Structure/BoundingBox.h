@@ -36,6 +36,11 @@ public:
     void enlargeToContainPosition(const Vector_t<double, 3>& position);
 
     bool isInside(const Vector_t<double, 3>& position) const;
+
+    /// Whether the ray from @p position along @p direction meets the box, also from inside it.
+    bool isHitByRay(
+            const Vector_t<double, 3>& position, const Vector_t<double, 3>& direction) const;
+
     void print(std::ostream& output) const;
 
     std::pair<Vector_t<double, 3>, Vector_t<double, 3>> getCorners() const;

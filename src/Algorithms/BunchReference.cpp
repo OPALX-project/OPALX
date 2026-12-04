@@ -7,7 +7,8 @@
 
 #include "AbsBeamline/RFCavity.h"
 #include "Algorithms/CavityAutophaser.h"
-#include "Algorithms/ReferenceTracer.h"
+#include "Algorithms/GeneralElementMapping.h"
+#include "Algorithms/PartData.h"
 #include "Algorithms/StepSizeConfig.h"
 #include "Distribution/EmittingSamplers.h"
 #include "Elements/OpalBeamline.h"
@@ -16,16 +17,63 @@
 #include "Physics/Physics.h"
 #include "Steppers/BorisPusher.h"
 #include "Steppers/NumericalIntegrator.h"
+#include "Structure/BoundingBox.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Util.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
+#include <set>
+#include <string>
 #include <utility>
 
 extern Inform* gmsg;
 
 using opalx::moments::Moment;
+
+/// @brief Momentary reference particle state during reference pass (prev. Orbit Threading)
+struct BunchReference::ReferenceParticle {
+    /// Lab position (m).
+    Vector_t<double, 3> position;
+
+    /// Momentum (beta gamma).
+    Vector_t<double, 3> momentum;
+
+    /// Time (s).
+    double time;
+
+    /// Path length (m): the signed sum of the distances moved in the steps.
+    double pathLength;
+};
+
+/// @brief Momentary state of the reference pass
+struct BunchReference::ReferencePass {
+    /// Mass and charge of the reference particle of the primary beam.
+    const PartData& particle;
+
+    /// A copy of the tracking schedule; checkElementLengths() moves it on to the segment of the
+    /// reference.
+    StepSizeConfig stepSizes;
+
+    /// Lab box of all elements (GeneralElementMapping::getLabBounds()).
+    BoundingBox labBounds;
+
+    /// Path length (m) past which the pass may end: the last ZSTOP plus twice the bunch tail.
+    double endPathLength;
+
+    /// The copy of the reference particle that the pass moves.
+    ReferenceParticle reference;
+
+    /// The elements at the point half a drift ahead in the last step.
+    ElementSet elements = {};
+
+    /// The elements of the last forward step that ran the element length check and autophase.
+    ElementSet checkedElements = {};
+
+    /// Names of the elements the reference has passed in forward steps.
+    std::set<std::string> visited = {};
+};
 
 track_reference::FieldEvaluator track_reference::beamlineFields(
         OpalBeamline& beamline, bool diagnostics) {
@@ -154,8 +202,16 @@ bool BunchReference::findStartPositions(
         }
     };
 
+    const PartData& primaryParticle =
+            primary->requireReference("BunchReference::findStartPositions");
     while (true) {
-        autophaseCavities();
+        // The cavities at the point half a drift ahead of the primary reference, except those
+        // whose autophase veto is set.
+        const Vector_t<double, 3> primaryR = primary->getRefPartR();
+        const Vector_t<double, 3> primaryP = primary->getRefPartP();
+        autophaseCavities(
+                beamline_m.getElements(halfDriftPoint(primaryR, primaryP, bunch_m.getdT())),
+                primaryParticle, primaryR, primaryP, bunch_m.getT(), bunch_m.getdT(), false);
 
         t += bunch_m.getdT();
         bunch_m.setT(t);
@@ -218,8 +274,8 @@ void BunchReference::setLaunchPlanes() {
     }
 }
 
-void BunchReference::tracePrimary(const StepSizeConfig& stepSizes, double minTimeStep) {
-    Inform m("BunchReference::tracePrimary");
+void BunchReference::referencePass(const StepSizeConfig& stepSizes, const double minTimeStep) {
+    Inform m("BunchReference::referencePass");
 
     // Global spatial bounds: union over all containers
     Vector_t<double, 3> rmin(0.0), rmax(0.0);
@@ -244,27 +300,184 @@ void BunchReference::tracePrimary(const StepSizeConfig& stepSizes, double minTim
 
     IpplTimings::startTimer(referencePassTimer_m);
 
-    // The primary beam (the first container with a reference) traces its reference particle once
-    // through the lattice: autophasing, element-length and reach checks.
-    const size_t nContainers = bunch_m.getNumParticleContainers();
-    for (size_t ci = 0; ci < nContainers; ++ci) {
-        const auto& pc = bunch_m.getParticleContainer(ci);
-        if (!pc || !pc->getReference() || bunch_m.isFollower(ci)) {
-            continue;  // a decay daughter container follows its root's reference
+    // The primary beam is the first container with a reference that is not a decay daughter
+    // container.
+    const auto& containers = bunch_m.getParticleContainers();
+    size_t ci              = 0;
+    while (ci < containers.size()
+           && (!containers[ci] || !containers[ci]->getReference() || bunch_m.isFollower(ci))) {
+        ++ci;
+    }
+    if (ci < containers.size()) {
+        if (!(std::isfinite(minTimeStep) && minTimeStep > 0.0)) {
+            throw OpalException(
+                    "BunchReference::referencePass", "The reference pass needs a positive DT.");
         }
-        ReferenceTracer tracer(
-                *pc->getReference(), beamline_m, stepSizes, minTimeStep, autoPhase_m);
-        ReferenceTracer::RayState start;
-        start.position   = pc->getRefPartR();
-        start.momentum   = pc->getRefPartP();
-        start.time       = bunch_m.getT();
-        start.pathLength = pc->get_sPos();
-        tracer.execute(
-                start, -rmin(2), ci < launchPlanes_m.size() ? launchPlanes_m[ci] : std::nullopt);
-        break;  // only the primary beam
+        const ParticleContainer_t& pc = *containers[ci];
+        const std::optional<track_reference::LaunchPlane> launchPlane =
+                ci < launchPlanes_m.size() ? launchPlanes_m[ci] : std::nullopt;
+        const double bunchTail = std::max(0.0, -rmin(2));
+        const ReferenceParticle start{
+                pc.getRefPartR(), pc.getRefPartP(), bunch_m.getT(), pc.get_sPos()};
+        ReferencePass pass{
+                *pc.getReference(), stepSizes, beamline_m.getElementMapping().getLabBounds(),
+                stepSizes.getFinalSStop() + 2.0 * bunchTail, start};
+
+        // Step back over the bunch tail, so that the checks also cover it.
+        const double tail = std::min(start.pathLength, bunchTail);
+        while (std::abs(start.pathLength - pass.reference.pathLength) < tail
+               && passStep(pass, -minTimeStep)) {
+        }
+
+        const double startPathLength       = pass.reference.pathLength;
+        const unsigned long long stepLimit = stepSizes.getNumStepsFinestResolution();
+        unsigned long long steps           = 0;
+        bool hitMaterial                   = false;
+        // Behind the launch plane after the backward steps, the first forward pass through the
+        // plane is the launch point itself.
+        bool skipLaunchPoint = launchPlane && launchPlane->distance(pass.reference.position) < 0.0;
+        bool returned        = false;
+        do {
+            const ReferenceParticle before = pass.reference;
+            hitMaterial                    = !passStep(pass, minTimeStep);
+            ++steps;
+            if (!hitMaterial && launchPlane
+                && launchPlane->passedForward(
+                        before.position, pass.reference.position, pass.reference.momentum)) {
+                if (skipLaunchPoint) {
+                    skipLaunchPoint = false;
+                } else {
+                    returned = true;
+                    logReturn(*launchPlane, start, before, pass.reference);
+                }
+            }
+        } while (!hitMaterial && !returned && !reachedPassEnd(pass) && steps < stepLimit);
+
+        *gmsg << level2 << "* Reference pass: path length " << startPathLength << " m to "
+              << pass.reference.pathLength << " m in " << steps << " steps of " << minTimeStep
+              << " s" << (hitMaterial ? "; stopped where the reference hit an element." : ".")
+              << endl;
+        if (launchPlane && !returned) {
+            *gmsg << level1 << "* Reference pass: the reference did not return to its launch plane."
+                  << endl;
+        }
     }
     m << level4 << "Reference pass done." << endl;
     IpplTimings::stopTimer(referencePassTimer_m);
+}
+
+Vector_t<double, 3> BunchReference::halfDriftPoint(
+        const Vector_t<double, 3>& position, const Vector_t<double, 3>& momentum, const double dt) {
+    const double scale        = Physics::c * dt;
+    Vector_t<double, 3> point = position / scale;
+    BorisPusher().push(point, momentum, dt);
+    return point * scale;
+}
+
+bool BunchReference::passStep(ReferencePass& pass, const double dt) const {
+    ReferenceParticle& reference = pass.reference;
+    // The Boris step samples the fields half a drift ahead; the checks use the elements there.
+    const Vector_t<double, 3> midpoint = halfDriftPoint(reference.position, reference.momentum, dt);
+    pass.elements                      = beamline_m.getElements(midpoint);
+    if (dt > 0.0 && pass.elements != pass.checkedElements) {
+        checkElementLengths(pass);
+        if (autoPhase_m != 0) {
+            // Each cavity once, when the reference first reaches it.
+            ElementSet reached;
+            for (const auto& element : pass.elements) {
+                if (!pass.visited.contains(element->getName())) reached.insert(element);
+            }
+            autophaseCavities(
+                    reached, pass.particle, reference.position, reference.momentum, reference.time,
+                    dt, true);
+        }
+        pass.checkedElements = pass.elements;
+    }
+
+    const double beta = euclidean_norm(reference.momentum) / Util::getGamma(reference.momentum);
+    const track_reference::State end = referenceStep(
+            pass.particle, {reference.position, reference.momentum}, dt, reference.time + dt,
+            false);
+    beamline_m.getElementMapping().checkReferencePoint(
+            midpoint, reference.pathLength + 0.5 * Physics::c * dt * beta);
+    if (end.hitMaterial) return false;
+
+    // The distance moved: half the step at the speed of each end.
+    const double betaEnd = euclidean_norm(end.momentum) / Util::getGamma(end.momentum);
+    reference.pathLength += 0.5 * Physics::c * dt * (beta + betaEnd);
+    reference.position = end.position;
+    reference.momentum = end.momentum;
+    reference.time += dt;
+    if (dt > 0.0) {
+        for (const auto& element : pass.elements) {
+            pass.visited.insert(element->getName());
+        }
+    }
+    return true;
+}
+
+void BunchReference::checkElementLengths(ReferencePass& pass) {
+    StepSizeConfig& stepSizes = pass.stepSizes;
+    while (!stepSizes.reachedEnd() && pass.reference.pathLength > stepSizes.getSStop()) {
+        ++stepSizes;
+    }
+    if (stepSizes.reachedEnd()) return;
+
+    const Vector_t<double, 3>& momentum = pass.reference.momentum;
+    const double driftLength = Physics::c * std::abs(stepSizes.getdT()) * euclidean_norm(momentum)
+                               / Util::getGamma(momentum);
+    for (const auto& element : pass.elements) {
+        // Markers and monitors need no field integration.
+        if (element->getType() == ElementType::MARKER
+            || element->getType() == ElementType::MONITOR) {
+            continue;
+        }
+        double fieldBegin = 0.0;
+        double fieldEnd   = 0.0;
+        element->getFieldExtent(fieldBegin, fieldEnd);
+
+        const double length = std::abs(fieldEnd - fieldBegin);
+        const int numSteps  = element->getRequiredNumberOfTimeSteps();
+        if (length < numSteps * driftLength) {
+            throw OpalException(
+                    "BunchReference::checkElementLengths",
+                    "The time step is too long compared to the length of the\n"
+                    "element '" + element->getName() + "'\n"
+                    "The field-support extent of the element is: " + std::to_string(length)
+                            + "\n"
+                              "The distance the particles drift in "
+                            + std::to_string(numSteps)
+                            + " time step(s) is: " + std::to_string(numSteps * driftLength));
+        }
+    }
+}
+
+bool BunchReference::reachedPassEnd(const ReferencePass& pass) {
+    if (!pass.elements.empty()) return false;
+    if (pass.reference.pathLength >= pass.endPathLength) return true;
+    return !pass.labBounds.isInside(pass.reference.position)
+           && !pass.labBounds.isHitByRay(pass.reference.position, pass.reference.momentum);
+}
+
+void BunchReference::logReturn(
+        const track_reference::LaunchPlane& plane, const ReferenceParticle& start,
+        const ReferenceParticle& before, const ReferenceParticle& after) {
+    const double behind   = plane.distance(before.position);
+    const double fraction = behind / (behind - plane.distance(after.position));
+    const Vector_t<double, 3> crossing =
+            before.position + fraction * (after.position - before.position);
+    const Vector_t<double, 3> momentum =
+            before.momentum + fraction * (after.momentum - before.momentum);
+    const Vector_t<double, 3> offset = crossing - plane.origin;
+    const double along               = dot(momentum, plane.normal);
+    const Vector_t<double, 3> across = momentum - along * plane.normal;
+    const double pathLength = before.pathLength + fraction * (after.pathLength - before.pathLength)
+                              - start.pathLength;
+    const double time = before.time + fraction * (after.time - before.time) - start.time;
+    *gmsg << level1 << "* Reference pass: the reference returned to its launch plane after "
+          << pathLength << " m and " << time << " s, " << euclidean_norm(offset)
+          << " m from the launch point, at " << std::atan2(euclidean_norm(across), along)
+          << " rad to the start direction." << endl;
 }
 
 void BunchReference::advance() {
@@ -304,7 +517,9 @@ double BunchReference::stepToLaunchPlane(
         // uses once the time step is h and PartBunch::incrementT() has added it to the time.
         const auto trial = [&](const double h) {
             const double endTime = time + h;
-            return referenceStep(*pc, std::min(endTime, h), endTime, false);
+            return referenceStep(
+                    pc->requireReference("BunchReference::stepToLaunchPlane"),
+                    {pc->getRefPartR(), pc->getRefPartP()}, std::min(endTime, h), endTime, false);
         };
         const track_reference::State full = trial(dt);
         double ahead                      = plane.distance(full.position);
@@ -359,7 +574,9 @@ void BunchReference::updateReferenceParticles() {
         }
         auto& pc                         = *pcPtr;
         const Vector_t<double, 3> before = pc.getRefPartR();
-        const auto end                   = referenceStep(pc, dt, bunch_m.getT(), true);
+        const auto end                   = referenceStep(
+                pc.requireReference("BunchReference::updateReferenceParticles"),
+                {pc.getRefPartR(), pc.getRefPartP()}, dt, bunch_m.getT(), true);
         pc.setRefPartR(end.position);
         pc.setRefPartP(end.momentum);
         if (end.hitMaterial) {
@@ -376,10 +593,10 @@ void BunchReference::updateReferenceParticles() {
 }
 
 track_reference::State BunchReference::referenceStep(
-        const ParticleContainer_t& pc, double dt, double endTime, bool diagnostics) const {
-    const PartData& refKick = pc.requireReference("BunchReference::referenceStep");
+        const PartData& particle, const track_reference::State& start, double dt, double endTime,
+        bool diagnostics) const {
     return scheme_m.advanceReference(
-            {pc.getRefPartR(), pc.getRefPartP()}, dt, endTime, refKick.getM(), refKick.getQ(),
+            start, dt, endTime, particle.getM(), particle.getQ(),
             track_reference::beamlineFields(beamline_m, diagnostics));
 }
 
@@ -413,33 +630,23 @@ void BunchReference::updateRefToLabCSTrafo() {
     }
 }
 
-void BunchReference::autophaseCavities() {
-    const BorisPusher pusher;
-    const PartData& ref =
-            bunch_m.getParticleContainer()->requireReference("BunchReference::autophaseCavities");
-    double t            = bunch_m.getT();
-    Vector_t<double, 3> nextR =
-            bunch_m.getParticleContainer()->getRefPartR() / (Physics::c * bunch_m.getdT());
-    pusher.push(nextR, bunch_m.getParticleContainer()->getRefPartP(), bunch_m.getdT());
-    nextR *= Physics::c * bunch_m.getdT();
-
-    auto elementSet = beamline_m.getElements(nextR);
-    for (auto element : elementSet) {
+void BunchReference::autophaseCavities(
+        const ElementSet& elements, const PartData& particle, const Vector_t<double, 3>& position,
+        const Vector_t<double, 3>& momentum, const double time, const double dt,
+        const bool logVetoed) const {
+    for (const auto& element : elements) {
         // A TravelingWave is an RFCavity.
         if (element->getType() != ElementType::TRAVELINGWAVE
             && element->getType() != ElementType::RFCAVITY) {
             continue;
         }
-        const RFCavity* cavity = static_cast<const RFCavity*>(element.get());
-        if (!cavity->getAutophaseVeto()) {
-            CavityAutophaser ap(ref, element, autoPhase_m);
-            ap.getPhaseAtMaxEnergy(
-                    beamline_m.transformToLocalCS(
-                            element, bunch_m.getParticleContainer()->getRefPartR()),
-                    beamline_m.rotateToLocalCS(
-                            element, bunch_m.getParticleContainer()->getRefPartP()),
-                    t, bunch_m.getdT());
+        if (!logVetoed && static_cast<const RFCavity*>(element.get())->getAutophaseVeto()) {
+            continue;
         }
+        CavityAutophaser autophaser(particle, element, autoPhase_m);
+        autophaser.getPhaseAtMaxEnergy(
+                beamline_m.transformToLocalCS(element, position),
+                beamline_m.rotateToLocalCS(element, momentum), time, dt);
     }
 }
 

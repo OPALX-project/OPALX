@@ -21,6 +21,7 @@
 #include "BoundingBox.h"
 #include "Ippl.h"
 
+#include <algorithm>
 #include <iomanip>
 #include <limits>
 
@@ -49,6 +50,29 @@ bool BoundingBox::isInside(const Vector_t<double, 3>& position) const {
     Vector_t<double, 3> dimensions  = upperRightCorner_m - lowerLeftCorner_m;
     for (unsigned int d = 0; d < 3; ++d) {
         if (relPosition[d] < 0 || relPosition[d] > dimensions[d]) return false;
+    }
+    return true;
+}
+
+bool BoundingBox::isHitByRay(
+        const Vector_t<double, 3>& position, const Vector_t<double, 3>& direction) const {
+    // The ray parameters where the ray enters and leaves the slab of each axis; the ray meets the
+    // box where the three intervals overlap ahead of the start.
+    double enter = 0.0;
+    double leave = std::numeric_limits<double>::infinity();
+    for (unsigned d = 0; d < 3; ++d) {
+        const double lower = lowerLeftCorner_m[d];
+        const double upper = upperRightCorner_m[d];
+        if (!(lower <= upper)) return false;
+        if (direction[d] == 0.0) {
+            if (position[d] < lower || position[d] > upper) return false;
+            continue;
+        }
+        const double t1 = (lower - position[d]) / direction[d];
+        const double t2 = (upper - position[d]) / direction[d];
+        enter           = std::max(enter, std::min(t1, t2));
+        leave           = std::min(leave, std::max(t1, t2));
+        if (enter > leave) return false;
     }
     return true;
 }
