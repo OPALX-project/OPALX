@@ -305,6 +305,14 @@ namespace opalx::spacecharge {
                 || fieldSolver.findAttribute("NZ")->defaultUsed()) {
                 throw OpalException("FIELDSOLVER", "AXISYMMETRIC requires explicit NR and NZ.");
             }
+            const double maximumSteps = fieldSolver.getReuseMaxSteps();
+            // The exclusive limit is exactly representable, unlike SIZE_MAX on 64-bit hosts.
+            const double stepLimit = std::ldexp(1.0, std::numeric_limits<std::size_t>::digits);
+            if (!std::isfinite(maximumSteps) || maximumSteps < 1.0
+                || std::trunc(maximumSteps) != maximumSteps || maximumSteps >= stepLimit) {
+                throw OpalException(
+                        "FIELDSOLVER", "REUSE_MAXSTEPS must be a positive integer in range.");
+            }
 
             AxisymmetricRZConfig values;
             values.radialCells                 = convertMeshSize(fieldSolver.getNR(), "NR");
@@ -315,6 +323,12 @@ namespace opalx::spacecharge {
             values.grid.decomposition = {decomposition[0], decomposition[1], decomposition[2]};
             values.grid.meshSize[2]   = std::max(values.grid.meshSize[2], values.longitudinalCells);
             values.grid.boundingBoxIncreasePercent = fieldSolver.getBoxIncr();
+
+            values.reuse = {
+                    .enabled      = fieldSolver.getReuseFields(),
+                    .maximumSteps = static_cast<std::size_t>(maximumSteps),
+                    .maximumTime  = fieldSolver.getReuseMaxTime(),
+                    .tolerance    = fieldSolver.getReuseTolerance()};
             return values;
         }
 
@@ -324,10 +338,18 @@ namespace opalx::spacecharge {
             const FieldSolverCmd& fieldSolver,
             const std::vector<std::vector<EmissionSource*>>& emissionSources) {
         const FieldSolverCmdType solverType = fieldSolver.getFieldSolverCmdType();
-        if (solverType != FieldSolverCmdType::AXISYMMETRIC
-            && (!fieldSolver.findAttribute("NR")->defaultUsed()
-                || !fieldSolver.findAttribute("MIN_GRID")->defaultUsed())) {
-            throw OpalException("FIELDSOLVER", "NR and MIN_GRID require TYPE=AXISYMMETRIC.");
+        if (solverType != FieldSolverCmdType::AXISYMMETRIC) {
+            if (!fieldSolver.findAttribute("NR")->defaultUsed()
+                || !fieldSolver.findAttribute("MIN_GRID")->defaultUsed()) {
+                throw OpalException("FIELDSOLVER", "NR and MIN_GRID require TYPE=AXISYMMETRIC.");
+            }
+            for (const char* name :
+                 {"REUSE_FIELDS", "REUSE_MAXSTEPS", "REUSE_MAXTIME", "REUSE_TOL"}) {
+                if (!fieldSolver.findAttribute(name)->defaultUsed()) {
+                    throw OpalException(
+                            "FIELDSOLVER", std::string(name) + " requires TYPE=AXISYMMETRIC.");
+                }
+            }
         }
         if (solverType == FieldSolverCmdType::CG) {
             throw OpalException(

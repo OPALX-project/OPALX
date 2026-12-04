@@ -12,6 +12,7 @@
  * - The boundary conditions each Poisson backend accepts, unsupported Dirichlet-plane
  *   combinations, invalid enum values, and the separate FFT2D5 domain.
  * - A shifted-Green plane works with or without binning and with either Green function.
+ * - AXISYMMETRIC field reuse defaults, validation and rejection on other solver types.
  *
  * `SpaceChargeConfigBuilderTest` starts from parsed `FIELDSOLVER` and `EMISSIONSOURCE` commands:
  * the P3M shifted source plane, the choice between `RCUT` and `RCUT_CELLS` (by default a
@@ -168,6 +169,84 @@ namespace opalx::spacecharge {
             EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
             parsed.setType("OPEN");
             parsed.setNY(8);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+        }
+
+        TEST(SpaceChargeConfigTest, AxisymmetricFieldReuseIsOptIn) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            Attributes::setReal(*parsed.findAttribute("NR"), 8);
+            parsed.setNZ(16);
+
+            const auto defaults =
+                    std::get<AxisymmetricRZConfig>(buildSpaceChargeConfig(parsed, {}));
+            EXPECT_FALSE(defaults.reuse.enabled);
+            EXPECT_EQ(defaults.reuse.maximumSteps, 8u);
+            EXPECT_DOUBLE_EQ(defaults.reuse.maximumTime, 24e-12);
+            EXPECT_DOUBLE_EQ(defaults.reuse.tolerance, 0.01);
+
+            Attributes::setBool(*parsed.findAttribute("REUSE_FIELDS"), true);
+            Attributes::setReal(*parsed.findAttribute("REUSE_MAXSTEPS"), 5.0);
+            Attributes::setReal(*parsed.findAttribute("REUSE_MAXTIME"), 6e-12);
+            Attributes::setReal(*parsed.findAttribute("REUSE_TOL"), 0.025);
+            const auto selected =
+                    std::get<AxisymmetricRZConfig>(buildSpaceChargeConfig(parsed, {}));
+            EXPECT_TRUE(selected.reuse.enabled);
+            EXPECT_EQ(selected.reuse.maximumSteps, 5u);
+            EXPECT_DOUBLE_EQ(selected.reuse.maximumTime, 6e-12);
+            EXPECT_DOUBLE_EQ(selected.reuse.tolerance, 0.025);
+        }
+
+        TEST(SpaceChargeConfigTest, RejectsInvalidAxisymmetricFieldReuseLimits) {
+            constexpr double infinity = std::numeric_limits<double>::infinity();
+            constexpr double nan      = std::numeric_limits<double>::quiet_NaN();
+            for (const auto& [attribute, value] :
+                 {std::pair{"REUSE_MAXSTEPS", 0.0}, std::pair{"REUSE_MAXSTEPS", -1.0},
+                  std::pair{"REUSE_MAXSTEPS", 1.5}, std::pair{"REUSE_MAXSTEPS", infinity},
+                  std::pair{"REUSE_MAXSTEPS", std::numeric_limits<double>::max()},
+                  std::pair{"REUSE_MAXTIME", 0.0}, std::pair{"REUSE_MAXTIME", -1e-12},
+                  std::pair{"REUSE_MAXTIME", infinity}, std::pair{"REUSE_MAXTIME", nan},
+                  std::pair{"REUSE_TOL", 0.0}, std::pair{"REUSE_TOL", -0.01},
+                  std::pair{"REUSE_TOL", 1.0}, std::pair{"REUSE_TOL", 1.1},
+                  std::pair{"REUSE_TOL", nan}}) {
+                SCOPED_TRACE(::testing::Message() << attribute << '=' << value);
+                TestableFieldSolverCmd parsed;
+                parsed.setType("AXISYMMETRIC");
+                Attributes::setReal(*parsed.findAttribute("NR"), 8);
+                parsed.setNZ(16);
+                Attributes::setReal(*parsed.findAttribute(attribute), value);
+                EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            }
+
+            AxisymmetricRZConfig config;
+            config.radialCells        = 8;
+            config.longitudinalCells  = 16;
+            config.reuse.maximumSteps = 0;
+            EXPECT_THROW(validateSpaceChargeConfig(SpaceChargeConfig(config)), OpalException);
+        }
+
+        TEST(SpaceChargeConfigTest, RejectsExplicitAxisymmetricFieldReuseOnOtherSolvers) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("OPEN");
+            parsed.setNX(8);
+            parsed.setNY(8);
+            parsed.setNZ(16);
+            EXPECT_NO_THROW((void)buildSpaceChargeConfig(parsed, {}));
+
+            // Even explicitly supplying the default is invalid for another solver.
+            for (const auto& [attribute, value] :
+                 {std::pair{"REUSE_MAXSTEPS", 8.0}, std::pair{"REUSE_MAXTIME", 24e-12},
+                  std::pair{"REUSE_TOL", 0.01}}) {
+                SCOPED_TRACE(attribute);
+                TestableFieldSolverCmd invalid;
+                invalid.setType("OPEN");
+                invalid.setNX(8);
+                invalid.setNY(8);
+                invalid.setNZ(16);
+                Attributes::setReal(*invalid.findAttribute(attribute), value);
+                EXPECT_THROW((void)buildSpaceChargeConfig(invalid, {}), OpalException);
+            }
+            Attributes::setBool(*parsed.findAttribute("REUSE_FIELDS"), false);
             EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
         }
 

@@ -288,9 +288,90 @@ source-loss criterion independently of this image lifetime.
 
 \section rz_refresh Field reuse and ASTRA scaling
 
-OPALX deposits the current particle charge and recomputes the mesh fields at
-each eligible Boris update. Its cache stores the Green coefficients described
-in \ref rz_parallel.
+With \c REUSE_FIELDS=FALSE (the default), OPALX deposits the current particle
+charge and recomputes the mesh fields at each eligible update. The Green
+coefficient cache described in \ref rz_parallel serves these fresh solves.
+
+\subsection rz_reuse_opalx Post-emission field reuse in OPALX
+
+With \c REUSE_FIELDS=TRUE, a fresh free-space solve after emission establishes
+an anchor for subsequent updates. The mesh, bunch statistics, and field
+amplitudes are referenced to that same solve, denoted below by subscript
+\f$0\f$. Geometry stays in the fixed beamline frame. Reuse requires one
+charge sign and finite, positive bunch sizes in both dimensions.
+
+Let \f$\langle\,\cdot\,\rangle_{|q|}\f$ denote averaging over valid particles
+with absolute macroparticle charge weights. Define the axial centre
+\f$\bar z=\langle z\rangle_{|q|}\f$, and the radial and rest-frame axial
+sizes
+\f[
+ \sigma_r = \sqrt{\langle r^2\rangle_{|q|}}, \qquad
+ \sigma_{\parallel} =
+     \gamma\sqrt{\langle (z-\bar z)^2\rangle_{|q|}} .
+\f]
+The radial size is an RMS about the beamline axis. The axial size uses the
+current boost and the bunch centre. Their stretch factors are
+\f$a_r=\sigma_r/\sigma_{r,0}\f$ and
+\f$a_z=\sigma_\parallel/\sigma_{\parallel,0}\f$.
+To query the cached grid at the current particle position \f$(r,z)\f$,
+transform to the original mesh coordinates
+\f[
+ r^*=r/a_r,\qquad
+ z^*=\bar z_0+\frac{\gamma}{\gamma_0 a_z}(z-\bar z).
+\f]
+Evaluate the existing interpolation at \f$(r^*,z^*)\f$ relative to the
+original mesh spacings and origin.
+
+Let \f$\eta=\gamma(z-\bar z)\f$ be the centred bunch-frame axial coordinate,
+\f$Q=\sum_p q_p\f$ the current signed bunch charge and \f$g=Q/Q_0\f$.
+The approximation rescales the cached electrostatic potential according to
+\f[
+ \phi'(r,\eta)\simeq \frac{g}{a_r}
+                      \phi'_0(r/a_r,\eta/a_z).
+\f]
+The rest-frame radial and axial electric fields therefore use the factors
+\f[
+ S_r'=\frac{g}{a_r^2},\qquad S_z'=\frac{g}{a_r a_z}.
+\f]
+For an isotropic dilation \f$a_r=a_z=\lambda\f$ with unchanged normalized
+source shape, the \f$g/\lambda^2\f$ scaling follows exactly from the
+Coulomb kernel. For anisotropic deformation the potential scaling is an
+approximation. At each update, the lab-frame fields use the current boost
+as in \ref rz_gather. In free space this gives
+\f$E_r=\gamma E_r'\f$, \f$E_z=E_z'\f$, and
+\f$B_\theta=\bar u_z E_r'/c\f$.
+
+The reuse tolerance \c REUSE_TOL (default \f$0.01\f$) bounds each of the log
+aspect-ratio change \f$|\log(a_z/a_r)|\f$, the departure of either lab
+electric amplitude factor from unity, and the L1 distance between the
+current and anchor signed normalized charge profiles. The lab factors are
+\f$(\gamma/\gamma_0)S_r'\f$ and \f$S_z'\f$. The profile uses linear assignment
+to a coarse mesh with four radial cells and eight axial cells. Each profile
+entry is signed cell charge divided by the total absolute source charge. The
+current profile is deposited on the transformed anchor mesh and compared at
+the same coarse indices. This can detect redistribution at fixed RMS size.
+
+\c REUSE_MAXSTEPS (default 8) caps consecutive reuses of the anchor.
+\c REUSE_MAXTIME (default \f$24\times10^{-12}\,\mathrm{s}\f$) sets the
+maximum elapsed tracker step-start time since its full solve. A fresh solve is
+required after a change in particle population or charge, a gap in step
+indices, a non-increasing time, or a failure of the mesh support, scale, or
+profile checks. Mesh support requires the transformed mesh to contain the
+global bunch bounds and retain the spacing and extent limits from
+\ref rz_mesh. Updates with emission or active cathode images always solve fresh.
+The first eligible free-space update after either condition establishes a
+new anchor. Restart starts with an empty cache, so the first eligible update
+after restart also solves fresh. All ranks make the same decision from
+globally reduced statistics and profiles. On a reuse, the algorithm applies
+the scaled fields to the current rank-local particles.
+
+The solver makes the decision at the existing collective field update and
+does not own the integrator or its stages. Standard bunch tracking in this
+branch uses the LF2/Boris mover. A staged integrator that holds its self-field
+through one tracking step can call the solver once at its collective field
+sample and carry those values through its stages.
+
+\subsection rz_reuse_astra ASTRA scaling and refresh
 
 ASTRA V3.2 describes a cache of the solved field coefficients. Between full
 solves, it rescales the radial and longitudinal grid dimensions and applies
@@ -327,6 +408,15 @@ allowed by extrapolating the factors drops below \c H_min. The parameter
 cathode emission the manual specifies full field updates at each \c H_min
 step.
 
+The lab electric amplitude check in \c REUSE_TOL corresponds to ASTRA's
+\c Max_scale, and the consecutive reuse limit \c REUSE_MAXSTEPS corresponds
+to \c Max_count. OPALX obtains its amplitude factors by differentiating the
+affinely rescaled potential and applying the current boost as described in
+\ref rz_reuse_opalx. It also checks the rest-frame aspect ratio, coarse charge
+profile and mapped mesh support, and applies the elapsed-time limit
+\c REUSE_MAXTIME. These checks can request a fresh solve at the current
+collective update. Tracking time steps follow the tracker schedule.
+
 The <a href="https://www.desy.de/~mpyflo/Astra_manual/Astra-Manual_V3.2.pdf#page=15">ASTRA emission model, §4.4.4</a>
 scales the field with charge between full emission solves. In the inspected
 ASTRA 4.0 Apple Silicon build, for a pending birth with signed charge
@@ -343,12 +433,12 @@ The run selects one \ref opalx::spacecharge::AxisymmetricRZAlgorithm from
 the existing space-charge factory. The algorithm borrows the tracker
 particle container and owns its field buffers and
 \ref opalx::spacecharge::AnnularPoissonSolver. IPPL partitions target rows
-into longitudinal slabs. Each MPI rank retains its existing local particles,
-deposits their charges into a complete annular charge buffer, and sums that
-buffer with \c MPI_Allreduce through the IPPL communicator. The bounds and
-boost also use global reductions.
+into longitudinal slabs. Each MPI rank retains its existing local particles.
+The bounds and boost use global reductions. On a fresh solve, each rank
+deposits its charges into a complete annular charge buffer and sums that
+buffer with \c MPI_Allreduce through the IPPL communicator.
 
-Each rank computes its target rows and the surrounding stencil values from
+Each rank then computes its target rows and surrounding stencil values from
 the shared charge grid. Kokkos executes deposition, kernel construction,
 potential summation, differentiation, and particle gather in the default
 execution space. The MPI charge reduction uses a host mirror. Each rank
@@ -363,9 +453,11 @@ For a slab of \f$n_z\f$ target rows, direct summation costs
 the centred stencils. Each rank caches \f$\mathcal O(N_r^2N_z)\f$ Green
 values. Changes to mesh dimensions or spacings rebuild the real cache and
 invalidate the image cache. A change in the signed plane offset rebuilds
-the image cache. The potential sum runs on each eligible update, including
-when the kernel cache remains valid. Parallel atomics and MPI reductions
-preserve the assignment sum to floating-point accuracy. Their accumulation
+the image cache. Each fresh solve evaluates the potential sum even when the
+kernel cache remains valid. Reuse uses small MPI reductions for global bounds,
+moments, and the coarse profile, then gathers from the replicated cached field
+grid. Parallel atomics and MPI reductions preserve the assignment sum to
+floating-point accuracy. Their accumulation
 order can change the last bits when execution or rank layout changes.
 
 \section rz_checks Verification and numerical scope
@@ -385,6 +477,12 @@ and gather, centred gradients, and the single-boost approximation each
 affect the resolved fields. Charge assignment conservation concerns the sum
 of deposited charge. Field convergence, particle self-force, and momentum
 or energy conservation require separate checks.
+
+With field reuse enabled, compare the fields and Lorentz force against fresh
+solves on the same particle states, then compare end-to-end beam sizes, energy
+spread, and normalized emittance. The reuse tolerance bounds changes in the
+cache criteria. An observable's error depends on the evolution of the bunch
+and may require a tighter tolerance or shorter reuse interval.
 
 See the input example and parameter descriptions in the
 \ref src/SpaceCharge/AxisymmetricRZ "solver directory" for the deck syntax.

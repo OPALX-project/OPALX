@@ -193,6 +193,20 @@ namespace opalx::spacecharge {
                         "validateSpaceChargeConfig",
                         "AXISYMMETRIC MIN_GRID must be finite and positive [m].");
             }
+            if (config.reuse.maximumSteps == 0) {
+                throw OpalException(
+                        "validateSpaceChargeConfig", "REUSE_MAXSTEPS must be a positive integer.");
+            }
+            if (!std::isfinite(config.reuse.maximumTime) || config.reuse.maximumTime <= 0.0) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "REUSE_MAXTIME must be finite and positive [s].");
+            }
+            if (!std::isfinite(config.reuse.tolerance) || config.reuse.tolerance <= 0.0
+                || config.reuse.tolerance >= 1.0) {
+                throw OpalException(
+                        "validateSpaceChargeConfig", "REUSE_TOL must be a fraction in (0, 1).");
+            }
             if (config.dirichletPlane.planeDumpFrequency != 0) {
                 throw OpalException(
                         "validateSpaceChargeConfig",

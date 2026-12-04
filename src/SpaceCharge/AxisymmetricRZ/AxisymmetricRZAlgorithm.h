@@ -11,6 +11,8 @@
 #include "SpaceCharge/SpaceChargeAlgorithm.h"
 #include "SpaceCharge/SpaceChargeConfig.h"
 
+#include <array>
+#include <optional>
 #include <vector>
 
 namespace opalx::spacecharge {
@@ -59,17 +61,61 @@ namespace opalx::spacecharge {
          * axes. The spatial transform and the longitudinal Lorentz boost serve separate roles.
          * @pre The activity span contains one entry. Activity and step state agree on all ranks,
          * including ranks that own no local particles.
-         * @return One backend solve if active and the absolute effective charge sum is positive,
-         * otherwise zero.
+         * @return One backend solve after a fresh field calculation. A reuse hit gathers
+         * fields and reports zero backend solves.
          * @note The final gather runs in Kokkos's default execution space. Synchronize before
          * accessing its field output directly on the host.
          */
         [[nodiscard]] SpaceChargeSolveResult solve(const SpaceChargeSolveContext& context) override;
 
     private:
+        struct Mesh {
+            double dr;
+            double dz;
+            double lowerZ;
+            bool planeAtLowerFace;
+        };
+
+        struct BunchShape {
+            double centerZ;
+            double rmsR;
+            double rmsZ;
+            double signedCharge;
+            double population;
+        };
+
+        static constexpr std::size_t profileRadialCells = 4;
+        static constexpr std::size_t profileAxialCells  = 8;
+        using ChargeProfile = std::array<double, profileRadialCells * profileAxialCells>;
+
+        /// Reference data for the last full solve and the most recent successful reuse.
+        struct ReuseAnchor {
+            Mesh mesh;
+            BunchShape shape;
+            ChargeProfile profile;
+            double gamma;
+            double solveTime;
+            double lastTime;
+            std::size_t lastStep;
+            std::size_t reuses = 0;
+        };
+
+        BunchShape measureBunch(RigidTransform frame, double absCharge, double zOrigin) const;
+        ChargeProfile chargeProfile(RigidTransform frame, const Mesh& mesh, double absCharge);
+        bool tryReuse(
+                const SpaceChargeStepState& step, RigidTransform frame, const BunchShape& shape,
+                double absCharge, double gamma, double meanPz, double maxR, double minZ,
+                double maxZ);
+        void gather(
+                RigidTransform frame, const Mesh& mesh, double radialScale = 1.0,
+                double axialScale = 1.0, std::optional<double> betaOverC = std::nullopt);
+
         AxisymmetricRZConfig config_m;
         ParticleContainer<double, 3>& particles_m;
         AnnularPoissonSolver poisson_m;
+        std::optional<ReuseAnchor> reuseAnchor_m;
+        Kokkos::View<double*> profile_m;
+        Kokkos::View<double*>::host_mirror_type hostProfile_m;
 
         std::size_t firstLocalSlice_m = 0;   ///< First owned global target index in z.
         std::size_t pastLocalSlice_m  = 0;   ///< Exclusive end of the owned target slab.

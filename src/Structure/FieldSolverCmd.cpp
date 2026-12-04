@@ -63,6 +63,21 @@ FieldSolverCmd::FieldSolverCmd()
             "Minimum rest-frame cell length [m] for TYPE=AXISYMMETRIC. Enlarges the "
             "longitudinal grid if needed to keep NZ fixed.",
             opalx::spacecharge::AxisymmetricRZConfig::defaultMinimumLongitudinalCellSize);
+    using ReuseConfig = opalx::spacecharge::AxisymmetricRZReuseConfig;
+
+    itsAttr[FIELDSOLVER::REUSE_FIELDS] = Attributes::makeBool(
+            "REUSE_FIELDS", "Reuse solved field grids when eligible [AXISYMMETRIC only].", false);
+    itsAttr[FIELDSOLVER::REUSE_MAXSTEPS] = Attributes::makeReal(
+            "REUSE_MAXSTEPS",
+            "Limit on tracker steps since the last full solve [AXISYMMETRIC only].",
+            static_cast<double>(ReuseConfig::defaultMaximumSteps));
+    itsAttr[FIELDSOLVER::REUSE_MAXTIME] = Attributes::makeReal(
+            "REUSE_MAXTIME",
+            "Limit on elapsed tracker time [s] since the last full solve [AXISYMMETRIC only].",
+            ReuseConfig::defaultMaximumTime);
+    itsAttr[FIELDSOLVER::REUSE_TOL] = Attributes::makeReal(
+            "REUSE_TOL", "Fractional tolerance for field reuse [AXISYMMETRIC only].",
+            ReuseConfig::defaultTolerance);
 
     itsAttr[FIELDSOLVER::PARFFTX] =
             Attributes::makeBool("PARFFTX", "True, dimension 0 i.e x is parallelized", false);
@@ -239,6 +254,22 @@ double FieldSolverCmd::getMinimumLongitudinalCellSize() const {
     return Attributes::getReal(itsAttr[FIELDSOLVER::MIN_GRID]);
 }
 
+bool FieldSolverCmd::getReuseFields() const {
+    return Attributes::getBool(itsAttr[FIELDSOLVER::REUSE_FIELDS]);
+}
+
+double FieldSolverCmd::getReuseMaxSteps() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_MAXSTEPS]);
+}
+
+double FieldSolverCmd::getReuseMaxTime() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_MAXTIME]);
+}
+
+double FieldSolverCmd::getReuseTolerance() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_TOL]);
+}
+
 void FieldSolverCmd::setNX(double value) { Attributes::setReal(itsAttr[FIELDSOLVER::NX], value); }
 
 void FieldSolverCmd::setNY(double value) { Attributes::setReal(itsAttr[FIELDSOLVER::NY], value); }
@@ -352,7 +383,13 @@ Inform& FieldSolverCmd::printInfo(Inform& os) const {
            << "* NZ           " << getNZ() << '\n'
            << "* MIN_GRID     " << getMinimumLongitudinalCellSize() << " [m, rest frame]\n"
            << "* BBOXINCR     " << getBoxIncr() << '\n'
-           << "* "
+           << "* REUSE_FIELDS " << (getReuseFields() ? "TRUE" : "FALSE") << '\n';
+        if (getReuseFields()) {
+            os << "* REUSE_MAXSTEPS " << getReuseMaxSteps() << '\n'
+               << "* REUSE_MAXTIME  " << getReuseMaxTime() << " [s]\n"
+               << "* REUSE_TOL      " << getReuseTolerance() << '\n';
+        }
+        os << "* "
               "********************************************************************************** "
            << endl;
         return os;

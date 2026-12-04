@@ -54,13 +54,15 @@ namespace opalx::spacecharge {
                 return config;
             }
 
-            static ParticleFields solve(Beam& beam, bool spreadAcrossRanks, double charge) {
-                const int rank      = ippl::Comm->rank();
-                const auto size     = static_cast<std::size_t>(ippl::Comm->size());
-                const auto settings = config();
-                PartBunch_t bunch(
-                        {charge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "LF2",
-                        makeCartesianDomainConfig(settings));
+            static void configureBeam(Beam& beam) {
+                Attributes::setPredefinedString(*beam.findAttribute("PARTICLE"), "ELECTRON");
+                beam.update();
+            }
+
+            static std::vector<std::size_t> seedParticles(
+                    PartBunch_t& bunch, bool spreadAcrossRanks, double charge) {
+                const int rank  = ippl::Comm->rank();
+                const auto size = static_cast<std::size_t>(ippl::Comm->size());
                 bunch.setdT(timeStep);
                 bunch.setPcActive(0);
                 auto particles = bunch.getParticleContainer();
@@ -86,19 +88,74 @@ namespace opalx::spacecharge {
                     Kokkos::deep_copy(particles->P.getView(), p);
                     Kokkos::deep_copy(particles->dt.getView(), dt);
                 }
+                Kokkos::deep_copy(particles->InvalidMask.getView(), false);
+                return indices;
+            }
 
-                auto solver = makeSpaceChargeSolver(settings, bunch, nullptr);
-                const std::array<std::uint8_t, 1> active{1};
+            static SpaceChargeStepState stepState(
+                    std::size_t index, double time, bool emitting = false) {
                 SpaceChargeStepState step;
-                step.timeStep         = timeStep;
-                step.emissionActive   = true;
-                step.emittedFraction  = 0.5;
-                step.mpiSize          = ippl::Comm->size();
+                step.step            = index;
+                step.time            = time;
+                step.timeStep        = timeStep;
+                step.emissionActive  = emitting;
+                step.emittedFraction = emitting ? 0.5 : 1.0;
+                step.mpiSize         = ippl::Comm->size();
+                return step;
+            }
+
+            static void dispatch(
+                    PartBunch_t& bunch, SpaceChargeSolver& solver,
+                    const SpaceChargeStepState& step) {
+                const std::array<std::uint8_t, 1> active{1};
                 const auto population = bunch.getTotalNumAllContainers();
                 EXPECT_EQ(population, positions.size());
-                EXPECT_TRUE(solver->solveForPopulation(population, 0, [&] {
+                EXPECT_TRUE(solver.solveForPopulation(population, 0, [&] {
                     return SpaceChargeSolveContext(active, step);
                 }));
+            }
+
+            static ParticleFields readFields(
+                    PartBunch_t& bunch, const std::vector<std::size_t>& indices) {
+                auto particles = bunch.getParticleContainer();
+                const auto e   = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), particles->E.getView());
+                const auto b = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), particles->B.getView());
+                ParticleFields fields{};
+                const auto checked =
+                        std::min<std::size_t>(indices.size(), particles->getLocalNum());
+                for (std::size_t i = 0; i < checked; ++i) {
+                    for (std::size_t d = 0; d < 3; ++d) {
+                        EXPECT_TRUE(std::isfinite(e(i)[d]));
+                        EXPECT_TRUE(std::isfinite(b(i)[d]));
+                        fields[6 * indices[i] + d]     = e(i)[d];
+                        fields[6 * indices[i] + d + 3] = b(i)[d];
+                    }
+                }
+                ippl::Comm->allreduce(fields.data(), fields.size(), std::plus<double>{});
+                return fields;
+            }
+
+            static void expectFieldsNear(
+                    const ParticleFields& actual, const ParticleFields& expected) {
+                for (std::size_t i = 0; i < actual.size(); ++i) {
+                    SCOPED_TRACE(i);
+                    const double floor = i % 6 < 3 ? 1.0 : 1.0e-12;
+                    const double scale = std::max(floor, std::abs(expected[i]));
+                    EXPECT_NEAR(actual[i], expected[i], 2.0e-9 * scale);
+                }
+            }
+
+            static ParticleFields solve(Beam& beam, bool spreadAcrossRanks, double charge) {
+                const auto settings = config();
+                PartBunch_t bunch(
+                        {charge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "LF2",
+                        makeCartesianDomainConfig(settings));
+                const auto indices   = seedParticles(bunch, spreadAcrossRanks, charge);
+                const auto particles = bunch.getParticleContainer();
+                auto solver          = makeSpaceChargeSolver(settings, bunch, nullptr);
+                dispatch(bunch, *solver, stepState(0, 0.0, true));
                 EXPECT_EQ(solver->backendSolveCount(), 1u);
                 EXPECT_EQ(solver->redistributionCount(), 0u);
                 EXPECT_EQ(particles->getLocalNum(), indices.size());
@@ -110,12 +167,6 @@ namespace opalx::spacecharge {
                         Kokkos::HostSpace(), particles->P.getView());
                 const auto dt = Kokkos::create_mirror_view_and_copy(
                         Kokkos::HostSpace(), particles->dt.getView());
-                const auto e = Kokkos::create_mirror_view_and_copy(
-                        Kokkos::HostSpace(), particles->E.getView());
-                const auto b = Kokkos::create_mirror_view_and_copy(
-                        Kokkos::HostSpace(), particles->B.getView());
-
-                ParticleFields fields{};
                 const auto checked =
                         std::min<std::size_t>(indices.size(), particles->getLocalNum());
                 for (std::size_t i = 0; i < checked; ++i) {
@@ -123,14 +174,9 @@ namespace opalx::spacecharge {
                     for (std::size_t d = 0; d < 3; ++d) {
                         EXPECT_DOUBLE_EQ(r(i)[d], positions[indices[i]][d]);
                         EXPECT_DOUBLE_EQ(p(i)[d], momentum[d]);
-                        EXPECT_TRUE(std::isfinite(e(i)[d]));
-                        EXPECT_TRUE(std::isfinite(b(i)[d]));
-                        fields[6 * indices[i] + d]     = e(i)[d];
-                        fields[6 * indices[i] + d + 3] = b(i)[d];
                     }
                 }
-                ippl::Comm->allreduce(fields.data(), fields.size(), std::plus<double>{});
-                return fields;
+                return readFields(bunch, indices);
             }
         };
 
@@ -139,8 +185,7 @@ namespace opalx::spacecharge {
                 GTEST_SKIP() << "The test requires at least one z cell per rank.";
             }
             Beam beam;
-            Attributes::setPredefinedString(*beam.findAttribute("PARTICLE"), "ELECTRON");
-            beam.update();
+            configureBeam(beam);
             const auto concentrated = solve(beam, false, macroCharge);
             const auto distributed  = solve(beam, true, macroCharge);
             const auto doubled      = solve(beam, true, 2.0 * macroCharge);
@@ -162,6 +207,205 @@ namespace opalx::spacecharge {
             }
         }
 
+        TEST_F(AxisymmetricRZIntegrationTest, ReusesTranslatedAndDilatedFreeSpaceFields) {
+            if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
+                GTEST_SKIP() << "The test requires at least one z cell per rank.";
+            }
+            Beam beam;
+            configureBeam(beam);
+            auto settings            = config();
+            settings.reuse.enabled   = true;
+            settings.reuse.tolerance = 0.15;
+            PartBunch_t bunch(
+                    {macroCharge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "LF2",
+                    makeCartesianDomainConfig(settings));
+            const auto indices = seedParticles(bunch, true, macroCharge);
+            auto particles     = bunch.getParticleContainer();
+            auto cached        = makeSpaceChargeSolver(settings, bunch, nullptr);
+            auto fresh         = makeSpaceChargeSolver(config(), bunch, nullptr);
+
+            dispatch(bunch, *cached, stepState(1, timeStep));
+            EXPECT_EQ(cached->backendSolveCount(), 1u);
+            const auto original = readFields(bunch, indices);
+
+            Kokkos::deep_copy(particles->E.getView(), Vector(42.0));
+            Kokkos::deep_copy(particles->B.getView(), Vector(42.0));
+            dispatch(bunch, *cached, stepState(2, 2.0 * timeStep));
+            EXPECT_EQ(cached->backendSolveCount(), 1u);
+            expectFieldsNear(readFields(bunch, indices), original);
+
+            auto r                       = particles->R.getHostMirror();
+            auto p                       = particles->P.getHostMirror();
+            constexpr double translation = 0.003;
+            for (std::size_t i = 0; i < indices.size(); ++i) {
+                r(i) = positions[indices[i]];
+                r(i)[2] += translation;
+            }
+            Kokkos::deep_copy(particles->R.getView(), r);
+            dispatch(bunch, *cached, stepState(3, 3.0 * timeStep));
+            EXPECT_EQ(cached->backendSolveCount(), 1u);
+            expectFieldsNear(readFields(bunch, indices), original);
+
+            constexpr double dilation = 1.01;
+            constexpr double newPz    = 0.405;
+            const double gamma0       = std::hypot(1.0, momentum[2]);
+            const double gamma        = std::hypot(1.0, newPz);
+            for (std::size_t i = 0; i < indices.size(); ++i) {
+                const auto& point = positions[indices[i]];
+                r(i) =
+                        Vector(dilation * point[0], dilation * point[1],
+                               translation + dilation * point[2] * gamma0 / gamma);
+                p(i) = Vector(0.0, 0.0, newPz);
+            }
+            Kokkos::deep_copy(particles->R.getView(), r);
+            Kokkos::deep_copy(particles->P.getView(), p);
+            const auto dilatedStep = stepState(4, 4.0 * timeStep);
+            dispatch(bunch, *cached, dilatedStep);
+            EXPECT_EQ(cached->backendSolveCount(), 1u);
+            EXPECT_EQ(cached->redistributionCount(), 0u);
+            const auto dilated = readFields(bunch, indices);
+
+            // All rest-frame dimensions scaled by the same factor. The field scales
+            // as its inverse square before transforming to the new lab-frame boost.
+            auto scaled = original;
+            for (std::size_t i = 0; i < scaled.size(); i += 6) {
+                scaled[i] *= gamma / gamma0;
+                scaled[i + 1] *= gamma / gamma0;
+                scaled[i + 3] *= newPz / momentum[2];
+                scaled[i + 4] *= newPz / momentum[2];
+            }
+            for (double& component : scaled)
+                component /= dilation * dilation;
+            expectFieldsNear(dilated, scaled);
+            dispatch(bunch, *fresh, dilatedStep);
+            EXPECT_EQ(fresh->backendSolveCount(), 1u);
+            expectFieldsNear(dilated, readFields(bunch, indices));
+        }
+
+        TEST_F(AxisymmetricRZIntegrationTest, RefreshesAtBothAgeLimitsAndAfterLoss) {
+            if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
+                GTEST_SKIP() << "The test requires at least one z cell per rank.";
+            }
+            Beam beam;
+            configureBeam(beam);
+            auto settings               = config();
+            settings.reuse.enabled      = true;
+            settings.reuse.maximumSteps = 2;
+            settings.reuse.maximumTime  = 2.5 * timeStep;
+            PartBunch_t bunch(
+                    {macroCharge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "LF2",
+                    makeCartesianDomainConfig(settings));
+            const auto indices = seedParticles(bunch, true, macroCharge);
+            auto solver        = makeSpaceChargeSolver(settings, bunch, nullptr);
+
+            dispatch(bunch, *solver, stepState(1, timeStep));
+            EXPECT_EQ(solver->backendSolveCount(), 1u);
+            dispatch(bunch, *solver, stepState(2, 1.75 * timeStep));
+            dispatch(bunch, *solver, stepState(3, 2.5 * timeStep));
+            EXPECT_EQ(solver->backendSolveCount(), 1u);
+            dispatch(bunch, *solver, stepState(4, 3.25 * timeStep));
+            EXPECT_EQ(solver->backendSolveCount(), 2u);
+            dispatch(bunch, *solver, stepState(5, 6.0 * timeStep));
+            EXPECT_EQ(solver->backendSolveCount(), 3u);
+
+            // Emulate the tracker marking a loss before the particle is removed.
+            // This interior particle changes the charge without changing the bounds.
+            constexpr std::size_t lost = 2;
+            auto particles             = bunch.getParticleContainer();
+            const auto localLoss       = std::find(indices.begin(), indices.end(), lost);
+            if (localLoss != indices.end()) {
+                auto invalid = particles->InvalidMask.getHostMirror();
+                for (std::size_t i = 0; i < indices.size(); ++i)
+                    invalid(i) = indices[i] == lost;
+                Kokkos::deep_copy(particles->InvalidMask.getView(), invalid);
+            }
+            const auto lossStep = stepState(6, 7.0 * timeStep);
+            dispatch(bunch, *solver, lossStep);
+            EXPECT_EQ(solver->backendSolveCount(), 4u);
+            const auto fields = readFields(bunch, indices);
+            for (std::size_t i = 0; i < 6; ++i)
+                EXPECT_DOUBLE_EQ(fields[6 * lost + i], 0.0);
+            auto fresh = makeSpaceChargeSolver(config(), bunch, nullptr);
+            dispatch(bunch, *fresh, lossStep);
+            expectFieldsNear(fields, readFields(bunch, indices));
+        }
+
+        TEST_F(AxisymmetricRZIntegrationTest, RefreshesDuringEmissionAndUntilImagesExpire) {
+            if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
+                GTEST_SKIP() << "The test requires at least one z cell per rank.";
+            }
+            Beam beam;
+            configureBeam(beam);
+            auto settings          = config();
+            settings.reuse.enabled = true;
+            PartBunch_t bunch(
+                    {macroCharge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "LF2",
+                    makeCartesianDomainConfig(settings));
+            const auto indices = seedParticles(bunch, true, macroCharge);
+            auto emission      = makeSpaceChargeSolver(settings, bunch, nullptr);
+            // The cohort and weights are identical across the first two calls.
+            // Only the emission flag prevents reuse.
+            dispatch(bunch, *emission, stepState(1, timeStep, true));
+            EXPECT_EQ(emission->backendSolveCount(), 1u);
+            dispatch(bunch, *emission, stepState(2, 2.0 * timeStep, true));
+            EXPECT_EQ(emission->backendSolveCount(), 2u);
+            const auto firstFreeStep = stepState(3, 3.0 * timeStep);
+            dispatch(bunch, *emission, firstFreeStep);
+            EXPECT_EQ(emission->backendSolveCount(), 3u);
+            const auto freeFields = readFields(bunch, indices);
+            dispatch(bunch, *emission, stepState(4, 4.0 * timeStep));
+            EXPECT_EQ(emission->backendSolveCount(), 3u);
+
+            settings.dirichletPlane.kind         = DirichletPlaneType::ShiftedGreen;
+            settings.dirichletPlane.maximumSteps = 3;
+            auto images                          = makeSpaceChargeSolver(settings, bunch, nullptr);
+            dispatch(bunch, *images, stepState(1, timeStep));
+            EXPECT_EQ(images->backendSolveCount(), 1u);
+            dispatch(bunch, *images, stepState(2, 2.0 * timeStep));
+            EXPECT_EQ(images->backendSolveCount(), 2u);
+            EXPECT_NE(readFields(bunch, indices), freeFields);
+            dispatch(bunch, *images, firstFreeStep);
+            EXPECT_EQ(images->backendSolveCount(), 3u);
+            expectFieldsNear(readFields(bunch, indices), freeFields);
+            dispatch(bunch, *images, stepState(4, 4.0 * timeStep));
+            EXPECT_EQ(images->backendSolveCount(), 3u);
+            expectFieldsNear(readFields(bunch, indices), freeFields);
+        }
+
+        TEST_F(AxisymmetricRZIntegrationTest, RefreshesWhenProfileChangesAtFixedBunchSizes) {
+            if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
+                GTEST_SKIP() << "The test requires at least one z cell per rank.";
+            }
+            Beam beam;
+            configureBeam(beam);
+            auto settings          = config();
+            settings.reuse.enabled = true;
+            PartBunch_t bunch(
+                    {macroCharge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "LF2",
+                    makeCartesianDomainConfig(settings));
+            const auto indices = seedParticles(bunch, true, macroCharge);
+            auto cached        = makeSpaceChargeSolver(settings, bunch, nullptr);
+            dispatch(bunch, *cached, stepState(1, timeStep));
+
+            // Exchange two interior longitudinal coordinates. This preserves the bunch
+            // bounds, RMS sizes and charge while changing the joint radial-axial profile.
+            auto particles  = bunch.getParticleContainer();
+            auto r          = particles->R.getHostMirror();
+            auto rearranged = positions;
+            std::swap(rearranged[1][2], rearranged[4][2]);
+            for (std::size_t i = 0; i < indices.size(); ++i) {
+                r(i) = rearranged[indices[i]];
+            }
+            Kokkos::deep_copy(particles->R.getView(), r);
+            const auto next = stepState(2, 2.0 * timeStep);
+            dispatch(bunch, *cached, next);
+            EXPECT_EQ(cached->backendSolveCount(), 2u);
+            const auto fields = readFields(bunch, indices);
+            auto fresh        = makeSpaceChargeSolver(config(), bunch, nullptr);
+            dispatch(bunch, *fresh, next);
+            expectFieldsNear(fields, readFields(bunch, indices));
+        }
+
         TEST_F(AxisymmetricRZIntegrationTest, DispatchesWithStaggeredCathodeEmission) {
             if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
                 GTEST_SKIP() << "The test requires at least one z cell per rank.";
@@ -180,8 +424,7 @@ namespace opalx::spacecharge {
             ippl::Comm->barrier();
 
             Beam beam;
-            Attributes::setPredefinedString(*beam.findAttribute("PARTICLE"), "ELECTRON");
-            beam.update();
+            configureBeam(beam);
             auto settings                = config();
             settings.dirichletPlane.kind = DirichletPlaneType::ShiftedGreen;
             PartBunch_t bunch(

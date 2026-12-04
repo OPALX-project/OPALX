@@ -143,6 +143,18 @@ namespace opalx::spacecharge {
         double current = 0;
     };
 
+    /** @brief Opt-in limits for reusing a previously solved axisymmetric field grid. */
+    struct AxisymmetricRZReuseConfig {
+        static constexpr std::size_t defaultMaximumSteps = 8;
+        static constexpr double defaultMaximumTime       = 24e-12;
+        static constexpr double defaultTolerance         = 0.01;
+
+        bool enabled             = false;
+        std::size_t maximumSteps = defaultMaximumSteps;  ///< Step limit from the last full solve.
+        double maximumTime = defaultMaximumTime;  ///< Time limit [s] from the last full solve.
+        double tolerance   = defaultTolerance;    ///< Fractional limit on reuse criteria.
+    };
+
     /** @brief Free-space axisymmetric field of a finite bunch. */
     struct AxisymmetricRZConfig {
         static constexpr double defaultMinimumLongitudinalCellSize = 1.0e-7;
@@ -153,6 +165,7 @@ namespace opalx::spacecharge {
         std::size_t longitudinalCells      = 0;
         double minimumLongitudinalCellSize = defaultMinimumLongitudinalCellSize;  ///< Rest-frame m.
         DirichletPlaneConfig dirichletPlane;
+        AxisymmetricRZReuseConfig reuse;
     };
 
     using SpaceChargeConfig = std::variant<

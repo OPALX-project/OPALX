@@ -37,10 +37,56 @@ solver. Only one plane is supported per run. `ZEROFACE_MAXSTEPS` limits how many
 global steps use the images, with `0` keeping them active throughout the run.
 Leave `ZEROFACEPLANEDUMP` at `0`.
 
+## Reuse fields after emission
+
+By default, OPALX solves for a fresh space-charge field at each eligible update.
+To reuse fields for a slowly evolving bunch after emission, add these settings
+to its `FIELDSOLVER` definition.
+
+```opal
+REUSE_FIELDS=TRUE, REUSE_MAXSTEPS=8, REUSE_MAXTIME=24e-12, REUSE_TOL=0.01
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `REUSE_FIELDS` | `FALSE` | Enable post-emission field reuse. |
+| `REUSE_MAXSTEPS` | `8` | Positive integer cap on consecutive updates that can reuse one full solve. |
+| `REUSE_MAXTIME` | `24e-12` | Positive, finite limit in seconds between the tracker step-start time at the last full solve and the current step-start time. |
+| `REUSE_TOL` | `0.01` | Limit on the log change in rest-frame aspect ratio, the change in each lab electric amplitude factor from unity, and the L1 change in the signed normalized charge profile. |
+
+The electric amplitude check in `REUSE_TOL` plays the role of ASTRA's
+`Max_scale`. The radial and longitudinal lab electric scaling factors must
+each remain within `1 ± REUSE_TOL`. `REUSE_MAXSTEPS` plays the role of ASTRA's
+`Max_count`. OPALX derives its scaling factors from an affine rescaling of the
+cached bunch-frame potential and the current boost. ASTRA uses fitted
+aspect-ratio-dependent exponents. OPALX also checks the aspect ratio and the
+coarse charge profile and limits the elapsed time since the full solve.
+[ASTRA V3.2 manual, §4.4.7](https://www.desy.de/~mpyflo/Astra_manual/Astra-Manual_V3.2.pdf#page=18)
+
+Reuse follows the changing bunch size and velocity. Each update gathers fields
+at the current particle positions. Reuse requires a single charge sign and
+positive radial and axial RMS sizes. Emission, active cathode images, population
+or charge changes, gaps in the update sequence, and particles outside the
+rescaled mesh support require a fresh solve. A finite `ZEROFACE_MAXSTEPS` allows
+reuse after the images expire and a fresh free-space field is available.
+
+The settings apply to `TYPE=AXISYMMETRIC`. The solver makes the reuse decision
+on each collective field update. Standard bunch tracking in this branch uses
+the LF2/Boris mover and the configured tracking step sizes. Use a tolerance
+between zero and one, excluding the endpoints. To measure the numerical effect,
+compare the observables of interest against the same input with `REUSE_FIELDS=FALSE`.
+
+The strict setting used in the 10,000-particle injector benchmark is
+
+```opal
+REUSE_FIELDS=TRUE, REUSE_MAXSTEPS=2, REUSE_MAXTIME=6e-12, REUSE_TOL=0.001
+```
+
 ## Developer reference
 
 The Doxygen model page derives the particle and field
-discretization, cathode images, Lorentz transformation, and MPI execution.
+discretization, cathode images, Lorentz transformation, reuse criteria, and
+MPI execution.
 Build the repository's Doxygen target to open the rendered equations.
 
     cmake -S . -B build_openmp -DOPALX_BUILD_DOCS=ON
