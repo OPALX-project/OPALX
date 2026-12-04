@@ -1,0 +1,494 @@
+/**
+\page axisymmetric_rz_solver Axisymmetric space charge
+
+\tableofcontents
+
+\section rz_model Physical model
+
+The axisymmetric solver computes the azimuthally averaged self-field of one
+finite bunch about the fixed longitudinal axis of a straight injector. The
+annular mesh retains the longitudinal variation of the source and couples all
+longitudinal slices through the three-dimensional Coulomb kernel. The tracker
+advances full three-dimensional particle positions and momenta through the
+resulting self-fields and the external beamline fields.
+
+The field model assumes a single axial bunch velocity and a quasistatic
+electrostatic field in the corresponding bunch frame. It describes the
+azimuthal mode \f$m=0\f$ and is intended for approximately round, on-axis
+bunches with a small velocity spread in that frame. Resolved azimuthal
+structure, strongly off-axis transport and large velocity spreads call for a
+model that resolves those effects. The free-space boundary condition is
+decay at infinity. An optional infinite, flat conducting cathode adds a
+grounded-plane image contribution.
+
+The annular representation has the same physical motivation as the
+cylindrical solver in the <a href="https://www.desy.de/~mpyflo/Astra_manual/Astra-Manual_V3.2.pdf#page=13">ASTRA V3.2 manual, §§4.3–4.4</a>.
+OPALX evaluates a finite-cell potential, differences it at cell centres, and
+uses linear interpolation. See \ref rz_refresh for the update cadence.
+
+\section rz_mesh Coordinates, bunch frame and mesh
+
+The tracker supplies a rigid transform from tracking coordinates to the
+beamline frame. In this frame \f$z\f$ is the lab coordinate along the gun axis,
+\f$r=\sqrt{x^2+y^2}\f$ is the radius, and \f$u_{z,p}=p_{z,p}/(mc)\f$ is the
+axial mechanical momentum of macroparticle \f$p\f$ in units of \f$mc\f$. The
+symbol \f$m\f$ denotes the particle rest mass and \f$c\f$ the speed of light.
+Let \f$q_p\f$ denote the signed macroparticle charge in coulombs and
+\f$w_p\f$ the step weight defined in \ref rz_emission. The axial boost is
+\f[
+ \bar u_z=\frac{\sum_p |q_p|w_p u_{z,p}}{\sum_p |q_p|w_p},
+ \qquad
+ \gamma=\sqrt{1+\bar u_z^2},
+ \qquad
+ \beta=\frac{\bar u_z}{\gamma}.
+\f]
+The sums include valid particles on all ranks. When the total absolute weight
+vanishes, the algorithm clears the self-fields and skips the Poisson solve.
+
+OPALX constructs the mesh from the current particle positions. Let
+\f$b=\mathrm{BBOXINCR}/100\f$, \f$\delta=\mathrm{MIN\_GRID}\f$ denote the
+minimum bunch-frame axial cell size in metres, and let \f$N_r,N_z\f$ denote the
+radial and longitudinal cell counts. Valid particles set the global bounds
+\f$r_{\max},z_{\min},z_{\max}\f$, including particles with zero step weight.
+The radial spacing \f$\Delta r\f$, padded axial bounds \f$z_-,z_+\f$, and
+unpadded axial span \f$L\f$ are
+\f[
+ \Delta r=\frac{\max((1+b)r_{\max},\delta)}{N_r},
+ \qquad
+ L=\max(z_{\max}-z_{\min},N_z\delta/\gamma),
+ \qquad
+ z_\pm=\frac{z_{\min}+z_{\max}}{2}\pm\frac{(1+b)L}{2}.
+\f]
+Here \f$\delta\f$ also supplies a lower bound on the total radial extent.
+The lower axial mesh face \f$z_0\f$ is \f$z_-\f$ except when the cathode is
+active and its position \f$z_c\f$ lies in \f$[z_-,z_{\min}]\f$. In that case the
+mesh begins at \f$z_c\f$. The axial spacing and bunch-frame coordinate are
+\f[
+ \Delta z=\max\!\left(\frac{z_+-z_0}{N_z},\frac{\delta}{\gamma}\right),
+ \qquad
+ \zeta=\gamma(z-z_0),
+ \qquad
+ \Delta\zeta=\gamma\,\Delta z.
+\f]
+The longitudinal stretch applies to the current equal-time tracker snapshot
+under the quasistatic approximation. The mesh has radial centres
+\f$r_i=(i+\tfrac12)\Delta r\f$ and bunch-frame axial centres
+\f$\zeta_j=(j+\tfrac12)\Delta\zeta\f$, with
+\f$0\le i<N_r\f$ and \f$0\le j<N_z\f$. Lengths in these expressions use SI
+metres.
+
+\section rz_assignment Charge assignment
+
+Each particle contributes to at most two centres in each direction. For
+coordinate \f$s\f$, spacing \f$h\f$ and \f$N\f$ centres, use the fractional
+centre index \f$\xi=\operatorname{clamp}(s/h-\tfrac12,0,N-1)\f$. The lower
+and upper indices are \f$\lfloor\xi\rfloor\f$ and
+\f$\min(\lfloor\xi\rfloor+1,N-1)\f$. Their weights are
+\f$1-(\xi-\lfloor\xi\rfloor)\f$ and \f$\xi-\lfloor\xi\rfloor\f$. Apply this
+rule with \f$(s,h)=(r,\Delta r)\f$ and \f$(\zeta,\Delta\zeta)\f$.
+The tensor product of the resulting radial and axial weights,
+\f$S_i^{(r)} S_j^{(z)}\f$, gives the integrated cell charge
+\f[
+ Q_{ij}=\sum_p q_p w_p
+             S_i^{(r)}(r_p)S_j^{(z)}(\zeta_p).
+\f]
+Clamping at cell centres preserves the weight sum at mesh faces. In exact
+arithmetic \f$\sum_{ij}Q_{ij}=\sum_p q_p w_p\f$. The assignment uses signed
+charge for the Coulomb field and absolute charge only for the boost average.
+Macroparticles keep their stored charges throughout the solve.
+
+The solver represents \f$Q_{ij}\f$ as a constant volume density within that
+annulus. With radial edges \f$a_i^-=i\Delta r\f$ and
+\f$a_i^+=(i+1)\Delta r\f$, the bunch-frame volume and density are
+\f[
+ V_i=\pi\big[(a_i^+)^2-(a_i^-)^2\big]\Delta\zeta,
+ \qquad \rho_{ij}=Q_{ij}/V_i .
+\f]
+The volume has units of cubic metres and the density has units of coulombs
+per cubic metre. The Poisson kernel integrates over the finite cell, including
+the cell that contains the target point.
+
+\section rz_green Finite-annulus Green function
+
+In the bunch frame the potential obeys the axisymmetric Poisson equation
+\f[
+ -\left[\frac{1}{r}\frac{\partial}{\partial r}
+           \left(r\frac{\partial}{\partial r}\right)
+           +\frac{\partial^2}{\partial\zeta^2}\right]\phi'
+       =\frac{\rho}{\varepsilon_0},
+\f]
+where \f$\varepsilon_0\f$ denotes the vacuum permittivity. The implementation
+uses the integral solution for open boundaries. For a unit circular ring of
+radius \f$a\f$ and axial separation \f$d\f$, the azimuthal average of the
+inverse distance is
+\f[
+ g(r,a,d)=\frac{1}{2\pi}\int_0^{2\pi}
+    \frac{\mathrm d\theta}
+         {\sqrt{r^2+a^2-2ra\cos\theta+d^2}}
+   =\frac{2K(k)}{\pi D}
+   =\frac{1}{D\,\operatorname{AGM}(1,k')},
+ \qquad D=\sqrt{(r+a)^2+d^2}.
+\f]
+The symbol \f$K(k)\f$ denotes the complete elliptic integral of the first
+kind with modulus \f$k\f$, where \f$k^2=4ra/D^2\f$. The kernel evaluates the
+complementary modulus directly as
+\f$k'=\sqrt{(r-a)^2+d^2}/D\f$ to retain precision near a coincident ring.
+The arithmetic–geometric mean (AGM) evaluates the elliptic integral.
+<a href="https://dlmf.nist.gov/19.8">NIST DLMF §19.8</a> gives this identity.
+On the axis the angular average reduces to
+\f$g(0,a,d)=1/\sqrt{a^2+d^2}\f$.
+
+The potential at target radius \f$r_i\f$ from a source annulus \f$m\f$ with
+unit charge and centre separation \f$d\f$ is
+\f[
+ G_{im}(d)=\frac{1}{4\pi\varepsilon_0 V_m}
+    \int_{a_m^-}^{a_m^+}
+    \int_{-\Delta\zeta/2}^{+\Delta\zeta/2}
+         g(r_i,a,d-\eta)\,2\pi a\,\mathrm d\eta\,\mathrm da .
+\f]
+Here \f$\eta\f$ is the axial displacement within the source cell. The factor
+\f$2\pi a\f$ supplies the cylindrical volume measure, and division by
+\f$V_m\f$ normalizes the kernel to a unit charge. Thus \f$G_{im}\f$ has units
+of volts per coulomb. The direct potential in volts is
+\f[
+ \phi_{ij}^{\prime\,\mathrm{real}} =
+      \sum_{m=0}^{N_r-1}\sum_{n=0}^{N_z-1}
+              Q_{mn}\,G_{im}\big((j-n)\Delta\zeta\big).
+\f]
+The kernel is even in \f$d\f$, so the real-charge cache stores nonnegative
+axial lags. The source and target radial indices remain separate because the
+ring kernel depends on both absolute radii.
+
+\subsection rz_quadrature Near-cell quadrature
+
+The thin-ring kernel has a logarithmic singularity at \f$r=a,\ d=0\f$.
+Integration over the source cross-section gives a finite potential. Let
+\f$\ell\f$ be the meridional distance from the target to the closest point
+of the source rectangle. For
+\f$\ell\ge 2\max(\Delta r,\Delta\zeta)\f$ the code uses a tensor-product
+four-point Gauss–Legendre rule. For a closer target, the solver splits the
+source rectangle at the closest point and uses an eight-point rule in each
+integration variable.
+
+Each near subrectangle starts at the closest point and splits into two
+triangles. In normalized triangle coordinates the code sets
+\f$u=s^2\f$, \f$v=u t\f$ for \f$0\le s,t\le1\f$ and maps
+\f$(u,v)\f$ and \f$(v,u)\f$ to the two triangles. The Jacobian contributes
+\f$2s^3\f$ times the rectangle area and regularizes the logarithmic term.
+The interior Gauss nodes avoid the singular corner. For a long, thin
+rectangle, the solver applies the transformation to a near strip and
+integrates the remaining strips with geometrically increasing widths. This
+resolves short axial cells during early emission. The same finite-cell
+integration supplies the diagonal source-cell contribution.
+
+\section rz_cathode Conducting plane and field gradients
+
+The lab cathode plane lies at \f$z_c=\mathrm{R0Z}\f$ in the beamline
+frame. In the bunch-frame coordinates it lies at
+\f$\zeta_c=-d_c\f$, where \f$d_c=\gamma(z_0-z_c)\f$ is signed.
+Reflect each source annulus across the plane, exchange its charge
+\f$Q_{mn}\f$ for \f$-Q_{mn}\f$, and leave its radial geometry unchanged.
+The reflected centre is \f$2\zeta_c-\zeta_n\f$ and the image potential at a
+mesh centre is
+\f[
+ \phi_{ij}^{\prime\,\mathrm{image}} =
+ -\sum_{m=0}^{N_r-1}\sum_{n=0}^{N_z-1}
+         Q_{mn}\,G_{im}\big((j+n+1)\Delta\zeta+2d_c\big).
+\f]
+At the plane the Coulomb integrals cancel pairwise, giving zero total
+potential and zero tangential electric field in the electrostatic model.
+The solver keeps the signed image potential separate for the lab-frame
+magnetic transformation. Both OPALX cathode flags select this reflection
+operator. See the <a href="https://www.desy.de/~mpyflo/Astra_manual/Astra-Manual_V3.2.pdf#page=16">ASTRA V3.2 cathode image model, §4.4.4</a>
+for the counter-moving image convention.
+
+The solver computes the two electric-field components independently for the
+real and image potentials by centred differences,
+\f[
+ E'_{r,ij}=-\frac{\phi'_{i+1,j}-\phi'_{i-1,j}}{2\Delta r},
+ \qquad
+ E'_{z,ij}=-\frac{\phi'_{i,j+1}-\phi'_{i,j-1}}{2\Delta\zeta}.
+\f]
+At the radial axis the stencil uses even potential parity,
+\f$\phi'_{-1,j}=\phi'_{0,j}\f$. The outer radial stencil uses an additional
+potential centre outside the source mesh. Likewise, each target slab
+evaluates one additional axial potential row on either side, even at the
+global axial ends. These samples come from the same open-boundary integral.
+
+\section rz_gather Lab fields and particle interpolation
+
+The real charge distribution moves at \f$+\beta c\f$ along the lab axis, and
+the image distribution moves at \f$-\beta c\f$. Transforming the two
+electrostatic contributions gives
+\f[
+ \begin{aligned}
+ E_r &= \gamma\big(E_r^{\prime\,\mathrm{real}}
+                   +E_r^{\prime\,\mathrm{image}}\big),\\
+ E_z &= E_z^{\prime\,\mathrm{real}}+E_z^{\prime\,\mathrm{image}},\\
+ B_\theta &= \frac{\bar u_z}{c}\big(E_r^{\prime\,\mathrm{real}}
+                           -E_r^{\prime\,\mathrm{image}}\big).
+ \end{aligned}
+\f]
+The image field in these equations already includes the sign of its charge.
+The second sign change in the magnetic sum comes from the reversal of image
+velocity. The electric and magnetic components use volts per metre and tesla,
+respectively.
+
+The gather uses the same clamped linear weights as charge assignment.
+Inside the first radial half cell, multiply the interpolated \f$E_r\f$ and
+\f$B_\theta\f$ by \f$2r/\Delta r\f$. This gives odd transverse parity and
+zero transverse components at the axis. The gather uses even parity for
+\f$E_z\f$. When the cathode coincides with the lower mesh face, also multiply
+\f$E_r\f$ inside the first axial half cell by \f$2(z-z_0)/\Delta z\f$.
+This enforces zero tangential electric field at that mesh face while leaving
+normal \f$E_z\f$ and azimuthal \f$B_\theta\f$ finite. The image kernel accepts
+a plane at other offsets. Pointwise cancellation in the particle gather
+follows the boundary parity rule only when the plane coincides with the
+lower face.
+
+For \f$r>0\f$, the solver constructs
+\f$\mathbf E=(xE_r/r,yE_r/r,E_z)\f$ and
+\f$\mathbf B=(-yB_\theta/r,xB_\theta/r,0)\f$ in beamline axes before rotating
+the vectors back to tracking axes. On the axis it sets the transverse
+components to zero explicitly.
+
+\section rz_emission Integration and cathode lifetime
+
+\c MIDPOINT performs the first half drift for existing particles, creates
+the new cohort through the native emission source, and evaluates the
+space-charge field before the kick and second half drift. An
+\c EMITTEDFROMFILE birth uses its remaining duration within the step and
+receives a first half drift based on that duration when the sampler creates
+it. With \c PRESTEP the solver evaluates the particles present before the
+first drift and birth event. In this mode the new cohort begins contributing
+at the next space-charge update.
+
+If the context marks emission active and the global step duration
+\f$\Delta t\f$ is positive, the step weight of particle \f$p\f$ is
+\f[
+ w_p=\operatorname{clamp}\!\left(\Delta t_p/\Delta t,0,1\right).
+\f]
+Otherwise \f$w_p=1\f$. Here \f$\Delta t_p\f$ is the particle duration in
+seconds, as supplied by the native tracker. The midpoint context also marks
+the step active when the sampler adds the final cohort. A particle born at
+the step endpoint has zero remaining duration and contributes zero charge to
+that solve. While a source emits, the tracker uses the smallest positive step
+requested by an active sampler in place of the nominal track step, subject to
+any terminal or boundary clipping. After the second drift, the tracker resets
+the particle durations for the next step. The threshold \c MINBINEMITTED
+gates a solve on the global population being strictly larger than the
+configured count. An active container and nonzero total absolute weighted
+charge are required to run the field calculation.
+
+The image solve is active when a plane is configured and the zero-based
+global step index is less than \c ZEROFACE_MAXSTEPS. The value zero keeps
+images active throughout tracking. This cutoff counts tracker steps,
+including steps that skip the field solve. The tracker applies its existing
+source-loss criterion independently of this image lifetime.
+
+\section rz_refresh Field reuse and ASTRA scaling
+
+With \c REUSE_FIELDS=FALSE (the default), OPALX deposits the current particle
+charge and recomputes the mesh fields at each eligible update. The Green
+coefficient cache described in \ref rz_parallel serves these fresh solves.
+
+\subsection rz_reuse_opalx Post-emission field reuse in OPALX
+
+With \c REUSE_FIELDS=TRUE, a fresh free-space solve after emission establishes
+an anchor for subsequent updates. The mesh, bunch statistics, and field
+amplitudes are referenced to that same solve, denoted below by subscript
+\f$0\f$. Geometry stays in the fixed beamline frame. Reuse requires one
+charge sign and finite, positive bunch sizes in both dimensions.
+
+Let \f$\langle\,\cdot\,\rangle_{|q|}\f$ denote averaging over valid particles
+with absolute macroparticle charge weights. Define the axial centre
+\f$\bar z=\langle z\rangle_{|q|}\f$, and the radial and rest-frame axial
+sizes
+\f[
+ \sigma_r = \sqrt{\langle r^2\rangle_{|q|}}, \qquad
+ \sigma_{\parallel} =
+     \gamma\sqrt{\langle (z-\bar z)^2\rangle_{|q|}} .
+\f]
+The radial size is an RMS about the beamline axis. The axial size uses the
+current boost and the bunch centre. Their stretch factors are
+\f$a_r=\sigma_r/\sigma_{r,0}\f$ and
+\f$a_z=\sigma_\parallel/\sigma_{\parallel,0}\f$.
+To query the cached grid at the current particle position \f$(r,z)\f$,
+transform to the original mesh coordinates
+\f[
+ r^*=r/a_r,\qquad
+ z^*=\bar z_0+\frac{\gamma}{\gamma_0 a_z}(z-\bar z).
+\f]
+Evaluate the existing interpolation at \f$(r^*,z^*)\f$ relative to the
+original mesh spacings and origin.
+
+Let \f$\eta=\gamma(z-\bar z)\f$ be the centred bunch-frame axial coordinate,
+\f$Q=\sum_p q_p\f$ the current signed bunch charge and \f$g=Q/Q_0\f$.
+The approximation rescales the cached electrostatic potential according to
+\f[
+ \phi'(r,\eta)\simeq \frac{g}{a_r}
+                      \phi'_0(r/a_r,\eta/a_z).
+\f]
+The rest-frame radial and axial electric fields therefore use the factors
+\f[
+ S_r'=\frac{g}{a_r^2},\qquad S_z'=\frac{g}{a_r a_z}.
+\f]
+For an isotropic dilation \f$a_r=a_z=\lambda\f$ with unchanged normalized
+source shape, the \f$g/\lambda^2\f$ scaling follows exactly from the
+Coulomb kernel. For anisotropic deformation the potential scaling is an
+approximation. At each update, the lab-frame fields use the current boost
+as in \ref rz_gather. In free space this gives
+\f$E_r=\gamma E_r'\f$, \f$E_z=E_z'\f$, and
+\f$B_\theta=\bar u_z E_r'/c\f$.
+
+The reuse tolerance \c REUSE_TOL (default \f$0.01\f$) bounds each of the log
+aspect-ratio change \f$|\log(a_z/a_r)|\f$, the departure of either lab
+electric amplitude factor from unity, and the L1 distance between the
+current and anchor signed normalized charge profiles. The lab factors are
+\f$(\gamma/\gamma_0)S_r'\f$ and \f$S_z'\f$. The profile uses linear assignment
+to a coarse mesh with four radial cells and eight axial cells. Each profile
+entry is signed cell charge divided by the total absolute source charge. The
+current profile is deposited on the transformed anchor mesh and compared at
+the same coarse indices. This can detect redistribution at fixed RMS size.
+
+\c REUSE_MAXSTEPS (default 8) caps consecutive reuses of the anchor.
+\c REUSE_MAXTIME (default \f$24\times10^{-12}\,\mathrm{s}\f$) sets the
+maximum elapsed tracker step-start time since its full solve. A fresh solve is
+required after a change in particle population or charge, a gap in step
+indices, a non-increasing time, or a failure of the mesh support, scale, or
+profile checks. Mesh support requires the transformed mesh to contain the
+global bunch bounds and retain the spacing and extent limits from
+\ref rz_mesh. Updates with emission or active cathode images always solve fresh.
+The first eligible free-space update after either condition establishes a
+new anchor. Restart starts with an empty cache, so the first eligible update
+after restart also solves fresh. All ranks make the same decision from
+globally reduced statistics and profiles. On a reuse, the algorithm applies
+the scaled fields to the current rank-local particles.
+
+The solver makes the decision at the existing collective field update and
+does not own the integrator or its stages. Standard bunch tracking in this
+branch uses the LF2/Boris mover. A staged integrator that holds its self-field
+through one tracking step can call the solver once at its collective field
+sample and carry those values through its stages.
+
+\subsection rz_reuse_astra ASTRA scaling and refresh
+
+ASTRA V3.2 describes a cache of the solved field coefficients. Between full
+solves, it rescales the radial and longitudinal grid dimensions and applies
+component-specific amplitude factors to the cached fields. Let subscript
+\f$0\f$ denote the state at the last full solve. Let \f$Q\f$ denote bunch
+charge, \f$\sigma_r\f$ and \f$\sigma_z\f$ the radial and lab axial bunch
+sizes, and \f$\beta,\gamma\f$ the bunch velocity in units of \f$c\f$ and
+the Lorentz factor. In the notation of the
+<a href="https://www.desy.de/~mpyflo/Astra_manual/Astra-Manual_V3.2.pdf#page=17">ASTRA V3.2 manual, §4.4.7</a>,
+the electric field factors can be written
+\f[
+ \begin{aligned}
+ S_r &= \frac{Q}{Q_0}
+        \left(\frac{\sigma_{r,0}}{\sigma_r}\right)^{n_{rr}}
+        \left(\frac{\sigma_{z,0}}{\sigma_z}\right)^{n_{rz}}
+        \left(\frac{\gamma}{\gamma_0}\right)^{n_{r\gamma}},\\
+ S_z &= \frac{Q}{Q_0}
+        \left(\frac{\sigma_{r,0}}{\sigma_r}\right)^{n_{zr}}
+        \left(\frac{\sigma_{z,0}\gamma_0}{\sigma_z\gamma}\right)^{n_{zz}}.
+ \end{aligned}
+\f]
+The exponents depend on the rest-frame aspect ratio
+\f$A=\gamma\sigma_z/\sigma_r\f$. The azimuthal magnetic coefficient also
+acquires the velocity ratio \f$\beta/\beta_0\f$ along with the radial
+electric scaling. These factors approximate evolution of the bunch shape
+using its dimensions. Shape changes at fixed dimensions can change the
+self-field while leaving the size factors at unity.
+
+The <a href="https://www.desy.de/~mpyflo/Astra_manual/Astra-Manual_V3.2.pdf#page=18">ASTRA V3.2 refresh criteria</a>
+call for a fresh solve if either electric factor leaves
+\f$[1-\mathrm{Max\_scale},1+\mathrm{Max\_scale}]\f$, or if the step
+allowed by extrapolating the factors drops below \c H_min. The parameter
+\c Max_count limits the number of scaling steps between solves. During
+cathode emission the manual specifies full field updates at each \c H_min
+step.
+
+The lab electric amplitude check in \c REUSE_TOL corresponds to ASTRA's
+\c Max_scale, and the consecutive reuse limit \c REUSE_MAXSTEPS corresponds
+to \c Max_count. OPALX obtains its amplitude factors by differentiating the
+affinely rescaled potential and applying the current boost as described in
+\ref rz_reuse_opalx. It also checks the rest-frame aspect ratio, coarse charge
+profile and mapped mesh support, and applies the elapsed-time limit
+\c REUSE_MAXTIME. These checks can request a fresh solve at the current
+collective update. Tracking time steps follow the tracker schedule.
+
+The <a href="https://www.desy.de/~mpyflo/Astra_manual/Astra-Manual_V3.2.pdf#page=15">ASTRA emission model, §4.4.4</a>
+scales the field with charge between full emission solves. In the inspected
+ASTRA 4.0 Apple Silicon build, for a pending birth with signed charge
+\f$\Delta Q\f$, the enabled \c q_scale_ path multiplies the cached radial
+and longitudinal electric amplitudes by
+\f$(Q_{\mathrm{old}}+\Delta Q)/Q_{\mathrm{old}}\f$ when the previous
+emitted charge \f$Q_{\mathrm{old}}\f$ is nonzero. OPALX accounts for the
+birth through its position-dependent, duration-weighted charge assignment
+in \ref rz_emission.
+
+\section rz_parallel Parallel layout and cost
+
+The run selects one \ref opalx::spacecharge::AxisymmetricRZAlgorithm from
+the existing space-charge factory. The algorithm borrows the tracker
+particle container and owns its field buffers and
+\ref opalx::spacecharge::AnnularPoissonSolver. IPPL partitions target rows
+into longitudinal slabs. Each MPI rank retains its existing local particles.
+The bounds and boost use global reductions. On a fresh solve, each rank
+deposits its charges into a complete annular charge buffer and sums that
+buffer with \c MPI_Allreduce through the IPPL communicator.
+
+Each rank then computes its target rows and surrounding stencil values from
+the shared charge grid. Kokkos executes deposition, kernel construction,
+potential summation, differentiation, and particle gather in the default
+execution space. The MPI charge reduction uses a host mirror. Each rank
+copies its slab fields to the host, packs the three lab components, and
+uses \c MPI_Allgatherv to distribute the slabs. The gathered field returns to
+the execution space for interpolation at rank-local particle positions.
+In a single-rank run the algorithm copies the local field slab directly.
+These host transfers are part of the current implementation.
+
+For a slab of \f$n_z\f$ target rows, direct summation costs
+\f$\mathcal O((N_r+1)(n_z+2)N_rN_z)\f$. The extra radius and rows support
+the centred stencils. Each rank caches \f$\mathcal O(N_r^2N_z)\f$ Green
+values. Changes to mesh dimensions or spacings rebuild the real cache and
+invalidate the image cache. A change in the signed plane offset rebuilds
+the image cache. Each fresh solve evaluates the potential sum even when the
+kernel cache remains valid. Reuse uses small MPI reductions for global bounds,
+moments, and the coarse profile, then gathers from the replicated cached field
+grid. Parallel atomics and MPI reductions preserve the assignment sum to
+floating-point accuracy. Their accumulation
+order can change the last bits when execution or rank layout changes.
+
+\section rz_checks Verification and numerical scope
+
+\c TestAnnularPoissonSolver checks interior fields against the uniformly
+charged sphere on two mesh aspect ratios. It also checks cathode image signs
+and parity, and compares a target slab with the corresponding rows from a
+full solve. \c TestAxisymmetricRZIntegration exercises the factory,
+particle ownership, charge scaling, and staggered emission on one and
+multiple MPI ranks. \c TestSpaceChargeConfig checks the solver input and
+cathode configuration.
+
+For a new injector, refine \c NR and \c NZ along with the time step and
+macroparticle population. A change in \c MIN_GRID changes the length scale
+resolved during emission. Finite-cell quadrature, the particle assignment
+and gather, centred gradients, and the single-boost approximation each
+affect the resolved fields. Charge assignment conservation concerns the sum
+of deposited charge. Field convergence, particle self-force, and momentum
+or energy conservation require separate checks.
+
+With field reuse enabled, compare the fields and Lorentz force against fresh
+solves on the same particle states, then compare end-to-end beam sizes, energy
+spread, and normalized emittance. The reuse tolerance bounds changes in the
+cache criteria. An observable's error depends on the evolution of the bunch
+and may require a tighter tolerance or shorter reuse interval.
+
+See the input example and parameter descriptions in the
+\ref src/SpaceCharge/AxisymmetricRZ "solver directory" for the deck syntax.
+*/
+
+/**
+\dir src/SpaceCharge/AxisymmetricRZ
+\brief Input and implementation of the axisymmetric space-charge solver.
+*/

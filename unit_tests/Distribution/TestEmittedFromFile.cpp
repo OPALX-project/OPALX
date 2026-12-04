@@ -196,6 +196,23 @@ TEST_F(EmittedFromFileTest, EmitsSortedRecordsWithFractionalDtAndHalfStepDrift) 
     EXPECT_EQ(globalParticleCount(), static_cast<size_t>(3));
 }
 
+TEST_F(EmittedFromFileTest, ZeroRemainingTimePreservesPhysicalPosition) {
+    allocate(4);
+    pc->createParticles(1);
+    const Vector_t<double, 3> birthPosition(1.0e-3, 2.0e-3, 0.0);
+    pc->R  = birthPosition;
+    pc->dt = 0.0;
+
+    pc->switchToUnitlessPositions();
+    pc->switchOffUnitlessPositions();
+
+    const auto positions =
+            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        EXPECT_DOUBLE_EQ(positions(0)[axis], birthPosition[axis]);
+    }
+}
+
 TEST_F(EmittedFromFileTest, EmittedParticlesGetBeamPolarization) {
     pc = makeContainer(/*spin=*/true);
     writeCountHeaderDump();

@@ -4,6 +4,7 @@
 
 #include "PartBunch/PartBunch.h"
 #include "SpaceCharge/Analytic3D/CoastingKvAlgorithm.h"
+#include "SpaceCharge/AxisymmetricRZ/AxisymmetricRZAlgorithm.h"
 #include "SpaceCharge/CartesianPIC3D/CartesianPIC3DAlgorithm.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
 #include "Utilities/OpalException.h"
@@ -33,7 +34,7 @@ namespace opalx::spacecharge {
         // dispatch instead: if there are more backends in the future, we could come back to
         // std::visit and try to debug it properly.
         static_assert(
-                std::variant_size_v<SpaceChargeConfig> == 3, "Add construction for this algorithm");
+                std::variant_size_v<SpaceChargeConfig> == 4, "Add construction for this algorithm");
         std::unique_ptr<SpaceChargeAlgorithm> algorithm;
         if (auto* selected = std::get_if<CartesianPIC3DConfig>(&config)) {
             if (selected->backend == PoissonSolverType::ConjugateGradient) {
@@ -49,6 +50,12 @@ namespace opalx::spacecharge {
         } else if (const auto* kv = std::get_if<CoastingKvConfig>(&config)) {
             if (particles.size() != 1) throw OpalException("KV", "Requires exactly one container.");
             algorithm = std::make_unique<CoastingKvAlgorithm>(*kv, *particles.front());
+        } else if (auto* rz = std::get_if<AxisymmetricRZConfig>(&config)) {
+            if (particles.size() != 1) {
+                throw OpalException("AXISYMMETRIC", "Requires exactly one particle container.");
+            }
+            algorithm =
+                    std::make_unique<AxisymmetricRZAlgorithm>(std::move(*rz), *particles.front());
         } else {
             algorithm = std::make_unique<FFT2D5Algorithm>(
                     std::get<FFT2D5Config>(std::move(config)), particles, bunchState);
