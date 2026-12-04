@@ -277,7 +277,8 @@ namespace {
         createParticlesInContainer(0, n0, 0.1, 0.5);
         createParticlesInContainer(1, n1, 0.2, 0.6);
 
-        EXPECT_EQ(bunch->getTotalNumAllContainers(), n0 + n1);
+        const size_t globalCount = (n0 + n1) * static_cast<size_t>(ippl::Comm->size());
+        EXPECT_EQ(bunch->getTotalNumAllContainers(), globalCount);
     }
 
     TEST_F(MultiContainerPartBunchTest, SpaceChargeFactoryConstructsConfiguredCartesianAlgorithm) {

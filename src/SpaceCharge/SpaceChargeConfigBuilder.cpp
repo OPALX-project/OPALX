@@ -356,7 +356,8 @@ namespace opalx::spacecharge {
                 throw OpalException(
                         "buildSpaceChargeConfig", "Only FFT2D5MODEL=ORIGINAL is supported.");
             }
-            if (ippl::Comm->size() > 1 && !grid.decomposition[2]) {
+            // Asks IPPL for the rank count only without PARFFTZ, so the default needs no MPI.
+            if (!grid.decomposition[2] && ippl::Comm->size() > 1) {
                 throw OpalException(
                         "buildSpaceChargeConfig", "Multiple FFT2D5 ranks require PARFFTZ=TRUE.");
             }
@@ -393,7 +394,9 @@ namespace opalx::spacecharge {
             values.closedRing            = fieldSolver.getClosedRing();
             values.scatterLongitudinally = fieldSolver.getScatterLongitudinally();
             values.referencePathFile     = resolveReferencePath(fieldSolver);
-            SpaceChargeConfig config     = std::move(values);
+            // Without --2D5BatchSize the option is 0 and the default batch applies.
+            if (Options::fft2d5BatchSize > 0) values.sliceBatchSize = Options::fft2d5BatchSize;
+            SpaceChargeConfig config = std::move(values);
             validateSpaceChargeConfig(config);
             return config;
         }

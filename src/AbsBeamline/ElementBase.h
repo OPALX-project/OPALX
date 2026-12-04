@@ -446,6 +446,13 @@ public:
      */
     virtual size_t markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc);
 
+    /** Mark using element-local positions computed in registers from the source frame.
+     * Null transform means positions are already local. Particle R/P/E/B and spin are
+     * read-only; only InvalidMask is updated. Specialized apertures override this overload
+     * as well as retaining the legacy one-argument entry point. */
+    virtual size_t markOutsideAperture(
+            const std::shared_ptr<ParticleContainer_t>& pc, const CoordinateSystemTrafo* toLocal);
+
     // Design energy for elements such as RF-cavities
     virtual double getDesignEnergy() const;
     virtual void setDesignEnergy(const double& energy, bool changeable = true);

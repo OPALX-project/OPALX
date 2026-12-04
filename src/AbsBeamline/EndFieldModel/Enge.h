@@ -53,7 +53,9 @@ namespace endfieldmodel {
      */
 
     /** Workspace for orders 0..max_derivative, including both endpoints.
-     * Only the requested prefix is written/read during evaluation.
+     * Only the requested prefix is written/read during evaluation. getEnge
+     * uses hNVec/gNVec as Taylor-series scratch and returns derivatives in enge.
+     * Call setupWorkspace before using the separate legacy gN helper.
      */
     struct EngeWorkspace {
         static constexpr int max_derivative = 12;
@@ -194,8 +196,10 @@ namespace endfieldmodel {
         }
 
         /** Returns the value of the Enge function or its \f$n^{th}\f$ derivative.
-         *
-         *  Please call setEngeDiffIndices(n) before calling if n > max_index
+         * Computes the complete prefix in ws.enge using general polynomial,
+         * exponential and reciprocal Taylor recurrences, for orders 0..12.
+         * Arbitrary coefficient arrays are supported; no field-map-specific
+         * specialization, interpolation or derivative-table lookup is used.
          */
         static KOKKOS_INLINE_FUNCTION double getEnge(
                 const EngeConfig& config, double x, int n, EngeWorkspace& ws);

@@ -1,0 +1,12 @@
+component,parent,s_per_nominal_turn
+Fringe derivatives,External,61.21364194726668
+External-field frame transforms,External,43.0383420904724
+Probe particle kernels,Diagnostics,31.678779679975964
+Forward + inverse FFT stages,2D5,25.727008952222903
+Aperture predicates incl. transform,Apertures,24.615051786688394
+Field candidate selection,External,23.18310694761877
+Other FFA coordinate / field work,External,21.128786083523362
+First path projection,2D5,17.13533991780518
+Charge scatter,2D5,10.783584598133231
+Retained electric-grid clear,2D5,7.195722808620802
+FFT source packing,2D5,7.129325366362268

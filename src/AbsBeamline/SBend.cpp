@@ -116,6 +116,11 @@ bool SBend::applyToReferenceParticle(
 }
 
 size_t SBend::markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc) {
+    return markOutsideAperture(pc, nullptr);
+}
+
+size_t SBend::markOutsideAperture(
+        const std::shared_ptr<ParticleContainer_t>& pc, const CoordinateSystemTrafo* toLocal) {
     if (!pc || !getFlagDeleteOnTransverseExit()) {
         return 0;
     }
@@ -135,17 +140,28 @@ size_t SBend::markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc
     const double zBegin = 0.0;
     const double zEnd   = bodyLength;
 
-    auto Rview   = pc->R.getView();
-    auto invalid = pc->InvalidMask.getView();
+    // Capture values, never the host transform pointer, in the device kernel.
+    const CoordinateSystemTrafo identity;
+    const auto& frame    = toLocal ? *toLocal : identity;
+    const bool transform = toLocal != nullptr;
+    const auto origin    = frame.getOrigin();
+    const auto rotation  = frame.getRotationMatrix();
+    auto Rview           = pc->R.getView();
+    auto invalid         = pc->InvalidMask.getView();
 
     size_t localMarked = 0;
     Kokkos::parallel_reduce(
             "SBend::markOutsideAperture", nLocal,
             KOKKOS_LAMBDA(const size_t i, size_t& count) {
+                Vector_t<double, 3> position = Rview(i);
+                if (transform) {
+                    const Vector_t<double, 3> delta = position - origin;
+                    position                        = prod_vector(rotation, delta);
+                }
                 // Convert (x,y,z) -> (x,y,arc s): the z-window and the aperture
                 // are measured relative to the design orbit, matching isInside.
                 const Vector_t<double, 3> arc =
-                        GeometryHelper::toBendArcCoords(Rview(i), curvature, bodyLength);
+                        GeometryHelper::toBendArcCoords(position, curvature, bodyLength);
 
                 const bool inZ = arc(2) >= zBegin && arc(2) < zEnd;
                 const bool hit =

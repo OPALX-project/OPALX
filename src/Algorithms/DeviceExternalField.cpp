@@ -2,6 +2,7 @@
 #include "Algorithms/DeviceExternalField.h"
 #include <algorithm>
 #include <cmath>
+#include <typeinfo>
 #include "AbsBeamline/Multipole.h"
 #include "AbsBeamline/RBend.h"
 #include "AbsBeamline/SBend.h"
@@ -9,6 +10,27 @@
 #include "AbsBeamline/VariableRFCavity.h"
 #include "Elements/OpalBeamline.h"
 #include "Utilities/OpalException.h"
+
+bool device_external::applyInBunchFrame(
+        ElementBase& element, const std::shared_ptr<ParticleContainer_t>& pc,
+        const CoordinateSystemTrafo& toLocal) {
+    // Exact dynamic types prevent bypassing a subclass's virtual apply contract.
+    if (typeid(element) == typeid(ScalingFFAMagnet)) {
+        const auto& magnet = static_cast<const ScalingFFAMagnet&>(element);
+        const auto config  = magnet.getConfig();
+        if (config.Bz_m != 0.)
+            scaling_ffa_detail::FieldEvaluator::evaluate(
+                    config, magnet.getEndField(), pc->R.getView(), pc->B.getView(), true,
+                    &pc->externalFieldScratch(), &toLocal);
+        return true;
+    }
+    if (typeid(element) == typeid(VariableRFCavity)) {
+        variable_rf_detail::FieldEvaluator::apply(
+                static_cast<const VariableRFCavity&>(element), pc, &toLocal);
+        return true;
+    }
+    return false;
+}
 
 std::vector<std::shared_ptr<ElementBase>> device_external::orderedCandidates(
         OpalBeamline& beamline, const std::set<std::shared_ptr<ElementBase>>& candidates) {

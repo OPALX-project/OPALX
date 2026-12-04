@@ -128,6 +128,8 @@ namespace opalx::spacecharge {
         bool closedRing                                   = false;
         bool scatterLongitudinally                        = true;
         std::string referencePathFile;
+        /// Transverse slices per batched FFT, at least one (command line --2D5BatchSize).
+        int sliceBatchSize = 64;
     };
 
     /** Linear transverse RMS closure for an infinite uniform coasting ellipse.

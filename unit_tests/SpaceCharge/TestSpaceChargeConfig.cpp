@@ -15,8 +15,9 @@
  *
  * `SpaceChargeConfigBuilderTest` starts from parsed `FIELDSOLVER` and `EMISSIONSOURCE` commands:
  * the P3M shifted source plane, the choice between `RCUT` and `RCUT_CELLS` (by default a
- * mesh-tied cutoff of two cells), early rejection of `TYPE=CG` and of invalid mesh sizes, and
- * leaving compatibility checks to the validation step.
+ * mesh-tied cutoff of two cells), early rejection of `TYPE=CG` and of invalid mesh sizes,
+ * leaving compatibility checks to the validation step, and the FFT2D5 slice batch taken from
+ * `--2D5BatchSize`.
  *
  * The tests use configuration structs and command objects only; no particles or fields are
  * created.
@@ -35,6 +36,7 @@
 #include "Structure/EmissionSource.h"
 #include "Structure/FieldSolverCmd.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/Options.h"
 
 namespace opalx::spacecharge {
     namespace {
@@ -441,6 +443,31 @@ namespace opalx::spacecharge {
                   double(std::numeric_limits<int>::max()) + 1.0}) {
                 command.setNX(value);
                 EXPECT_THROW((void)buildSpaceChargeConfig(command, {}), OpalException);
+            }
+        }
+
+        TEST(SpaceChargeConfigBuilderTest, TakesFFT2D5SliceBatchFromCommandLineOption) {
+            TestableFieldSolverCmd command;
+            command.setType("FFT2D5");
+            command.setNX(8);
+            command.setNY(8);
+            command.setNZ(8);
+            command.setRefPathFileName("design-path.dat");
+            const int previous = Options::fft2d5BatchSize;
+            // 0 means --2D5BatchSize was not given.
+            for (const auto& [option, expected] :
+                 {std::pair{0, 64}, std::pair{1, 1}, std::pair{8, 8}}) {
+                Options::fft2d5BatchSize = option;
+                const auto config = std::get<FFT2D5Config>(buildSpaceChargeConfig(command, {}));
+                EXPECT_EQ(config.sliceBatchSize, expected) << "option " << option;
+                EXPECT_EQ(config.referencePathFile, "design-path.dat");
+            }
+            Options::fft2d5BatchSize = previous;
+
+            FFT2D5Config invalid;
+            for (const int batch : {-1, 0}) {
+                invalid.sliceBatchSize = batch;
+                EXPECT_THROW(validateSpaceChargeConfig(SpaceChargeConfig(invalid)), OpalException);
             }
         }
 

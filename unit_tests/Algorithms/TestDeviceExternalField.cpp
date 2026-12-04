@@ -9,6 +9,8 @@
 #include "Algorithms/DeviceExternalField.h"
 #include "Algorithms/ExternalFieldRayTracker.h"
 #include "Algorithms/PartData.h"
+#include "Algorithms/PolynomialTimeDependence.h"
+#include "Attributes/Attributes.h"
 #include "BeamlineCore/ConstantFocusingRep.h"
 #include "BeamlineCore/DriftRep.h"
 #include "BeamlineCore/MarkerRep.h"
@@ -60,6 +62,220 @@ protected:
         ippl::finalize();
     }
 };
+
+namespace {
+    // Non-axis-aligned placement, misalignment and moving bunch frame. The
+    // evaluator receives their ordinary composition, with no lattice assumptions.
+    CoordinateSystemTrafo fieldTestFrame() {
+        const double s = std::sin(.31) / std::sqrt(14.);
+        const CoordinateSystemTrafo placed(
+                Vector(.7, -.4, 1.2), Quaternion(std::cos(.31), s, 2 * s, 3 * s));
+        const CoordinateSystemTrafo misaligned(
+                Vector(.001, -.002, .003), Quaternion(std::cos(.07), std::sin(.07), 0., 0.));
+        const CoordinateSystemTrafo bunch(
+                Vector(-.2, .1, .5), Quaternion(std::cos(.13), 0., 0., std::sin(.13)));
+        return misaligned * placed * bunch;
+    }
+
+    void setFieldTestParticles(
+            const std::shared_ptr<ParticleContainer_t>& pc, const std::vector<Vector>& points) {
+        auto r = pc->R.getHostMirror();
+        for (size_t i = 0; i < points.size(); ++i)
+            r(i) = points[i];
+        Kokkos::deep_copy(pc->R.getView(), r);
+        Kokkos::deep_copy(pc->P.getView(), Vector(.2, -.3, 1.1));
+        Kokkos::deep_copy(pc->E.getView(), Vector(.3, -.4, .5));
+        Kokkos::deep_copy(pc->B.getView(), Vector(-.7, .2, .6));
+        if (pc->hasSpin()) Kokkos::deep_copy(pc->Pol.getView(), Vector(.3, .4, .2));
+    }
+
+    void expectUnmoved(
+            const std::shared_ptr<ParticleContainer_t>& pc, const std::vector<Vector>& points) {
+        const auto r = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+        const auto p = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
+        const auto pol =
+                Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->Pol.getView());
+        for (size_t i = 0; i < points.size(); ++i)
+            for (unsigned d = 0; d < 3; ++d) {
+                EXPECT_EQ(r(i)(d), points[i](d));
+                EXPECT_EQ(p(i)(d), Vector(.2, -.3, 1.1)(d));
+                if (pc->hasSpin()) EXPECT_EQ(pol(i)(d), Vector(.3, .4, .2)(d));
+            }
+    }
+
+    struct OverriddenFFA : ScalingFFAMagnet {
+        OverriddenFFA() : ScalingFFAMagnet("overridden") {}
+        void apply(const std::shared_ptr<ParticleContainer_t>&) override {}
+    };
+    struct OverriddenRF : VariableRFCavity {
+        OverriddenRF() : VariableRFCavity("overridden") {}
+        void apply(const std::shared_ptr<ParticleContainer_t>&) override {}
+    };
+}  // namespace
+
+TEST_F(DeviceExternalFieldTest, FramedFFAMatchesRoundTripsForGeneralModelsOrdersAndEmptyRanks) {
+    Beam beam;
+    Attributes::setRealArray(*beam.findAttribute("POLARIZATION"), {.3, .4, .2});
+    PartBunch_t bunch(
+            {1.}, {1.}, {&beam}, {0}, 1., "LF2", opalx::spacecharge::CartesianDomainConfig3D{});
+    const auto pc = bunch.getParticleContainer();
+    ASSERT_TRUE(pc->hasSpin());
+    const auto frame    = fieldTestFrame();
+    const double radius = 3.7;
+    std::vector<Vector> points;
+    // Empty odd ranks exercise local ownership without skipping collective setup.
+    if (ippl::Comm->rank() % 2 == 0)
+        for (double phi : {-.26, -.1, .04, .2, .31})
+            for (double y : {-.16, -.002, 0., .003, .16})
+                points.push_back(frame.transformFrom(
+                        Vector(radius * (std::cos(phi) - 1), y, radius * std::sin(phi))));
+    pc->createParticles(points.size());
+    const std::vector<std::shared_ptr<endfieldmodel::EndFieldModel>> models{
+            std::make_shared<endfieldmodel::Tanh>(.08, .035, 20),
+            std::make_shared<endfieldmodel::Enge>(
+                    std::vector<double>{.23, .87, -.12, .041}, .08, .035),
+            std::make_shared<endfieldmodel::AsymmetricEnge>(
+                    std::vector<double>{-.19, .67, .08}, .09, .04,
+                    std::vector<double>{.31, 1.17, -.09, .02}, .07, .03)};
+    for (double sign : {1., -1.}) {
+        ScalingFFAMagnet magnet("general-frame");
+        magnet.setR0(sign * radius);
+        magnet.setRMin(2.9);
+        magnet.setRMax(4.6);
+        magnet.setVerticalExtent(.15);
+        magnet.setAzimuthalExtent(.25);
+        magnet.setPhiStart(.03);
+        magnet.setTanDelta(.47);
+        magnet.setFieldIndex(5.3);
+        magnet.setDipoleConstant(-.61);
+        for (const auto& model : models) {
+            magnet.setEndField(model);
+            for (size_t order = 0; order <= 12; ++order) {
+                SCOPED_TRACE(::testing::Message() << "sign " << sign << " order " << order);
+                magnet.setMaxOrder(order);
+                magnet.initialise();
+                setFieldTestParticles(pc, points);
+                pc->transformBunch(frame);
+                magnet.apply(pc);
+                pc->transformBunch(frame.inverted());
+                const auto legacy =
+                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+                setFieldTestParticles(pc, points);
+                ASSERT_TRUE(device_external::applyInBunchFrame(magnet, pc, frame));
+                expectUnmoved(pc, points);
+                const auto b =
+                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+                const auto e =
+                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
+                for (size_t i = 0; i < points.size(); ++i) {
+                    Vector local(0.);
+                    magnet.getFieldValue(frame.transformTo(points[i]), local);
+                    const Vector expected = Vector(-.7, .2, .6) + frame.rotateFrom(local);
+                    for (unsigned d = 0; d < 3; ++d) {
+                        EXPECT_NEAR(
+                                b(i)(d), legacy(i)(d), 2e-13 * std::max(1., std::abs(expected(d))));
+                        EXPECT_NEAR(
+                                b(i)(d), expected(d), 2e-13 * std::max(1., std::abs(expected(d))));
+                        EXPECT_DOUBLE_EQ(e(i)(d), Vector(.3, -.4, .5)(d));
+                    }
+                }
+            }
+        }
+        magnet.setDipoleConstant(0.);
+        setFieldTestParticles(pc, points);
+        ASSERT_TRUE(device_external::applyInBunchFrame(magnet, pc, frame));
+        const auto b = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+        expectUnmoved(pc, points);
+        for (size_t i = 0; i < points.size(); ++i)
+            for (unsigned d = 0; d < 3; ++d)
+                EXPECT_DOUBLE_EQ(b(i)(d), Vector(-.7, .2, .6)(d));
+    }
+}
+
+TEST_F(DeviceExternalFieldTest, FramedRFAccumulatesInOrderAtMidpointWithExactNativeSupport) {
+    Beam beam;
+    Attributes::setRealArray(*beam.findAttribute("POLARIZATION"), {.3, .4, .2});
+    PartBunch_t bunch(
+            {1.}, {1.}, {&beam}, {0}, 1., "LF2", opalx::spacecharge::CartesianDomainConfig3D{});
+    bunch.setT(2.1e-9);
+    bunch.setdT(1.3e-9);
+    const auto pc = bunch.getParticleContainer();
+    const std::vector<Vector> local{Vector(0., 0., 0.),         Vector(0., 0., .2),
+                                    Vector(.1, .05, .1),        Vector(-.1, -.05, .1),
+                                    Vector(.10000001, 0., .1),  Vector(0., -.05000001, .1),
+                                    Vector(0., 0., -.00000001), Vector(.01, -.02, .04)};
+    const size_t count = ippl::Comm->rank() % 2 == 0 ? local.size() : 0;
+    pc->createParticles(count);
+    VariableRFCavity cavity("framed-rf");
+    cavity.setLength(.2);
+    cavity.setWidth(.2);
+    cavity.setHeight(.1);
+    cavity.setAmplitudeModel(
+            std::make_shared<PolynomialTimeDependence>(std::vector<double>{.7, 1e6}));
+    cavity.setFrequencyModel(
+            std::make_shared<PolynomialTimeDependence>(std::vector<double>{3.1, 2e7}));
+    cavity.setPhaseModel(
+            std::make_shared<PolynomialTimeDependence>(std::vector<double>{.31, -1e7}));
+    cavity.initialise(&bunch);
+    for (const auto& frame : {CoordinateSystemTrafo(), fieldTestFrame()}) {
+        std::vector<Vector> points;
+        for (size_t i = 0; i < count; ++i)
+            points.push_back(frame.transformFrom(local[i]));
+        setFieldTestParticles(pc, points);
+        // Repeated, overlapping occurrences preserve ordered additive fields.
+        for (int occurrence = 0; occurrence < 3; ++occurrence) {
+            pc->transformBunch(frame);
+            cavity.apply(pc);
+            pc->transformBunch(frame.inverted());
+        }
+        const auto legacy =
+                Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
+        setFieldTestParticles(pc, points);
+        for (int occurrence = 0; occurrence < 3; ++occurrence)
+            ASSERT_TRUE(device_external::applyInBunchFrame(cavity, pc, frame));
+        expectUnmoved(pc, points);
+        const auto e = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
+        const auto b = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+        for (size_t i = 0; i < points.size(); ++i) {
+            Vector contribution(0.), ignored(0.);
+            cavity.apply(
+                    frame.transformTo(points[i]), Vector(0.), bunch.getT() + .5 * bunch.getdT(),
+                    contribution, ignored);
+            const Vector expected = Vector(.3, -.4, .5) + 3. * frame.rotateFrom(contribution);
+            for (unsigned d = 0; d < 3; ++d) {
+                EXPECT_NEAR(e(i)(d), expected(d), 2e-13 * std::max(1., std::abs(expected(d))));
+                // Boundary points are checked against the native scalar formula:
+                // repeated legacy position round trips can move a point across a face.
+                if (i >= 4)
+                    EXPECT_NEAR(e(i)(d), legacy(i)(d), 2e-13 * std::max(1., std::abs(expected(d))));
+                EXPECT_DOUBLE_EQ(b(i)(d), Vector(-.7, .2, .6)(d));
+            }
+        }
+    }
+}
+
+TEST_F(DeviceExternalFieldTest, UnsupportedFieldCapabilityLeavesAllParticleStateUntouched) {
+    Beam beam;
+    Attributes::setRealArray(*beam.findAttribute("POLARIZATION"), {.3, .4, .2});
+    PartBunch_t bunch(
+            {1.}, {1.}, {&beam}, {0}, 1., "LF2", opalx::spacecharge::CartesianDomainConfig3D{});
+    const auto pc = bunch.getParticleContainer();
+    const std::vector<Vector> points{Vector(.1, .2, .3)};
+    pc->createParticles(points.size());
+    setFieldTestParticles(pc, points);
+    OverriddenFFA customFFA;
+    OverriddenRF customRF;
+    MultipoleRep other("other-model");
+    for (auto* element : std::vector<ElementBase*>{&customFFA, &customRF, &other})
+        EXPECT_FALSE(device_external::applyInBunchFrame(*element, pc, fieldTestFrame()));
+    expectUnmoved(pc, points);
+    const auto e = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
+    const auto b = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+    for (unsigned d = 0; d < 3; ++d) {
+        EXPECT_DOUBLE_EQ(e(0)(d), Vector(.3, -.4, .5)(d));
+        EXPECT_DOUBLE_EQ(b(0)(d), Vector(-.7, .2, .6)(d));
+    }
+}
 
 TEST_F(DeviceExternalFieldTest, OrderedCandidatesPreserveOccurrencesAndRejectUnknowns) {
     Beam beam;

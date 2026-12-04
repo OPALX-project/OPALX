@@ -65,7 +65,8 @@ public:
     void setDriftReference(double minor, double major);
 
     /** Build display geometry without changing the element or tracking aperture.
-     * SBENDs without a finite aperture use the representative support size, or
+     * SBENDs, RF cavities and traveling-wave elements without a finite aperture
+     * use the representative support size, or
      * 0.05 m transverse half-sizes when no representative support is available.
      */
     void add(const ElementBase& element);

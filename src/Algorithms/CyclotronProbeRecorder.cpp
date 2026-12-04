@@ -13,6 +13,7 @@
 #include "PartBunch/ParticleContainer.hpp"
 #include "Structure/LossDataSink.h"
 #include "Utilities/Options.h"
+#include "Utilities/TrackingTiming.h"
 
 namespace {
     void validateGeometry(const CyclotronProbeRecorder::Config& config) {
@@ -133,7 +134,9 @@ void CyclotronProbeRecorder::observe(
         const auto states  = pc->probeHistory(j).getView();
         const auto hits    = hits_m;
         const auto count   = count_m;
+        tracking_timing::Region profile(tracking_timing::Stage::ProbeReset);
         Kokkos::deep_copy(count, std::size_t(0));
+        profile.switchTo(tracking_timing::Stage::ProbeKernel);
         int invalid = 0;
         Kokkos::parallel_reduce(
                 "PROBE accepted endpoints", pc->getLocalNum(),
@@ -156,12 +159,15 @@ void CyclotronProbeRecorder::observe(
                         ++errors;
                 },
                 invalid);
+        profile.switchTo(tracking_timing::Stage::ProbeValidate);
         MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, ippl::Comm->getCommunicator());
         if (invalid)
             throw std::runtime_error("PROBE encountered invalid or decreasing-time endpoint");
+        profile.switchTo(tracking_timing::Stage::ProbeCopy);
         const auto n    = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), count)();
         const auto host = Kokkos::create_mirror_view_and_copy(
                 Kokkos::HostSpace(), Kokkos::subview(hits, std::make_pair(std::size_t(0), n)));
+        profile.switchTo(tracking_timing::Stage::ProbeRecords);
         for (std::size_t i = 0; i < n; ++i) {
             const auto& hit = host(i);
             const auto& e   = hit.sample.crossing;
