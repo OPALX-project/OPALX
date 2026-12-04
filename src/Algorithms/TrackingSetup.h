@@ -55,7 +55,11 @@ struct TrackingSetup {
     /// distribution; an empty entry uses the bunch mean.
     std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta;
 
-    std::vector<BeamStop> beamStops;  ///< Per container: ZSTOP plane, UNTILMAXSTEPS.
+    std::vector<BeamStop> beamStops;  ///< Per container: ZSTOP plane, TURNS, UNTILMAXSTEPS.
+
+    /// The tracked line is a RING: the reference particles count their passes through their
+    /// launch planes (BunchReference::setLaunchPlanes()).
+    bool closedLine = false;
 
     /// Name of the integration scheme of the particle part of a step (makeNumericalIntegrator()).
     std::string timeIntegrator = "BORIS";

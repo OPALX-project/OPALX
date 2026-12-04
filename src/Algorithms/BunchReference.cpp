@@ -19,6 +19,8 @@
 #include "Utilities/OpalException.h"
 #include "Utilities/Util.h"
 
+#include <algorithm>
+#include <functional>
 #include <utility>
 
 extern Inform* gmsg;
@@ -39,12 +41,14 @@ track_reference::FieldEvaluator track_reference::beamlineFields(
 
 BunchReference::BunchReference(
         PartBunch_t& bunch, OpalBeamline& beamline, const NumericalIntegrator& scheme,
-        std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta, int autoPhase)
+        std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta, int autoPhase,
+        bool closedLine)
     : bunch_m(bunch),
       beamline_m(beamline),
       scheme_m(scheme),
       beamReferenceMomenta_m(std::move(beamReferenceMomenta)),
       autoPhase_m(autoPhase),
+      closedLine_m(closedLine),
       referencePassTimer_m(IpplTimings::getTimer("ReferencePass")) {}
 
 void BunchReference::setInitialPoses(const EmittingSamplers& emittingSamplers) {
@@ -200,6 +204,20 @@ bool BunchReference::findStartPositions(
     return true;
 }
 
+void BunchReference::setLaunchPlanes() {
+    launchPlanes_m.clear();
+    if (!closedLine_m) return;
+    const size_t n = bunch_m.getNumParticleContainers();
+    launchPlanes_m.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        const auto pc = bunch_m.getParticleContainer(i);
+        if (!pc || bunch_m.isFollower(i)) {
+            continue;  // a decay daughter container copies its root's turn count
+        }
+        launchPlanes_m[i].emplace(pc->getRefPartR(), pc->getRefPartP());
+    }
+}
+
 void BunchReference::tracePrimary(const StepSizeConfig& stepSizes, double minTimeStep) {
     Inform m("BunchReference::tracePrimary");
 
@@ -241,7 +259,8 @@ void BunchReference::tracePrimary(const StepSizeConfig& stepSizes, double minTim
         start.momentum   = pc->getRefPartP();
         start.time       = bunch_m.getT();
         start.pathLength = pc->get_sPos();
-        tracer.execute(start, -rmin(2));
+        tracer.execute(
+                start, -rmin(2), ci < launchPlanes_m.size() ? launchPlanes_m[ci] : std::nullopt);
         break;  // only the primary beam
     }
     m << level4 << "Reference pass done." << endl;
@@ -264,6 +283,50 @@ void BunchReference::advance() {
         m << level4 << "Current path length (container " << i << ") is " << pc->get_sPos() << "."
           << endl;
     }
+}
+
+double BunchReference::stepToLaunchPlane(
+        const double dt, const std::optional<unsigned long long> turns) const {
+    if (!turns || launchPlanes_m.empty() || !launchPlanes_m[0] || !(dt > 0)) return dt;
+    const auto pc = bunch_m.getParticleContainer(0);
+    if (!pc || pc->getTurns() + 1 != *turns) return dt;
+
+    // The last turn: from here on every rank ends in the reduction below.
+    constexpr double landingTolerance         = 1e-12;  // m
+    const track_reference::LaunchPlane& plane = *launchPlanes_m[0];
+    const double time                         = bunch_m.getT();
+    const double behind                       = plane.distance(pc->getRefPartR());
+    double step                               = dt;
+    // advance() moves the reference only while referenceMoves(0) and the bunch time after the
+    // step is positive; the step can pass the plane only if it starts behind it, within c * dt.
+    if (bunch_m.referenceMoves(0) && time + dt > 0 && behind < 0 && -behind <= Physics::c * dt) {
+        // The reference after a step of length h, with the arguments updateReferenceParticles()
+        // uses once the time step is h and PartBunch::incrementT() has added it to the time.
+        const auto trial = [&](const double h) {
+            const double endTime = time + h;
+            return referenceStep(*pc, std::min(endTime, h), endTime, false);
+        };
+        const track_reference::State full = trial(dt);
+        double ahead                      = plane.distance(full.position);
+        if (plane.passedForward(pc->getRefPartR(), full.position, full.momentum)
+            && ahead > landingTolerance) {
+            // Halve the bracket (shorter, step]: a step of length shorter ends behind the plane,
+            // one of length step on or ahead of it.
+            double shorter = 0.0;
+            for (int i = 0; i < 64 && ahead > landingTolerance; ++i) {
+                const double h        = 0.5 * (shorter + step);
+                const double distance = time + h > 0 ? plane.distance(trial(h).position) : behind;
+                if (distance >= 0) {
+                    step  = h;
+                    ahead = distance;
+                } else {
+                    shorter = h;
+                }
+            }
+        }
+    }
+    ippl::Comm->allreduce(step, 1, std::less<double>());
+    return step;
 }
 
 void BunchReference::copyFollowers() {
@@ -294,18 +357,30 @@ void BunchReference::updateReferenceParticles() {
         if (!pcPtr) {
             continue;
         }
-        auto& pc                = *pcPtr;
-        const PartData& refKick = pc.requireReference("BunchReference::updateReferenceParticles");
-        const auto end          = scheme_m.advanceReference(
-                {pc.getRefPartR(), pc.getRefPartP()}, dt, bunch_m.getT(), refKick.getM(),
-                refKick.getQ(), track_reference::beamlineFields(beamline_m, true));
+        auto& pc                         = *pcPtr;
+        const Vector_t<double, 3> before = pc.getRefPartR();
+        const auto end                   = referenceStep(pc, dt, bunch_m.getT(), true);
         pc.setRefPartR(end.position);
         pc.setRefPartP(end.momentum);
         if (end.hitMaterial) {
             *gmsg << level1 << "The reference particle hit an element" << endl;
             hitElement_m = true;
         }
+        if (i < launchPlanes_m.size() && launchPlanes_m[i]
+            && launchPlanes_m[i]->passedForward(before, end.position, end.momentum)) {
+            pc.incrementTurns();
+            *gmsg << level1 << "* Beam " << i << ": reference passed its launch plane, turn "
+                  << pc.getTurns() << ", t = " << Util::getTimeString(bunch_m.getT()) << endl;
+        }
     }
+}
+
+track_reference::State BunchReference::referenceStep(
+        const ParticleContainer_t& pc, double dt, double endTime, bool diagnostics) const {
+    const PartData& refKick = pc.requireReference("BunchReference::referenceStep");
+    return scheme_m.advanceReference(
+            {pc.getRefPartR(), pc.getRefPartP()}, dt, endTime, refKick.getM(), refKick.getQ(),
+            track_reference::beamlineFields(beamline_m, diagnostics));
 }
 
 void BunchReference::updateRefToLabCSTrafo() {

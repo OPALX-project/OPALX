@@ -58,10 +58,11 @@ namespace {
 }  // namespace
 
 Line::Line()
-    : BeamSequence(
-              SIZE, "LINE",
-              "The \"LINE\" statement defines a beamline list.\n"
-              "\t<name> : line = (<list>)") {
+    : Line("LINE",
+           "The \"LINE\" statement defines a beamline list.\n"
+           "\t<name> : line = (<list>)") {}
+
+Line::Line(const char* keyword, const char* help) : BeamSequence(SIZE, keyword, help) {
     itsAttr[TYPE] = Attributes::makeString("TYPE", "Design type");
 
     itsAttr[LENGTH] = Attributes::makeReal("L", "Total length of line in m");
@@ -203,7 +204,7 @@ void Line::parse(Statement& stat) {
 }
 
 void Line::print(std::ostream& os) const {
-    os << getOpalName() << ":LINE=(";
+    os << getOpalName() << ':' << getKeyword() << "=(";
     bool seen = false;
 
     for (const Member& member : members_m) {
@@ -224,13 +225,30 @@ void Line::parseList(Statement& stat) {
     do {
         // Reversed member ?
         bool rev = stat.delimiter('-');
+        if (rev && isClosed()) {
+            throw ParseError(
+                    "Line::parseList()",
+                    "Members of a " + getKeyword() + " cannot be reflected (-NAME).");
+        }
 
         // Repetition count.
         int repeat = 1;
-        if (stat.integer(repeat)) parseDelimiter(stat, '*');
+        if (stat.integer(repeat)) {
+            if (isClosed()) {
+                throw ParseError(
+                        "Line::parseList()",
+                        "Members of a " + getKeyword() + " cannot be repeated (N*NAME).");
+            }
+            parseDelimiter(stat, '*');
+        }
 
         // List member.
         if (stat.delimiter('(')) {
+            if (isClosed()) {
+                throw ParseError(
+                        "Line::parseList()",
+                        "A " + getKeyword() + " cannot hold a list in parentheses.");
+            }
             // Anonymous sub-line is expanded immediately. Reversing it reverses the order of
             // its members and drops their own reflection.
             Line nestedLine;
@@ -260,6 +278,11 @@ void Line::parseList(Statement& stat) {
             }
 
             if (stat.delimiter('(')) {
+                if (isClosed()) {
+                    throw ParseError(
+                            "Line::parseList()",
+                            "A " + getKeyword() + " cannot hold the line macro \"" + name + "\".");
+                }
                 // Line macro: its expansion is an anonymous LINE, whose members (its #S and #E
                 // included) are copied in, in order; -NAME reflects each of them.
                 std::unique_ptr<Object> instance(obj->makeInstance(name, stat, 0));
@@ -275,6 +298,19 @@ void Line::parseList(Statement& stat) {
                     }
                 }
             } else if (dynamic_cast<Element*>(obj)) {
+                if (const auto* line = dynamic_cast<const Line*>(obj)) {
+                    if (line->isClosed()) {
+                        throw ParseError(
+                                "Line::parseList()", line->getKeyword() + " \"" + name
+                                                             + "\" cannot be a member of a line.");
+                    }
+                    if (isClosed()) {
+                        throw ParseError(
+                                "Line::parseList()", "A " + getKeyword() + " cannot hold the "
+                                                             + line->getKeyword() + " \"" + name
+                                                             + "\"; list its elements instead.");
+                    }
+                }
                 while (repeat-- > 0) {
                     members_m.push_back(Member{name, rev});
                 }

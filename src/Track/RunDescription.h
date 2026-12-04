@@ -102,6 +102,7 @@ namespace opalx::run {
         std::vector<ElementDescription> elements;
         std::array<double, 3> origin{0.0, 0.0, 0.0};          ///< Start position (m). Not written.
         std::array<double, 4> direction{1.0, 0.0, 0.0, 0.0};  ///< Start direction. Not written.
+        bool closed = false;  ///< The line is a RING: its end meets its start.
         /// The time dependences and end-field models of the input, by name; elements name them.
         std::vector<ObjectDescription> models;
     };
@@ -120,6 +121,9 @@ namespace opalx::run {
         double t0       = 0;
         std::string timeIntegrator = "BORIS";  ///< A makeNumericalIntegrator() name.
         ObjectDescription run;                 ///< Attributes of the RUN command.
+        /// RUN TURNS: the first beam stops after this many turns on a RING. Not written; it is
+        /// in the RUN attributes.
+        std::optional<double> turns;
         std::string fieldSolverType;  ///< TYPE of the RUN FIELDSOLVER, if found. Not written.
     };
 

@@ -64,7 +64,7 @@ ParallelTracker::ParallelTracker(TrackingSetup setup)
       trackFinishTimer_m(IpplTimings::getTimer("Track: finish")),
       references_m(
               *setup.bunch, itsOpalBeamline_m, *integrator_m, std::move(setup.beamReferenceMomenta),
-              options_m.autoPhase) {
+              options_m.autoPhase, setup.closedLine) {
     for (unsigned int i = 0; i < setup.sStop.size(); ++i) {
         stepSizes_m.push_back(setup.dt[i], setup.sStop[i], setup.maxSteps[i]);
     }
@@ -134,6 +134,9 @@ void ParallelTracker::placeReferences() {
     // Decay daughter containers use their root's reference particle, frame and path length.
     // Copy them after the start search.
     references_m.copyFollowers();
+
+    // On a RING each reference counts its turns through the plane it starts on.
+    references_m.setLaunchPlanes();
 }
 
 void ParallelTracker::printTrackStart(double time) {
@@ -312,6 +315,7 @@ std::vector<opalx::moments::BeamMoments> ParallelTracker::removeLostParticles(
 
 void ParallelTracker::finishTracking() {
     Inform m("ParallelTracker::finishTracking");
+    beamStops_m.reportUnfinishedTurns(*itsBunch_m);
     itsDataSink_m->writeLastStep(
             *itsBunch_m, referenceFields(), spaceChargeSolver_m->reportedBinCount());
 
@@ -340,7 +344,9 @@ double ParallelTracker::selectDT() const {
 
 void ParallelTracker::changeDT() {
     Inform m("ParallelTracker::changeDT");
-    itsBunch_m->setTimeStep(selectDT());
+    const std::vector<BeamStop>& stops = beamStops_m.stops();
+    itsBunch_m->setTimeStep(references_m.stepToLaunchPlane(
+            selectDT(), stops.empty() ? std::nullopt : stops[0].turns));
     m << level5 << "Changed particle container time step to " << itsBunch_m->getdT() << "." << endl;
 }
 

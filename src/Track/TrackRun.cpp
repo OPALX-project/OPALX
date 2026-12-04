@@ -42,6 +42,7 @@ namespace TRACKRUN {
         FIELDSOLVER,       // The field solver attached
         BOUNDARYGEOMETRY,  // The boundary geometry
         TRACKBACK,         // In case we run the beam backwards
+        TURNS,             // Turns on a RING after which the run ends
         SIZE
     };
 }  // namespace TRACKRUN
@@ -61,6 +62,11 @@ TrackRun::TrackRun()
 
     itsAttr[TRACKRUN::TRACKBACK] =
             Attributes::makeBool("TRACKBACK", "Track in reverse direction, default: false.", false);
+
+    itsAttr[TRACKRUN::TURNS] = Attributes::makeReal(
+            "TURNS",
+            "Number of turns on a RING: the run ends when the reference particle of the first "
+            "beam has passed the plane it started on this many times.");
 
     registerOwnership(AttributeHandler::SUB_COMMAND);
 }

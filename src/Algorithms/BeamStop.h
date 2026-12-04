@@ -1,7 +1,7 @@
 //
 // Header BeamStop
-//   When a beam stops being tracked: its ZSTOP plane and its UNTILMAXSTEPS flag, and the stop
-//   rules of a run.
+//   When a beam stops being tracked: its ZSTOP plane, its TURNS and its UNTILMAXSTEPS flag, and
+//   the stop rules of a run.
 //
 // Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
 // All rights reserved
@@ -33,21 +33,31 @@
 class StepSizeConfig;
 
 /**
- * @brief Stopping state of one beam (one particle container) on a LINE.
+ * @brief Stopping state of one beam (one particle container).
  *
  * A beam with a ZSTOP is tracked until its last particle has passed the plane through the
  * reference particle at path length ZSTOP, normal to the reference momentum there. The primary
  * beam takes its ZSTOP from the last TRACK ZSTOP entry, every other beam from its BEAM ZSTOP.
- * A beam with UNTILMAXSTEPS keeps the run going until MAXSTEPS is used up. A beam with neither
- * is tracked while the run lasts.
+ * On a RING the primary beam can also have RUN TURNS: it is tracked until its reference particle
+ * has passed its launch plane that many times (ParticleContainer::getTurns()). A beam with both
+ * stops at whichever comes first. A beam with UNTILMAXSTEPS keeps the run going until MAXSTEPS
+ * is used up. A beam with none of these is tracked while the run lasts.
  */
 struct BeamStop {
-    std::optional<double> zStop;  ///< Path length [m] of the stop plane; empty without ZSTOP.
-    bool untilMaxSteps = false;   ///< Keep the run going until MAXSTEPS for this beam.
-    bool planeSet      = false;   ///< The reference reached zStop; the plane below is set.
-    Vector_t<double, 3> planeOrigin = Vector_t<double, 3>(0.0);  ///< Lab position [m].
-    Vector_t<double, 3> planeNormal = Vector_t<double, 3>(0.0);  ///< Lab unit vector.
-    bool done = false;  ///< Every particle passed the plane; the beam is no longer tracked.
+    /// RUN TURNS: forward passes of the reference through its launch plane; empty without TURNS.
+    std::optional<unsigned long long> turns;
+    /// TRACK or BEAM ZSTOP: path length [m] of the stop plane; empty without ZSTOP.
+    std::optional<double> zStop;
+    /// UNTILMAXSTEPS: keep the run going until MAXSTEPS for this beam.
+    bool untilMaxSteps = false;
+    /// The reference reached zStop; planeOrigin and planeNormal are set.
+    bool planeSet = false;
+    /// Lab position [m] of the stop plane.
+    Vector_t<double, 3> planeOrigin = Vector_t<double, 3>(0.0);
+    /// Lab unit vector normal to the stop plane.
+    Vector_t<double, 3> planeNormal = Vector_t<double, 3>(0.0);
+    /// Tracking of this beam is done
+    bool done = false;
 };
 
 namespace beam_stop {
@@ -99,29 +109,30 @@ namespace beam_stop {
     /**
      * @brief Whether the run ends before MAXSTEPS is used up.
      *
-     * True when at least one beam has a ZSTOP, every beam with a ZSTOP is done, and no beam has
-     * UNTILMAXSTEPS. Without any ZSTOP the run ends by MAXSTEPS.
+     * True when at least one beam has a ZSTOP or TURNS, every beam with a ZSTOP or TURNS is
+     * done, and no beam has UNTILMAXSTEPS. Without any ZSTOP or TURNS the run ends by MAXSTEPS.
      */
     inline bool runFinished(const std::vector<BeamStop>& stops) {
-        bool anyZStop = false;
+        bool anyStopRule = false;
         for (const BeamStop& stop : stops) {
             if (stop.untilMaxSteps) return false;
-            if (stop.zStop) {
-                anyZStop = true;
+            if (stop.zStop || stop.turns) {
+                anyStopRule = true;
                 if (!stop.done) return false;
             }
         }
-        return anyZStop;
+        return anyStopRule;
     }
 
 }  // namespace beam_stop
 
 /**
  * @brief The stop rules of a run: the DT segment switch of the primary reference, the ZSTOP
- *        plane of each beam, the beams that are done and the end of the run.
+ *        plane and the TURNS of each beam, the beams that are done and the end of the run.
  *
- * Owns one BeamStop per container (from the input); reads the bunch and the step-size schedule
- * the tracker passes in.
+ * BeamStops holds one BeamStop per particle container in stops_m; buildTracking() makes them from
+ * the input. ParallelTracker owns the BeamStops and passes in the bunch and the step-size
+ * schedule, which BeamStops only reads.
  */
 class BeamStops {
 public:
@@ -129,7 +140,7 @@ public:
     struct StopRules {
         /// The primary reference reached the sStop of its DT segment.
         bool switchSegment = false;
-        /// Every beam with a ZSTOP is done, or a reference particle hit an element.
+        /// Every beam with a ZSTOP or TURNS is done, or a reference particle hit an element.
         bool runFinished = false;
     };
 
@@ -140,19 +151,26 @@ public:
 
     /**
      * @brief After a step: the DT segment switch of the primary reference, the ZSTOP planes the
-     *        references reached, the beams whose last particle passed their plane, and whether
-     *        the run ends, with the messages that say why. Collective.
+     *        references reached, the beams whose last particle passed their plane or whose
+     *        reference made its TURNS, and whether the run ends, with the messages that say why.
+     *        Collective.
      * @param referenceHit Whether a reference particle hit an element on this rank; reduced over
      *        the ranks here.
      */
     StopRules applyStopRules(
             PartBunch_t& bunch, const StepSizeConfig& stepSizes, bool referenceHit);
 
+    /// When tracking ends: say how many of its TURNS each beam that is not done has made.
+    void reportUnfinishedTurns(const PartBunch_t& bunch) const;
+
     /// Per container.
     [[nodiscard]] const std::vector<BeamStop>& stops() const { return stops_m; }
 
 private:
-    /// Mark a beam done once every particle has passed its stop plane. Collective.
+    /**
+     * @brief Mark a beam done once its reference has made its TURNS or every particle has passed
+     *        its stop plane. Collective.
+     */
     void updateBeamStops(PartBunch_t& bunch);
 
     std::vector<BeamStop> stops_m;

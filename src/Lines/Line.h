@@ -3,7 +3,8 @@
 //   The LINE definition.
 //   A Line keeps its members by name, in order. Nested anonymous lines and
 //   line macro expansions are copied in; a nested named LINE stays one member
-//   and is looked up by name when the line is described.
+//   and is looked up by name when the line is described. A closed line (RING)
+//   holds named elements only.
 //
 // Copyright (c) 200x - 2020, Paul Scherrer Institut, Villigen PSI, Switzerland
 // All rights reserved
@@ -45,6 +46,13 @@ public:
 
     virtual ~Line();
 
+    /**
+     * @brief Whether the end of the line meets its start (RING).
+     * @note A closed line holds named elements only: no -NAME, no N*NAME, no list in
+     *       parentheses, no line macro and no LINE. No line may hold a closed line.
+     */
+    virtual bool isClosed() const { return false; }
+
     /// Return line length.
     virtual double getLength() const;
 
@@ -70,6 +78,13 @@ public:
     const Quaternion& getDirection() const { return direction_m; }
 
 protected:
+    /**
+     * @brief Exemplar constructor of a line class with its own keyword.
+     * @param keyword The input keyword, e.g. "RING".
+     * @param help The help text of the keyword.
+     */
+    Line(const char* keyword, const char* help);
+
     /// The members in line order, the #S and #E markers included.
     std::vector<Member> members_m;
 

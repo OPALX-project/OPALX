@@ -8,6 +8,7 @@ set (HDRS
     EmissionSourceList.h
     Line.h
     LineTemplate.h
+    Ring.h
     )
 
 opalx_include_source_directory()

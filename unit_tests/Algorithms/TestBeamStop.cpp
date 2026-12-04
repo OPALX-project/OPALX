@@ -131,6 +131,68 @@ namespace {
         EXPECT_FALSE(beam_stop::runFinished({primary, second, other}));
     }
 
+    TEST_F(BeamStopTest, RunEndsWhenEveryTurnsBeamIsDone) {
+        BeamStop ring;
+        ring.turns = 2;
+        EXPECT_FALSE(beam_stop::runFinished({ring, BeamStop{}}));
+        ring.done = true;
+        EXPECT_TRUE(beam_stop::runFinished({ring, BeamStop{}}));
+
+        // A beam with a ZSTOP keeps the run going until it is done too, and the other way round.
+        BeamStop zStop;
+        zStop.zStop = 5.0;
+        EXPECT_FALSE(beam_stop::runFinished({ring, zStop}));
+        zStop.done = true;
+        EXPECT_TRUE(beam_stop::runFinished({ring, zStop}));
+        ring.done = false;
+        EXPECT_FALSE(beam_stop::runFinished({ring, zStop}));
+    }
+
+    TEST_F(BeamStopTest, BeamIsDoneWhenItsReferenceMadeItsTurns) {
+        auto bunch               = movingBunch({0.0}, 0.0);
+        auto pc                  = bunch->getParticleContainer(0);
+        const StepSizeConfig dts = schedule({10.0});
+        BeamStop stop;
+        stop.turns = 2;
+        BeamStops stops({stop});
+
+        EXPECT_FALSE(stops.applyStopRules(*bunch, dts, false).runFinished);
+        pc->incrementTurns();
+        EXPECT_FALSE(stops.applyStopRules(*bunch, dts, false).runFinished);
+        EXPECT_FALSE(stops.stops()[0].done);
+        EXPECT_TRUE(bunch->isPcActive(0));
+
+        pc->incrementTurns();
+        EXPECT_TRUE(stops.applyStopRules(*bunch, dts, false).runFinished);
+        EXPECT_TRUE(stops.stops()[0].done);
+        EXPECT_TRUE(bunch->pcAtSStop(0));
+        EXPECT_FALSE(bunch->isPcActive(0));
+    }
+
+    TEST_F(BeamStopTest, ZStopOrTurnsWhicheverComesFirst) {
+        const StepSizeConfig dts = schedule({10.0});
+        BeamStop stop;
+        stop.zStop = 1.0;
+        stop.turns = 1;
+
+        // The turn is made far before ZSTOP.
+        auto turnFirst = movingBunch({0.0}, 0.0);
+        BeamStops turnStops({stop});
+        EXPECT_FALSE(turnStops.applyStopRules(*turnFirst, dts, false).runFinished);
+        turnFirst->getParticleContainer(0)->incrementTurns();
+        EXPECT_TRUE(turnStops.applyStopRules(*turnFirst, dts, false).runFinished);
+        EXPECT_TRUE(turnStops.stops()[0].done);
+        EXPECT_FALSE(turnStops.stops()[0].planeSet);
+
+        // Every particle passes ZSTOP before the turn is made.
+        auto zStopFirst = movingBunch({1.05}, 1.0);
+        BeamStops zStopStops({stop});
+        EXPECT_TRUE(zStopStops.applyStopRules(*zStopFirst, dts, false).runFinished);
+        EXPECT_TRUE(zStopStops.stops()[0].done);
+        EXPECT_TRUE(zStopStops.stops()[0].planeSet);
+        EXPECT_EQ(zStopFirst->getParticleContainer(0)->getTurns(), 0u);
+    }
+
     TEST_F(BeamStopTest, AnnounceKeepsOneStopPerContainer) {
         BeamStop primary;
         primary.zStop = 1.0;

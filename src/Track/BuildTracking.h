@@ -60,8 +60,8 @@ namespace opalx::run {
      *  8. Print the start summary of each container.
      *  9. The TrackingSetup: the DT/ZSTOP/MAXSTEPS schedule, the start, the emitting samplers,
      *     the reference momenta from file distributions, the
-     *     OPTION values, the DUMPEMFIELDS requests, the time integrator (TRACK TIMEINTEGRATOR)
-     *     and the stop rule of each beam.
+     *     OPTION values, the DUMPEMFIELDS requests, the time integrator (TRACK TIMEINTEGRATOR),
+     *     the stop rule of each beam and whether the line is a RING.
      * 10. The beamline: every element gets the OPTION values and the run context, each field
      *     element is initialised and added, then all are placed, the lattice files written,
      *     the apertures checked against the reach

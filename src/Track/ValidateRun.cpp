@@ -9,6 +9,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -98,6 +99,23 @@ namespace opalx::run {
                     ElementBase::outputFileName(element.object.name, text(element.object, "OUTFN"));
             if (++monitorFiles[file] == 2) {
                 errors.push_back("Duplicate file name for output, '" + file + "', detected");
+            }
+        }
+
+        // RUN TURNS: a whole number of turns, on a RING only.
+        if (track.turns) {
+            const double turns = *track.turns;
+            std::ostringstream value;
+            value << turns;
+            if (!std::isfinite(turns) || turns < 1 || turns != std::floor(turns)) {
+                errors.push_back(
+                        "TURNS = " + value.str() + " is not a whole number of at least 1.");
+            } else if (turns > 9007199254740992.0) {
+                // Above 2^53 a double no longer holds every whole number.
+                errors.push_back("TURNS = " + value.str() + " is too large.");
+            }
+            if (!run.line.closed) {
+                errors.push_back("TURNS needs a RING; LINE \"" + run.line.name + "\" is open.");
             }
         }
 
@@ -241,7 +259,8 @@ namespace opalx::run {
             }
         }
 
-        // Beam stops (TRACK ZSTOP for the first beam, BEAM ZSTOP / UNTILMAXSTEPS for others).
+        // Beam stops (TRACK ZSTOP and RUN TURNS for the first beam, BEAM ZSTOP / UNTILMAXSTEPS for
+        // others).
         const auto quoted = [&](std::size_t i) {
             return "\"" + names[i] + "\"";
         };
@@ -264,6 +283,11 @@ namespace opalx::run {
                 errors.push_back(
                         "Beam " + quoted(i) + " has both a ZSTOP" + (i == 0 ? " (from TRACK)" : "")
                         + " and UNTILMAXSTEPS; give only one of them.");
+            }
+            if (i == 0 && track.turns && beam.untilMaxSteps) {
+                errors.push_back(
+                        "Beam " + quoted(i)
+                        + " has both TURNS (from RUN) and UNTILMAXSTEPS; give only one of them.");
             }
         }
 

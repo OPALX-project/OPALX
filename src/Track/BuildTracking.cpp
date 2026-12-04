@@ -208,18 +208,18 @@ namespace opalx::run {
         }
 
         /**
-         * @brief Stop condition of every beam: TRACK ZSTOP for the first, BEAM ZSTOP or
-         *        UNTILMAXSTEPS for the others.
+         * @brief Stop condition of every beam: TRACK ZSTOP and RUN TURNS for the first, BEAM
+         *        ZSTOP or UNTILMAXSTEPS for the others.
          */
         std::vector<BeamStop> makeBeamStops(
                 const std::vector<BeamDescription>& beams, const TrackDescription& track) {
-            // validate() checked the combinations of TRACK ZSTOP, BEAM ZSTOP and UNTILMAXSTEPS.
             std::vector<BeamStop> stops(beams.size());
             for (std::size_t i = 0; i < beams.size(); ++i) {
                 stops[i].zStop         = beams[i].zStop;
                 stops[i].untilMaxSteps = beams[i].untilMaxSteps;
             }
             if (track.zStopGiven) stops[0].zStop = track.zStop.back();
+            if (track.turns) stops[0].turns = static_cast<unsigned long long>(*track.turns);
             return stops;
         }
 
@@ -715,8 +715,8 @@ namespace opalx::run {
         bunch.print(*gmsg, initialMoments);
 
         // 9. Everything the tracker reads, in one struct: schedule, start, emission,
-        //    OPTION values, field dumps, the time integrator and the stop rule of each
-        //    beam.
+        //    OPTION values, field dumps, the time integrator, the stop rule of each
+        //    beam and whether the line is closed.
         TrackingSetup setup;
         setup.bunch                = &bunch;
         setup.spaceChargeSolver    = objects.spaceChargeSolver.get();
@@ -733,6 +733,7 @@ namespace opalx::run {
         setup.emFieldDumps         = description.emFieldDumps;
         setup.timeIntegrator       = track.timeIntegrator;
         setup.beamStops            = makeBeamStops(description.beams, track);
+        setup.closedLine           = description.line.closed;
 
         // 10. The beamline: initialise, place and check the elements and build the element
         //     grid. The tracker steps with a positive time step, and elements read it in

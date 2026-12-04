@@ -11,14 +11,18 @@
 
 #include <unistd.h>
 
+#include "AbstractObjects/BeamSequence.h"
 #include "AbstractObjects/OpalData.h"
 #include "BasicActions/DumpEMFields.h"
 #include "Ippl.h"
+#include "Lines/Ring.h"
 #include "OpalConfigure/Configure.h"
 #include "OpalParser/OpalParser.h"
 #include "OpalParser/SimpleStatement.h"
 #include "OpalParser/StringStream.h"
+#include "Track/FreezeRun.h"
 #include "Track/TrackCmd.h"
+#include "Track/TrackRun.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/ParseError.h"
 #include "Utility/Inform.h"
@@ -78,6 +82,21 @@ namespace {
             }
             OpalParser parser;
             parser.run(new StringStream(line));
+        }
+
+        /**
+         * Parse and execute one statement without its ';'; a ParseError is thrown, not reported
+         * (run() aborts). Not for macro definitions, which read the parser's input stream.
+         */
+        static void parseOne(const std::string& text) {
+            SimpleStatement statement("test.in", 1);
+            StringStream stream(text);
+            for (Token token = stream.readToken(); !token.isEOF(); token = stream.readToken()) {
+                statement.append(token);
+            }
+            statement.start();
+            OpalParser parser;
+            statement.execute(parser);
         }
 
         /// Text of the dump the n-th RUN wrote.
@@ -190,6 +209,62 @@ TEST_F(RunDescriptionTest, FieldDumpsExecutedBeforeTheRun) {
     EXPECT_NE(text.find("fileName = data/fields.dat"), std::string::npos) << text;
     EXPECT_NE(text.find("start = 0, 0, -0.5, 0"), std::string::npos) << text;
     EXPECT_NE(text.find("steps = 2, 1, 5, 1"), std::string::npos) << text;
+}
+
+TEST_F(RunDescriptionTest, RingIsAClosedLine) {
+    run(common + "R1: RING = (D1, Q1);");
+    EXPECT_TRUE(opalx::run::describeLine(*BeamSequence::find("R1")).closed);
+    EXPECT_FALSE(opalx::run::describeLine(*BeamSequence::find("L1")).closed);
+
+    run("TRACK, LINE = R1, BEAM = B1, MAXSTEPS = 5, DT = 1e-12, ZSTOP = 1;"
+        R"(RUN, METHOD = "PARALLEL", FIELDSOLVER = FS1; ENDTRACK;)");
+    run(trackAndRun);
+    const std::string ring = section(dump(1), "line R1");
+    EXPECT_NE(ring.find("elements = 4\nclosed = true\n"), std::string::npos) << ring;
+    const std::string line = section(dump(2), "line L1");
+    EXPECT_NE(line.find("closed = false\n"), std::string::npos) << line;
+}
+
+TEST_F(RunDescriptionTest, RingHoldsNamedElementsOnly) {
+    run(common + "LM(X): LINE = (X, D1); R1: RING = (D1, Q1);");
+    EXPECT_THROW(parseOne("R: RING = (-D1)"), ParseError);
+    EXPECT_THROW(parseOne("R: RING = (2*D1)"), ParseError);
+    EXPECT_THROW(parseOne("R: RING = ((D1, Q1))"), ParseError);
+    EXPECT_THROW(parseOne("R: RING = (D1, SUB)"), ParseError);
+    EXPECT_THROW(parseOne("R: RING = (LM(Q1))"), ParseError);
+    EXPECT_THROW(parseOne("L: LINE = (D1, R1)"), ParseError);
+    EXPECT_THROW(parseOne("L: LINE = ((D1, R1))"), ParseError);
+    // The same members are accepted in a LINE, and named elements in a RING.
+    EXPECT_NO_THROW(parseOne("L: LINE = (-D1, 2*D1, (D1, Q1), SUB, LM(Q1))"));
+    EXPECT_NO_THROW(parseOne("R: RING = (D1, Q1, D1)"));
+
+    // "RM(X): RING = (X, D1);": a RING has no arguments. parseOne() cannot read a macro
+    // definition, so the template is asked directly.
+    Ring ring;
+    StringStream unused("");
+    SimpleStatement statement("test.in", 1);
+    EXPECT_THROW(ring.makeTemplate("RM", unused, statement), ParseError);
+}
+
+TEST_F(RunDescriptionTest, RunTurnsOnARing) {
+    run(common + "R1: RING = (D1, Q1); TRACK, LINE = R1, BEAM = B1, MAXSTEPS = 5, DT = 1e-12;");
+    // Parse the attributes of a RUN command and freeze it, without executing it.
+    const auto freezeRun = [](const std::string& attributes) {
+        TrackRun command;
+        SimpleStatement statement("test.in", 1);
+        StringStream stream(attributes);
+        for (Token token = stream.readToken(); !token.isEOF(); token = stream.readToken()) {
+            statement.append(token);
+        }
+        statement.start();
+        command.parse(statement);
+        return opalx::run::freeze(command, *TrackCmd::openTrack(), 1);
+    };
+    const auto withTurns = freezeRun(R"(, METHOD = "PARALLEL", FIELDSOLVER = FS1, TURNS = 2)");
+    EXPECT_TRUE(withTurns.line.closed);
+    EXPECT_EQ(withTurns.track.turns, 2.0);
+    EXPECT_FALSE(freezeRun(R"(, METHOD = "PARALLEL", FIELDSOLVER = FS1)").track.turns);
+    run("ENDTRACK;");
 }
 
 int main(int argc, char** argv) {

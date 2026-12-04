@@ -273,6 +273,11 @@ namespace opalx::run {
 
         run.track     = track;
         run.track.run = describeObject(runCommand);
+        if (const Attribute* turns = attributeNamed(runCommand, "TURNS"); turns && *turns) {
+            tryRead([&] {
+                run.track.turns = Attributes::getReal(*turns);
+            });
+        }
 
         // Beams, then the emission sources and distributions of each beam, in beam order.
         for (const std::string& name : track.beamNames) {
@@ -318,6 +323,7 @@ namespace opalx::run {
             const auto& direction = line->getDirection();
             description.origin    = {origin[0], origin[1], origin[2]};
             description.direction = {direction[0], direction[1], direction[2], direction[3]};
+            description.closed    = line->isClosed();
             std::vector<std::string> path{line->getOpalName()};
             addMembers(*line, false, description.elements, path);
         }

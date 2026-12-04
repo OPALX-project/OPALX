@@ -55,5 +55,43 @@ namespace track_reference {
         return state;
     }
 
+    /**
+     * @brief The plane through the start position of a reference particle, normal to its start
+     *        momentum. On a RING the reference counts a turn each time it passes the plane
+     *        forward.
+     * @note The plane is unbounded: an orbit that passes it forward twice per turn counts two
+     *       turns.
+     */
+    struct LaunchPlane {
+        Vector_t<double, 3> origin;  ///< Start position (m).
+        Vector_t<double, 3> normal;  ///< Unit vector along the start momentum.
+
+        /// @throws std::invalid_argument if @p momentum is zero.
+        LaunchPlane(const Vector_t<double, 3>& position, const Vector_t<double, 3>& momentum)
+            : origin(position), normal(momentum) {
+            const double norm = euclidean_norm(momentum);
+            if (!(norm > 0)) throw std::invalid_argument("A launch plane needs a nonzero momentum");
+            normal /= norm;
+        }
+
+        /// Signed distance (m) of @p r from the plane, positive ahead of it.
+        double distance(const Vector_t<double, 3>& r) const {
+            const Vector_t<double, 3> offset = r - origin;
+            return dot(offset, normal);
+        }
+
+        /**
+         * @brief Whether a step from @p before to @p after passed the plane forward: it started
+         *        behind the plane, ended on or ahead of it, and @p momentumAfter points ahead.
+         *        A step that starts on the plane does not count, so a landing on the plane counts
+         *        once.
+         */
+        bool passedForward(
+                const Vector_t<double, 3>& before, const Vector_t<double, 3>& after,
+                const Vector_t<double, 3>& momentumAfter) const {
+            return distance(before) < 0 && distance(after) >= 0 && dot(momentumAfter, normal) > 0;
+        }
+    };
+
 }  // namespace track_reference
 #endif

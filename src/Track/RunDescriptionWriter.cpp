@@ -172,7 +172,8 @@ namespace opalx::run {
         }
 
         os << "\n[line " << d.line.name << "]\n"
-           << "elements = " << d.line.elements.size() << "\n";
+           << "elements = " << d.line.elements.size() << "\n"
+           << "closed = " << flag(d.line.closed) << "\n";
         for (const ElementDescription& element : d.line.elements) {
             os << "\n[element " << element.occurrence << " " << element.object.name << "]\n"
                << "elementType = " << element.elementType << "\n"

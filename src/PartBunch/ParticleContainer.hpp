@@ -470,6 +470,12 @@ public:
     /// @brief The path length along the design trajectory (m).
     double get_sPos() const { return sPos_m; }
 
+    /// @brief How often the reference particle passed its launch plane forward (on a RING).
+    unsigned long long getTurns() const { return turns_m; }
+
+    /// @brief Count one more forward pass of the reference particle through its launch plane.
+    void incrementTurns() { ++turns_m; }
+
     /// @brief The transform from the reference frame to the lab frame.
     const CoordinateSystemTrafo& getToLabTrafo() const { return toLabTrafo_m; }
 
@@ -501,10 +507,11 @@ public:
     }
 
     /**
-     * @brief Take over the reference particle, frame and path length of @p root, the container
-     *        whose reference particle this one uses. Used for a decay daughter container, which
-     *        has no reference particle of its own. The particles are not moved; use this only
-     *        when both containers already share a frame or this container is empty.
+     * @brief Take over the reference particle, frame, path length and turn count of @p root,
+     *        the container whose reference particle this one uses. Used for a decay daughter
+     *        container, which has no reference particle of its own. The particles are not moved;
+     *        use this only when both containers already share a frame or this container is
+     *        empty.
      */
     void copyReferenceOf(const ParticleContainer& root) {
         requireReferenceFrame("ParticleContainer::copyReferenceOf");
@@ -512,14 +519,15 @@ public:
         refPartP_m   = root.refPartP_m;
         toLabTrafo_m = root.toLabTrafo_m;
         sPos_m       = root.sPos_m;
+        turns_m      = root.turns_m;
     }
 
     /**
      * @brief Follow a frame change of @p root, the container whose reference particle this one
      *        uses. Applies @p update (the frame change @p root applied to its own particles in
      *        this step, as returned by its updateRefToLabCSTrafo(), or the identity) to this
-     *        container's particles, then copies @p root's reference particle, frame and path
-     *        length. The particles' lab positions do not change.
+     *        container's particles, then copies @p root's reference particle, frame, path
+     *        length and turn count. The particles' lab positions do not change.
      */
     void followFrameOf(const ParticleContainer& root, const CoordinateSystemTrafo& update) {
         requireReferenceFrame("ParticleContainer::followFrameOf");
@@ -1122,6 +1130,9 @@ private:
 
     /// Path length of the reference particle along the design trajectory (m).
     double sPos_m = 0.0;
+
+    /// Forward passes of the reference particle through its launch plane (on a RING).
+    unsigned long long turns_m = 0;
 
     /// Global physics processes attached to this container.
     std::vector<std::unique_ptr<GlobalProcess>> globalProcesses_m;

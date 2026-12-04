@@ -89,6 +89,7 @@
 // Structure-related commands.
 #include "Lines/EmissionSourceList.h"
 #include "Lines/Line.h"
+#include "Lines/Ring.h"
 
 #include "changes.h"
 
@@ -159,6 +160,7 @@ namespace {
         opal->addKeyword<OpalFieldmapElement>();
         opal->addKeyword<OpalSolenoid>();
         opal->addKeyword<Line>();
+        opal->addKeyword<Ring>();
         opal->addKeyword<OpalPolynomialTimeDependence>();
         opal->addKeyword<OpalSinusoidalTimeDependence>();
         opal->addKeyword<OpalSplineTimeDependence>();

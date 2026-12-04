@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -176,4 +177,36 @@ TEST(ValidateRun, DecayDaughterBeams) {
     EXPECT_TRUE(
             contains(errors, "\"GAMMA\", \"ENERGY\" and \"PC\" are not allowed on beam \"MU\""));
     EXPECT_TRUE(contains(errors, "\"SOURCES\" is not allowed on beam \"MU\""));
+}
+
+TEST(ValidateRun, TurnsIsAWholeNumberOnARing) {
+    RunDescription run = validRun();
+    run.line.closed    = true;
+    for (const double turns : {0.0, -1.0, 1.5, std::nan("")}) {
+        run.track.turns   = turns;
+        const auto errors = validate(run);
+        ASSERT_EQ(errors.size(), 1u) << turns << ": " << joinErrors(errors);
+        EXPECT_TRUE(contains(errors, " is not a whole number of at least 1.")) << errors[0];
+    }
+    run.track.turns = 1.0e20;
+    EXPECT_TRUE(contains(validate(run), "TURNS = 1e+20 is too large."));
+    run.track.turns = 3;
+    EXPECT_TRUE(validate(run).empty());
+
+    run.line.closed   = false;
+    const auto errors = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(errors[0], "TURNS needs a RING; LINE \"L1\" is open.");
+}
+
+TEST(ValidateRun, TurnsAndUntilMaxStepsOnTheFirstBeam) {
+    RunDescription run         = validRun();
+    run.line.closed            = true;
+    run.track.turns            = 2;
+    run.beams[0].untilMaxSteps = true;
+    const auto errors          = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "Beam \"B1\" has both TURNS (from RUN) and UNTILMAXSTEPS; give only one of them.");
 }

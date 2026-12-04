@@ -46,7 +46,9 @@ ReferenceTracer::ReferenceTracer(
         throw OpalException("ReferenceTracer", "The reference pass needs a positive DT.");
 }
 
-ReferenceTracer::RayState ReferenceTracer::execute(RayState start, const double bunchTail) {
+ReferenceTracer::RayState ReferenceTracer::execute(
+        RayState start, const double bunchTail,
+        const std::optional<track_reference::LaunchPlane>& launchPlane) {
     ray_m       = start;
     labBounds_m = beamline_m.getElementMapping().getLabBounds();
 
@@ -63,16 +65,55 @@ ReferenceTracer::RayState ReferenceTracer::execute(RayState start, const double 
     maxForwardSteps_m               = stepSizes_m.getNumStepsFinestResolution();
     unsigned long long forwardSteps = 0;
     bool hitMaterial                = false;
+    // Behind the launch plane after the backward steps, the first forward pass through the plane
+    // is the launch point itself.
+    bool skipLaunchPoint = launchPlane && launchPlane->distance(ray_m.position) < 0.0;
+    bool returned        = false;
     do {
-        hitMaterial = !step(dt_m, fields);
+        const RayState before = ray_m;
+        hitMaterial           = !step(dt_m, fields);
         ++step_m;
         ++forwardSteps;
-    } while (!hitMaterial && !reachedEnd(fields) && forwardSteps < maxForwardSteps_m);
+        if (!hitMaterial && launchPlane
+            && launchPlane->passedForward(before.position, ray_m.position, ray_m.momentum)) {
+            if (skipLaunchPoint) {
+                skipLaunchPoint = false;
+            } else {
+                returned = true;
+                logReturn(*launchPlane, start, before);
+            }
+        }
+    } while (!hitMaterial && !returned && !reachedEnd(fields) && forwardSteps < maxForwardSteps_m);
 
     *gmsg << level2 << "* Reference pass: path length " << startPathLength_m << " m to "
           << ray_m.pathLength << " m in " << forwardSteps << " steps of " << dt_m << " s"
           << (hitMaterial ? "; stopped where the reference hit an element." : ".") << endl;
+    if (launchPlane && !returned) {
+        *gmsg << level1 << "* Reference pass: the reference did not return to its launch plane."
+              << endl;
+    }
     return ray_m;
+}
+
+void ReferenceTracer::logReturn(
+        const track_reference::LaunchPlane& plane, const RayState& start,
+        const RayState& before) const {
+    const double behind   = plane.distance(before.position);
+    const double fraction = behind / (behind - plane.distance(ray_m.position));
+    const Vector_t<double, 3> crossing =
+            before.position + fraction * (ray_m.position - before.position);
+    const Vector_t<double, 3> momentum =
+            before.momentum + fraction * (ray_m.momentum - before.momentum);
+    const Vector_t<double, 3> offset = crossing - plane.origin;
+    const double along               = dot(momentum, plane.normal);
+    const Vector_t<double, 3> across = momentum - along * plane.normal;
+    const double pathLength = before.pathLength + fraction * (ray_m.pathLength - before.pathLength)
+                              - start.pathLength;
+    const double time = before.time + fraction * (ray_m.time - before.time) - start.time;
+    *gmsg << level1 << "* Reference pass: the reference returned to its launch plane after "
+          << pathLength << " m and " << time << " s, " << euclidean_norm(offset)
+          << " m from the launch point, at " << std::atan2(euclidean_norm(across), along)
+          << " rad to the start direction." << endl;
 }
 
 bool ReferenceTracer::step(const double dt, ElementSet& fields) {

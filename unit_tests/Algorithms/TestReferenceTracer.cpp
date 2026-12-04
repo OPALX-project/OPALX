@@ -7,6 +7,7 @@
 #include "Algorithms/ReferenceTracer.h"
 #include "BeamlineGeometry/Geometry.h"
 #include "Elements/OpalBeamline.h"
+#include "Physics/Physics.h"
 #include "Structure/Beam.h"
 #include "Structure/FieldSolverCmd.h"
 #include "Utilities/OpalException.h"
@@ -14,8 +15,10 @@
 #include "Utilities/Util.h"
 #include "Utility/Inform.h"
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 extern Inform* gmsg;
@@ -40,6 +43,32 @@ namespace {
 
     private:
         double fieldLength_m;
+    };
+
+    /// A uniform magnetic field along y in lab x, y and z from -1 m to 1 m.
+    class UniformMagneticField final : public ElementBase {
+    public:
+        explicit UniformMagneticField(double field) : ElementBase("B"), field_m(field) {
+            getGeometry().setElementLength(2.0);
+            setReach(1.0);
+            setCSTrafoGlobal2Local(
+                    CoordinateSystemTrafo(Vector_t<double, 3>(0.0, 0.0, -1.0), Quaternion()));
+            fixPosition();
+        }
+        void initialise(PartBunch_t*) override {}
+        void getFieldExtent(double& zBegin, double& zEnd) const override {
+            zBegin = 0.0;
+            zEnd   = 2.0;
+        }
+        void applyOnHost(
+                const Vector_t<double, 3>&, double, Vector_t<double, 3>&,
+                Vector_t<double, 3>& magnetic) override {
+            magnetic(1) += field_m;
+        }
+        ElementType getType() const override { return ElementType::ANY; }
+
+    private:
+        double field_m;
     };
 }  // namespace
 
@@ -186,6 +215,49 @@ TEST_F(ReferenceTracerTest, EndsWhenTheReferenceLeavesTheLattice) {
     const auto end = tracer.execute(launch(), 0.0);
     EXPECT_GT(end.pathLength, 0.5);
     EXPECT_LT(end.pathLength, 0.52);
+}
+
+TEST_F(ReferenceTracerTest, ClosedLinePassEndsWhereTheReferenceReturns) {
+    // beta gamma = 0.2 in 2 T along y: a circle of radius about 0.31 m, 500 steps per turn.
+    OpalBeamline beamline;
+    add(beamline, std::make_shared<UniformMagneticField>(2.0));
+    beamline.placeElements();
+    beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
+    const double betaGamma = 0.2, gamma = std::sqrt(1.0 + betaGamma * betaGamma);
+    const double radius = betaGamma * reference_m.getM() / (Physics::c * 2.0);
+    const double period =
+            Physics::two_pi * gamma * reference_m.getM() / (Physics::c * Physics::c * 2.0);
+    const double dt         = period / 500;
+    const double stepLength = betaGamma / gamma * Physics::c * dt;
+
+    ReferenceTracer::RayState start;
+    start.momentum = Vector_t<double, 3>(0.0, 0.0, betaGamma);
+    const track_reference::LaunchPlane plane(start.position, start.momentum);
+    const auto passOnce = [&](const ReferenceTracer::RayState& launch, double bunchTail,
+                              const std::optional<track_reference::LaunchPlane>& launchPlane) {
+        ReferenceTracer tracer(
+                reference_m, beamline, schedule(dt, 1.0e6, 2000), dt, /*autoPhase=*/0);
+        return tracer.execute(launch, bunchTail, launchPlane);
+    };
+
+    // With the plane the pass ends at the first step on or past the start.
+    const auto turn = passOnce(start, 0.0, plane);
+    EXPECT_GE(turn.pathLength, Physics::two_pi * radius - stepLength);
+    EXPECT_LE(turn.pathLength, Physics::two_pi * radius + stepLength);
+    EXPECT_GE(plane.distance(turn.position), 0.0);
+    EXPECT_LT(plane.distance(turn.position), stepLength);
+
+    // Without it the pass uses the whole step budget.
+    const auto budget = passOnce(start, 0.0, std::nullopt);
+    EXPECT_NEAR(budget.pathLength, 2000 * stepLength, 1e-9);
+
+    // Starting at path length 5 m, the pass first steps back 5 cm behind the plane; it then
+    // passes the launch point and ends at the return.
+    ReferenceTracer::RayState later = start;
+    later.pathLength                = 5.0;
+    const auto turnWithTail         = passOnce(later, 0.05, plane);
+    EXPECT_GE(turnWithTail.pathLength - 5.0, Physics::two_pi * radius - stepLength);
+    EXPECT_LE(turnWithTail.pathLength - 5.0, Physics::two_pi * radius + stepLength);
 }
 
 TEST(ReferenceTracerRay, HitsBoxOnlyAhead) {

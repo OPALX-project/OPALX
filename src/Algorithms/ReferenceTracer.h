@@ -21,9 +21,11 @@
 #include "Algorithms/ExternalFieldRayTracker.h"
 #include "Algorithms/GeneralElementMapping.h"
 #include "Algorithms/StepSizeConfig.h"
+#include "Steppers/TrackReferenceStep.h"
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -45,7 +47,9 @@ class PartData;
  *
  * The pass ends when the reference is outside every element and either has left the lab box
  * of all elements and moves away from it, or is two bunch lengths past the last ZSTOP. It also
- * ends when the step budget of the tracking schedule is used up.
+ * ends when the step budget of the tracking schedule is used up. Given a launch plane (on a
+ * RING), it ends at the first return of the reference through the plane and logs how far from
+ * the launch point it came back.
  */
 class ReferenceTracer {
 public:
@@ -68,10 +72,17 @@ public:
      * @param start Lab position [m], momentum (beta gamma), time [s] and path length [m].
      * @param bunchTail Distance [m] the bunch extends behind the reference. The pass first steps
      *                  back over it, but not before path length 0.
+     * @param launchPlane The plane through @p start on a closed line: the forward pass ends at
+     *                    the first step that passes it forward away from the launch point, and
+     *                    the crossing point, the momentum angle, path length and time of the turn
+     *                    are logged. If the backward steps end behind the plane, the forward pass
+     *                    through the launch point itself is skipped.
      * @return The state where the pass ended.
      * @throws OpalException If DT does not resolve an element or the reference would be deleted.
      */
-    RayState execute(RayState start, double bunchTail);
+    RayState execute(
+            RayState start, double bunchTail,
+            const std::optional<track_reference::LaunchPlane>& launchPlane = std::nullopt);
 
     /// Whether a ray from @p position along @p direction hits @p box, including from inside.
     static bool rayHitsBox(
@@ -86,6 +97,16 @@ private:
     void checkElementLengths(const ElementSet& fields);
     void autophaseCavities(const ElementSet& fields);
     bool reachedEnd(const ElementSet& fields) const;
+
+    /**
+     * @brief Log where the reference came back to @p plane in the step from @p before to
+     *        ray_m: the path length and time since @p start, the distance of the crossing point
+     *        from the plane origin, and the angle between the momentum there and the plane
+     *        normal. The crossing is interpolated linearly between the two step ends.
+     */
+    void logReturn(
+            const track_reference::LaunchPlane& plane, const RayState& start,
+            const RayState& before) const;
 
     const PartData& reference_m;
     OpalBeamline& beamline_m;

@@ -251,3 +251,47 @@ TEST_F(TrackReferenceStepTest, MisalignmentMovesTheElementForBunchAndReference) 
     EXPECT_FALSE(invalid(0));
     EXPECT_TRUE(invalid(1));
 }
+
+TEST_F(TrackReferenceStepTest, LaunchPlaneCountsForwardPassesOnce) {
+    const track_reference::LaunchPlane plane(Vector(0.1, 0, 0.5), Vector(0, 0, 2));
+    const Vector forward(0, 0, 1), backward(0, 0, -1);
+    EXPECT_DOUBLE_EQ(plane.distance(Vector(3, 4, 0.75)), 0.25);
+
+    // A step that starts on the plane does not count.
+    EXPECT_FALSE(plane.passedForward(Vector(0, 0, 0.5), Vector(0, 0, 0.6), forward));
+    // A step that lands on the plane counts, and the next step from there does not.
+    EXPECT_TRUE(plane.passedForward(Vector(0, 0, 0.4), Vector(0, 0, 0.5), forward));
+    EXPECT_FALSE(plane.passedForward(Vector(0, 0, 0.5), Vector(0, 0, 0.6), forward));
+    // A pass against the normal does not count, nor a forward position change with the momentum
+    // pointing back.
+    EXPECT_FALSE(plane.passedForward(Vector(0, 0, 0.6), Vector(0, 0, 0.4), backward));
+    EXPECT_FALSE(plane.passedForward(Vector(0, 0, 0.4), Vector(0, 0, 0.6), backward));
+
+    EXPECT_THROW(track_reference::LaunchPlane(Vector(0), Vector(0)), std::invalid_argument);
+}
+
+TEST_F(TrackReferenceStepTest, CircularOrbitPassesTheLaunchPlaneOncePerTurn) {
+    // A proton at beta gamma = 0.2 in 2 T along y: radius about 0.31 m, 500 steps per turn.
+    const double mass = 9.382720813e8, charge = 1, field = 2, betaGamma = 0.2;
+    const double gamma = std::sqrt(1 + betaGamma * betaGamma);
+    const double period =
+            Physics::two_pi * gamma * mass / (Physics::c * Physics::c * charge * field);
+    const unsigned stepsPerTurn = 500;
+    const double dt             = period / stepsPerTurn;
+    const auto uniformField = [&](const Vector&, const Vector&, double, bool, Vector&, Vector& b) {
+        b(1) = field;
+        return false;
+    };
+
+    State state{Vector(0), Vector(0, 0, betaGamma)};
+    const track_reference::LaunchPlane plane(state.position, state.momentum);
+    unsigned turns = 0;
+    for (unsigned step = 1; step <= 3 * stepsPerTurn + stepsPerTurn / 2; ++step) {
+        const State end =
+                track_reference::advance(state, dt, step * dt, mass, charge, uniformField);
+        if (plane.passedForward(state.position, end.position, end.momentum)) ++turns;
+        state = end;
+        if (step % stepsPerTurn == stepsPerTurn / 2) EXPECT_EQ(turns, step / stepsPerTurn) << step;
+    }
+    EXPECT_EQ(turns, 3u);
+}
