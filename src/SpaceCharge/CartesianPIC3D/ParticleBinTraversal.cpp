@@ -19,6 +19,11 @@ namespace opalx::spacecharge {
         nextBin_m  = 0;
 
         bins_m->doFullRebin(bins_m->getMaxBinCount());
+        // Sort on the fine bins, before the merge: the atomic updates of the counting sort then
+        // spread over many counters instead of the few merged bins. Merged bins are contiguous
+        // groups of fine bins, so the fine-bin order is also the merged-bin order, and the merged
+        // prefix sum built by genAdaptiveHistogram() selects the slice of every merged bin.
+        bins_m->sortContainerByBin();
         BinPreparationResult result;
         if (captureSnapshots) {
             // This snapshot represents the freshly rebuilt bins before adaptive merging.
@@ -31,7 +36,6 @@ namespace opalx::spacecharge {
                 result.afterMerge = hostSnapshot();
             }
         }
-        bins_m->sortContainerByBin();
         result.mergedBinCount = static_cast<std::size_t>(bins_m->getCurrentBinCount());
         prepared_m            = true;
         return result;
