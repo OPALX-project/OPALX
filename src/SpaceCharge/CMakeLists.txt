@@ -1,6 +1,8 @@
 set (_SRCS
     Analytic3D/FieldTensor.cpp
     Analytic3D/CoastingKvAlgorithm.cpp
+    AxisymmetricRZ/AnnularPoissonSolver.cpp
+    AxisymmetricRZ/AxisymmetricRZAlgorithm.cpp
     SpaceChargeConfig.cpp
     SpaceChargeConfigBuilder.cpp
     SpaceChargeFactory.cpp
@@ -15,6 +17,8 @@ set (HDRS
 set (_PRIVATE_HDRS
     Analytic3D/FieldTensor.h
     Analytic3D/CoastingKvAlgorithm.h
+    AxisymmetricRZ/AnnularPoissonSolver.h
+    AxisymmetricRZ/AxisymmetricRZAlgorithm.h
     SpaceChargeAlgorithm.h
     SpaceChargeSolver.h
     SpaceChargeFrames.h

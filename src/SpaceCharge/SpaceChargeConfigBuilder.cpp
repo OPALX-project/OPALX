@@ -38,6 +38,7 @@ namespace opalx::spacecharge {
                     return PoissonSolverType::P3M;
                 case FieldSolverCmdType::FFT2D5:
                 case FieldSolverCmdType::KV:
+                case FieldSolverCmdType::AXISYMMETRIC:
                     break;
             }
             throw OpalException(
@@ -277,12 +278,57 @@ namespace opalx::spacecharge {
             return values;
         }
 
+        AxisymmetricRZConfig buildAxisymmetricRZConfig(
+                const FieldSolverCmd& fieldSolver,
+                const std::vector<std::vector<EmissionSource*>>& emissionSources) {
+            for (const char* name :
+                 {"NX", "NY", "BCFFTX", "BCFFTY", "BCFFTZ", "GREENSF", "RCUT", "RCUT_CELLS",
+                  "REPEATS", "REPEAT_SPACING", "PERIODICBOX", "FFT2D5MODEL", "PIPEMODE", "BEAMR",
+                  "CLOSEDRING", "PIPESIZEX", "PIPESIZEY", "REFPATHFNAME",
+                  "SCATTERLONGITUDINALLY"}) {
+                if (!fieldSolver.findAttribute(name)->defaultUsed()) {
+                    throw OpalException(
+                            "FIELDSOLVER",
+                            std::string("AXISYMMETRIC does not support ") + name + ".");
+                }
+            }
+            const auto bins = fieldSolver.getBinsName();
+            if (!bins.empty() && bins != "NONE") {
+                throw OpalException("FIELDSOLVER", "AXISYMMETRIC does not support BINS.");
+            }
+            if (Options::loadBalancingPairWeight > 0.0) {
+                throw OpalException(
+                        "FIELDSOLVER",
+                        "LOADBALANCINGPAIRWEIGHT above 0 requires FIELDSOLVER TYPE=P3M.");
+            }
+            if (fieldSolver.findAttribute("NR")->defaultUsed()
+                || fieldSolver.findAttribute("NZ")->defaultUsed()) {
+                throw OpalException("FIELDSOLVER", "AXISYMMETRIC requires explicit NR and NZ.");
+            }
+
+            AxisymmetricRZConfig values;
+            values.radialCells                 = convertMeshSize(fieldSolver.getNR(), "NR");
+            values.longitudinalCells           = convertMeshSize(fieldSolver.getNZ(), "NZ");
+            values.minimumLongitudinalCellSize = fieldSolver.getMinimumLongitudinalCellSize();
+            values.dirichletPlane              = buildDirichletPlaneConfig(emissionSources);
+            const auto decomposition           = fieldSolver.getDomainDecomposition();
+            values.grid.decomposition = {decomposition[0], decomposition[1], decomposition[2]};
+            values.grid.meshSize[2]   = std::max(values.grid.meshSize[2], values.longitudinalCells);
+            values.grid.boundingBoxIncreasePercent = fieldSolver.getBoxIncr();
+            return values;
+        }
+
     }  // namespace
 
     SpaceChargeConfig buildSpaceChargeConfig(
             const FieldSolverCmd& fieldSolver,
             const std::vector<std::vector<EmissionSource*>>& emissionSources) {
         const FieldSolverCmdType solverType = fieldSolver.getFieldSolverCmdType();
+        if (solverType != FieldSolverCmdType::AXISYMMETRIC
+            && (!fieldSolver.findAttribute("NR")->defaultUsed()
+                || !fieldSolver.findAttribute("MIN_GRID")->defaultUsed())) {
+            throw OpalException("FIELDSOLVER", "NR and MIN_GRID require TYPE=AXISYMMETRIC.");
+        }
         if (solverType == FieldSolverCmdType::CG) {
             throw OpalException(
                     "SpaceChargeConfigBuilder::build",
@@ -337,6 +383,12 @@ namespace opalx::spacecharge {
         }
         if (!fieldSolver.findAttribute("CURRENT")->defaultUsed())
             throw OpalException("FIELDSOLVER", "CURRENT requires TYPE=KV.");
+
+        if (solverType == FieldSolverCmdType::AXISYMMETRIC) {
+            SpaceChargeConfig config = buildAxisymmetricRZConfig(fieldSolver, emissionSources);
+            validateSpaceChargeConfig(config);
+            return config;
+        }
 
         const std::array<std::size_t, 3> meshSize{
                 convertMeshSize(fieldSolver.getNX(), "NX"),

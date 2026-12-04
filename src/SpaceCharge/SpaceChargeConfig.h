@@ -51,8 +51,8 @@ namespace opalx::spacecharge {
     };
 
     /**
-     * @brief Homogeneous Dirichlet plane in the CartesianPIC3D solve frame.
-     * @note planeZ is in metres; image charges or shifted Green functions enforce zero potential.
+     * @brief Homogeneous Dirichlet plane specified by the source plane coordinate in metres.
+     * @note The selected space-charge algorithm evaluates the plane in its own solve frame.
      */
     struct DirichletPlaneConfig {
         DirichletPlaneType kind        = DirichletPlaneType::None;
@@ -142,7 +142,21 @@ namespace opalx::spacecharge {
         CartesianGridConfig grid;  ///< Initial particle storage only; never a Poisson mesh.
         double current = 0;
     };
-    using SpaceChargeConfig = std::variant<CartesianPIC3DConfig, FFT2D5Config, CoastingKvConfig>;
+
+    /** @brief Free-space axisymmetric field of a finite bunch. */
+    struct AxisymmetricRZConfig {
+        static constexpr double defaultMinimumLongitudinalCellSize = 1.0e-7;
+
+        /// Cartesian particle layout and a common margin for the r-z grid.
+        CartesianGridConfig grid{.decomposition = {false, false, true}};
+        std::size_t radialCells            = 0;
+        std::size_t longitudinalCells      = 0;
+        double minimumLongitudinalCellSize = defaultMinimumLongitudinalCellSize;  ///< Rest-frame m.
+        DirichletPlaneConfig dirichletPlane;
+    };
+
+    using SpaceChargeConfig = std::variant<
+            CartesianPIC3DConfig, FFT2D5Config, CoastingKvConfig, AxisymmetricRZConfig>;
 
     /** @brief Reject unsupported or inconsistent Poisson settings. */
     void validatePoissonSolverConfig(const PoissonSolverConfig& config);

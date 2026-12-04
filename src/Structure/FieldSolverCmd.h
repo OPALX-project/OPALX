@@ -31,13 +31,14 @@
 #include "Ippl.h"
 
 enum class FieldSolverCmdType : short {
-    NONE   = -1,
-    FFT    = 0,
-    OPEN   = 1,
-    CG     = 2,
-    P3M    = 3,
-    FFT2D5 = 4,
-    KV     = 5
+    NONE         = -1,
+    FFT          = 0,
+    OPEN         = 1,
+    CG           = 2,
+    P3M          = 3,
+    FFT2D5       = 4,
+    KV           = 5,
+    AXISYMMETRIC = 6
 };
 
 // The attributes of class FieldSolverCmd.
@@ -70,6 +71,8 @@ namespace FIELDSOLVER {
         REFPATHFNAME,   // Reference path file name [FFT2D5 only]
         SCATTERLONGITUDINALLY,  // Scatter charge between longitudinal slices [FFT2D5 only]
         CURRENT,                // Explicit coasting current magnitude [A], KV only.
+        NR,                     // Radial cell count [AXISYMMETRIC only].
+        MIN_GRID,               // Minimum longitudinal cell length [m], AXISYMMETRIC only.
         SIZE
     };
 }
@@ -119,6 +122,9 @@ public:
 
     /// Return meshsize
     double getNZ() const;
+
+    double getNR() const;
+    double getMinimumLongitudinalCellSize() const;
 
     void setNX(double);
 

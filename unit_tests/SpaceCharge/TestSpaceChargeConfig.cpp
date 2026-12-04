@@ -106,6 +106,71 @@ namespace opalx::spacecharge {
             EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
         }
 
+        TEST(SpaceChargeConfigTest, BuildsAxisymmetricGridAndSourcePlane) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(*parsed.findAttribute("NR"), 10);
+            parsed.setNZ(45);
+
+            auto config = buildSpaceChargeConfig(parsed, {});
+            ASSERT_TRUE(std::holds_alternative<AxisymmetricRZConfig>(config));
+            const auto& defaults = std::get<AxisymmetricRZConfig>(config);
+            EXPECT_EQ(defaults.radialCells, 10);
+            EXPECT_EQ(defaults.longitudinalCells, 45);
+            EXPECT_DOUBLE_EQ(defaults.minimumLongitudinalCellSize, 1e-7);
+            EXPECT_FALSE(defaults.dirichletPlane.enabled());
+            const auto particleDomain = makeCartesianDomainConfig(config);
+            EXPECT_GE(particleDomain.meshSize[2], 45);
+            EXPECT_EQ(particleDomain.decomposition, (std::array<bool, 3>{false, false, true}));
+
+            Attributes::setReal(*parsed.findAttribute("MIN_GRID"), 2e-7);
+            Attributes::setReal(*parsed.findAttribute("BBOXINCR"), 5);
+            TestableEmissionSource source;
+            source.enableShiftedPlane(0.02, 3);
+            config            = buildSpaceChargeConfig(parsed, {{&source}});
+            const auto& plane = std::get<AxisymmetricRZConfig>(config).dirichletPlane;
+            EXPECT_EQ(plane.kind, DirichletPlaneType::ShiftedGreen);
+            EXPECT_DOUBLE_EQ(plane.planeZ, 0.02);
+            EXPECT_EQ(plane.maximumSteps, 3);
+            EXPECT_DOUBLE_EQ(
+                    std::get<AxisymmetricRZConfig>(config).minimumLongitudinalCellSize, 2e-7);
+            EXPECT_DOUBLE_EQ(makeCartesianDomainConfig(config).boundingBoxIncreasePercent, 5);
+        }
+
+        TEST(SpaceChargeConfigTest, RejectsIncompatibleAxisymmetricInputs) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            auto& radialCells = *parsed.findAttribute("NR");
+            auto& minimumCell = *parsed.findAttribute("MIN_GRID");
+            parsed.setNZ(9);
+            Attributes::setReal(radialCells, 6.5);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(radialCells, std::numeric_limits<int>::max() / 9);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(radialCells, 6);
+            Attributes::setReal(minimumCell, 0);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(minimumCell, 1e-7);
+            Attributes::setBool(*parsed.findAttribute("PARFFTX"), true);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setBool(*parsed.findAttribute("PARFFTX"), false);
+
+            TestableEmissionSource source;
+            Attributes::setBool(*source.findAttribute("ZEROFACE_R0Z"), true);
+            auto config = buildSpaceChargeConfig(parsed, {{&source}});
+            EXPECT_EQ(
+                    std::get<AxisymmetricRZConfig>(config).dirichletPlane.kind,
+                    DirichletPlaneType::ImageCharge);
+            Attributes::setReal(*source.findAttribute("ZEROFACEPLANEDUMP"), 1);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {{&source}}), OpalException);
+            parsed.setNX(8);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            parsed.setType("OPEN");
+            parsed.setNY(8);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+        }
+
         TEST(SpaceChargeConfigTest, DerivesP3MParticleLayoutAndBoundaryMode) {
             SpaceChargeConfig open = p3mConfig(FieldBoundaryCondition::Open);
             validateSpaceChargeConfig(open);

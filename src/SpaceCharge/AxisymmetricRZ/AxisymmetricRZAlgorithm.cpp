@@ -1,0 +1,278 @@
+/**
+ * @file AxisymmetricRZAlgorithm.cpp
+ * @brief Deposit signed charge, solve distributed targets and gather self-fields.
+ * @see \ref axisymmetric_rz_solver
+ */
+
+#include "SpaceCharge/AxisymmetricRZ/AxisymmetricRZAlgorithm.h"
+
+#include "FieldLayout/FieldLayout.h"
+#include "Physics/Physics.h"
+#include "SpaceCharge/SpaceChargeFrames.h"
+#include "Utilities/OpalException.h"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <utility>
+
+namespace opalx::spacecharge {
+    namespace {
+        /// Components packed per cell in the order \f$E_r,E_z,B_\phi\f$ in the lab frame.
+        constexpr std::size_t fieldComponents = 3;
+
+        /// Adjacent cell indices and the fraction assigned to the upper cell.
+        struct LinearWeights {
+            std::size_t lower;
+            std::size_t upper;
+            double upperWeight;
+        };
+
+        /**
+         * @brief Find linear weights relative to the cell centers.
+         * @param position Coordinate from the lower grid edge, in units of the cell spacing.
+         * @param cells Positive number of cells in the dimension.
+         * @return Clamped cell indices and weights that preserve the deposited charge at faces.
+         */
+        KOKKOS_INLINE_FUNCTION LinearWeights cellWeights(double position, std::size_t cells) {
+            const double centerIndex =
+                    Kokkos::max(0.0, Kokkos::min(position - 0.5, static_cast<double>(cells - 1)));
+            const auto lower = static_cast<std::size_t>(centerIndex);
+            return {lower, Kokkos::min(lower + 1, cells - 1), centerIndex - lower};
+        }
+
+        /**
+         * @brief Weight a source by the fraction of the step for which it is present.
+         * @param particleDt Particle step duration [s].
+         * @param fullDt Tracker step duration [s].
+         * @param emitting True to apply fractional weighting, false to use unit weight.
+         * @pre @p fullDt is positive when @p emitting is true.
+         */
+        KOKKOS_INLINE_FUNCTION double chargeWeight(
+                double particleDt, double fullDt, bool emitting) {
+            return emitting ? Kokkos::max(0.0, Kokkos::min(1.0, particleDt / fullDt)) : 1.0;
+        }
+    }  // namespace
+
+    AxisymmetricRZAlgorithm::AxisymmetricRZAlgorithm(
+            AxisymmetricRZConfig config, ParticleContainer<double, 3>& particles)
+        : config_m(std::move(config)), particles_m(particles) {
+        const auto nr   = config_m.radialCells;
+        const auto nz   = config_m.longitudinalCells;
+        const int ranks = ippl::Comm->size();
+        const int rank  = ippl::Comm->rank();
+        if (nz < static_cast<std::size_t>(ranks)
+            || nr > static_cast<std::size_t>(std::numeric_limits<int>::max()) / fieldComponents
+                               / nz) {
+            throw OpalException(
+                    "AxisymmetricRZAlgorithm",
+                    "Use at least one longitudinal cell per MPI rank and a field grid that fits "
+                    "the MPI count range.");
+        }
+
+        // Use IPPL's z-slab bounds to pack MPI target fields in global z order.
+        const ippl::NDIndex<3> cells(
+                ippl::Index(static_cast<int>(nr)), ippl::Index(1),
+                ippl::Index(static_cast<int>(nz)));
+        const ippl::FieldLayout<3> layout(
+                ippl::Comm->getCommunicator(), cells, {false, false, true}, false);
+        fieldCounts_m.resize(ranks);
+        fieldOffsets_m.resize(ranks);
+        for (int owner = 0; owner < ranks; ++owner) {
+            const auto slab       = layout.getLocalNDIndex(owner)[2];
+            fieldCounts_m[owner]  = static_cast<int>(fieldComponents * nr * slab.length());
+            fieldOffsets_m[owner] = static_cast<int>(fieldComponents * nr * slab.first());
+        }
+        const auto localSlab = layout.getLocalNDIndex(rank)[2];
+        firstLocalSlice_m    = static_cast<std::size_t>(localSlab.first());
+        pastLocalSlice_m     = firstLocalSlice_m + static_cast<std::size_t>(localSlab.length());
+
+        cellCharge_m = Kokkos::View<double*>("AxisymmetricRZ cell charge", nr * nz);
+        labFields_m = Kokkos::View<double*>("AxisymmetricRZ lab fields", fieldComponents * nr * nz);
+        hostCharge_m = Kokkos::create_mirror(cellCharge_m);
+        hostFields_m = Kokkos::create_mirror(labFields_m);
+        localFields_m.resize(fieldCounts_m[rank]);
+    }
+
+    SpaceChargeSolveResult AxisymmetricRZAlgorithm::solve(const SpaceChargeSolveContext& context) {
+        if (!context.trackingActive().front()) return {};
+
+        const auto& step             = context.stepState();
+        const auto frame             = step.frames.trackerToSolve.rigid();
+        const auto pos               = particles_m.R.getView();
+        const auto mom               = particles_m.P.getView();
+        const auto charge            = particles_m.getQView();
+        const auto invalid           = particles_m.InvalidMask.getView();
+        const bool perParticleCharge = particles_m.getQMStorageMode()
+                                       == SpaceChargeParticleContainer::QMStorageMode::Attributes;
+        const auto particleDt          = particles_m.dt.getView();
+        const auto localCount          = particles_m.getLocalNum();
+        const bool fractionallyEmitted = step.emissionActive && step.timeStep > 0.0;
+        const double dt                = step.timeStep;
+        double maxR = 0.0, minZ = 0.0, maxZ = 0.0, absCharge = 0.0, weightedPz = 0.0;
+        Kokkos::parallel_reduce(
+                "AxisymmetricRZ bounds and boost", localCount,
+                KOKKOS_LAMBDA(
+                        std::size_t i, double& rUpper, double& zLower, double& zUpper,
+                        double& totalWeight, double& totalPz) {
+                    if (invalid(i)) return;
+                    const auto r        = frame.pointTo(pos(i));
+                    const double radius = Kokkos::hypot(r[0], r[1]);
+                    rUpper              = Kokkos::max(rUpper, radius);
+                    zLower              = Kokkos::min(zLower, r[2]);
+                    zUpper              = Kokkos::max(zUpper, r[2]);
+                    const double weight = Kokkos::abs(charge(perParticleCharge ? i : 0))
+                                          * chargeWeight(particleDt(i), dt, fractionallyEmitted);
+                    totalWeight += weight;
+                    totalPz += weight * frame.vectorTo(mom(i))[2];
+                },
+                Kokkos::Max<double>(maxR), Kokkos::Min<double>(minZ), Kokkos::Max<double>(maxZ),
+                Kokkos::Sum<double>(absCharge), Kokkos::Sum<double>(weightedPz));
+        const int ranks = ippl::Comm->size();
+        if (ranks > 1) {
+            // Kokkos has reduced local particles. These host reductions produce common
+            // bounds and boost parameters, including on ranks with an empty container.
+            double bounds[] = {maxR, -minZ, maxZ};
+            ippl::Comm->allreduce(bounds, 3, std::greater<double>());
+            maxR          = bounds[0];
+            minZ          = -bounds[1];
+            maxZ          = bounds[2];
+            double sums[] = {absCharge, weightedPz};
+            ippl::Comm->allreduce(sums, 2, std::plus<double>());
+            absCharge  = sums[0];
+            weightedPz = sums[1];
+        }
+        if (absCharge == 0.0) {
+            clearSelfFields(particles_m);
+            return {};
+        }
+
+        const double meanPz  = weightedPz / absCharge;
+        const double gamma   = std::hypot(1.0, meanPz);
+        const auto nr        = config_m.radialCells;
+        const auto nz        = config_m.longitudinalCells;
+        const double pad     = 0.01 * config_m.grid.boundingBoxIncreasePercent;
+        const double minCell = config_m.minimumLongitudinalCellSize;
+        const double dr      = std::max(maxR * (1.0 + pad), minCell) / static_cast<double>(nr);
+        const auto& plane    = config_m.dirichletPlane;
+        const bool images =
+                plane.enabled() && (plane.maximumSteps == 0 || step.step < plane.maximumSteps);
+        const double zSpan   = std::max(maxZ - minZ, minCell * static_cast<double>(nz) / gamma);
+        const double zPad    = 0.5 * pad * zSpan;
+        const double zCenter = 0.5 * (minZ + maxZ);
+        const double lower   = zCenter - 0.5 * zSpan - zPad;
+        const double upper   = zCenter + 0.5 * zSpan + zPad;
+        // When the cathode borders the bunch, place it at a mesh face. A parity
+        // extension at gather then gives zero tangential electric field on the plane.
+        const bool planeAtLowerFace = images && plane.planeZ >= lower && plane.planeZ <= minZ;
+        const double zLower         = planeAtLowerFace ? plane.planeZ : lower;
+        const double dz = std::max((upper - zLower) / static_cast<double>(nz), minCell / gamma);
+        const auto imageDistance =
+                images ? std::optional<double>(gamma * (zLower - plane.planeZ)) : std::nullopt;
+
+        const auto cellCharge = cellCharge_m;
+        Kokkos::deep_copy(cellCharge, 0.0);
+        Kokkos::parallel_for(
+                "AxisymmetricRZ deposit", localCount, KOKKOS_LAMBDA(std::size_t i) {
+                    if (invalid(i)) return;
+                    const auto point  = frame.pointTo(pos(i));
+                    const auto radial = cellWeights(Kokkos::hypot(point[0], point[1]) / dr, nr);
+                    const auto axial  = cellWeights((point[2] - zLower) / dz, nz);
+                    // The native mover gives newborns a fractional dt. Deposit the same
+                    // fraction of their charge over this space-charge step.
+                    const double q = charge(perParticleCharge ? i : 0)
+                                     * chargeWeight(particleDt(i), dt, fractionallyEmitted);
+                    const double lowerZCharge = (1.0 - axial.upperWeight) * q;
+                    const double upperZCharge = axial.upperWeight * q;
+                    Kokkos::atomic_add(
+                            &cellCharge(axial.lower * nr + radial.lower),
+                            (1.0 - radial.upperWeight) * lowerZCharge);
+                    Kokkos::atomic_add(
+                            &cellCharge(axial.lower * nr + radial.upper),
+                            radial.upperWeight * lowerZCharge);
+                    Kokkos::atomic_add(
+                            &cellCharge(axial.upper * nr + radial.lower),
+                            (1.0 - radial.upperWeight) * upperZCharge);
+                    Kokkos::atomic_add(
+                            &cellCharge(axial.upper * nr + radial.upper),
+                            radial.upperWeight * upperZCharge);
+                });
+        if (ranks > 1) {
+            // Stage the Kokkos charge grid through host memory for MPI, then make the
+            // globally summed source cells available to each rank's target kernel.
+            Kokkos::deep_copy(hostCharge_m, cellCharge);
+            ippl::Comm->allreduce(hostCharge_m.data(), cellCharge.extent(0), std::plus<double>());
+            Kokkos::deep_copy(cellCharge, hostCharge_m);
+        }
+
+        const auto restFields = poisson_m.solve(
+                nr, nz, dr, gamma * dz, firstLocalSlice_m, pastLocalSlice_m, cellCharge,
+                imageDistance);
+        // The host copy completes the local device solve before field composition and
+        // MPI_Allgatherv. After assembly, copy the complete grid back for local gathering.
+        const auto hostLocal = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), restFields);
+        for (std::size_t cell = 0; cell < hostLocal.extent(0); ++cell) {
+            const auto field                          = hostLocal(cell);
+            localFields_m[fieldComponents * cell]     = gamma * (field.er + field.imageEr);
+            localFields_m[fieldComponents * cell + 1] = field.ez + field.imageEz;
+            // Image sources have the opposite velocity as well as opposite charge.
+            localFields_m[fieldComponents * cell + 2] =
+                    (meanPz / Physics::c) * (field.er - field.imageEr);
+        }
+        if (ranks > 1) {
+            MPI_Allgatherv(
+                    localFields_m.data(), static_cast<int>(localFields_m.size()), MPI_DOUBLE,
+                    hostFields_m.data(), fieldCounts_m.data(), fieldOffsets_m.data(), MPI_DOUBLE,
+                    ippl::Comm->getCommunicator());
+        } else {
+            std::copy(localFields_m.begin(), localFields_m.end(), hostFields_m.data());
+        }
+        const auto fields = labFields_m;
+        Kokkos::deep_copy(fields, hostFields_m);
+
+        const auto electric = particles_m.E.getView();
+        const auto magnetic = particles_m.B.getView();
+        Kokkos::parallel_for(
+                "AxisymmetricRZ gather", localCount, KOKKOS_LAMBDA(std::size_t i) {
+                    if (invalid(i)) {
+                        electric(i) = Vector_t<double, 3>(0.0);
+                        magnetic(i) = Vector_t<double, 3>(0.0);
+                        return;
+                    }
+                    const auto point    = frame.pointTo(pos(i));
+                    const double radius = Kokkos::hypot(point[0], point[1]);
+                    const double rCell  = radius / dr;
+                    const double zCell  = (point[2] - zLower) / dz;
+                    const auto radial   = cellWeights(rCell, nr);
+                    const auto axial    = cellWeights(zCell, nz);
+                    double values[fieldComponents];
+                    for (std::size_t component = 0; component < fieldComponents; ++component) {
+                        const auto q00 = fields(
+                                fieldComponents * (axial.lower * nr + radial.lower) + component);
+                        const auto q01 = fields(
+                                fieldComponents * (axial.lower * nr + radial.upper) + component);
+                        const auto q10 = fields(
+                                fieldComponents * (axial.upper * nr + radial.lower) + component);
+                        const auto q11 = fields(
+                                fieldComponents * (axial.upper * nr + radial.upper) + component);
+                        const double lowZ  = q00 + radial.upperWeight * (q01 - q00);
+                        const double highZ = q10 + radial.upperWeight * (q11 - q10);
+                        values[component]  = lowZ + axial.upperWeight * (highZ - lowZ);
+                    }
+                    // Er and Bphi are odd across the axis, Ez is even.
+                    const double radialParity = Kokkos::min(1.0, 2.0 * rCell);
+                    const double planeParity =
+                            planeAtLowerFace ? Kokkos::min(1.0, 2.0 * zCell) : 1.0;
+                    const double er   = values[0] * radialParity * planeParity;
+                    const double bPhi = values[2] * radialParity;
+                    const double x    = radius > 0.0 ? point[0] / radius : 0.0;
+                    const double y    = radius > 0.0 ? point[1] / radius : 0.0;
+                    electric(i) = frame.vectorFrom(Vector_t<double, 3>(er * x, er * y, values[1]));
+                    magnetic(i) = frame.vectorFrom(Vector_t<double, 3>(-bPhi * y, bPhi * x, 0.0));
+                });
+        return {.backendSolves = 1};
+    }
+
+}  // namespace opalx::spacecharge
