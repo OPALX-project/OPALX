@@ -13,7 +13,15 @@
 #include <memory>
 #include <string>
 
-class Monitor : public ElementBase {
+/**
+ * @brief MONITOR: records the particles that pass the plane z = 0 of its own frame.
+ *
+ * A monitor has no field for the bunch. A TYPE SPATIAL monitor records every particle that
+ * passes the plane forward, from z < 0 to z >= 0 (applyPlanes()). A TYPE TEMPORAL monitor
+ * records no single particles; it saves the whole bunch when the reference particle passes.
+ * Both record the reference particle when it passes the plane forward (applyPlanesOnHost()).
+ */
+class Monitor : public FramelessElement {
 public:
     /// Constructor with given name.
     explicit Monitor(const std::string& name);
@@ -22,28 +30,36 @@ public:
     Monitor(const Monitor&);
     ~Monitor() override;
 
-    /**
-     * @brief Record the particles whose straight path over one own dt from their current
-     *        position crosses the monitor plane, at time time.fieldTime() plus the crossed
-     *        fraction of that dt. Does nothing unless time.record.
-     *
-     * The positions must be those half a step after the step start.
-     */
-    virtual void apply(
-            const std::shared_ptr<ParticleContainer_t>& pc, const StepTime& time) override;
+    bool hasPlanes() const override { return true; }
 
     /**
-     * @brief Record the reference particle if it crosses the monitor plane in the next step.
+     * @brief For a TYPE SPATIAL monitor that is online, record every particle of @p pc whose
+     *        piece of @p path passed the plane forward.
      *
-     * A monitor has no field. Called by OpalBeamline::recordReference() for the reference
-     * step of the step loop, with the state half a step after the start; does nothing while
-     * setRecordReference(false).
-     * @param R Position [m] in the monitor's local frame.
-     * @param P Momentum (beta gamma) in the monitor's local frame.
-     * @param t Time [s].
+     * With a and b the start and the end of the piece in the monitor's frame, the particle
+     * passed if a_z < 0 and b_z >= 0, at the fraction f = -a_z / (b_z - a_z). Recorded, in the
+     * monitor's frame: the point a + f (b - a), the momentum p0 + f (p - p0) from the start
+     * momentum p0 to the end momentum p (on a drift both are the same), and the time
+     * StraightPath::timeAt() with the particle's own dt.
      */
-    virtual void recordReference(
-            const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, const double t);
+    void applyPlanes(
+            const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal,
+            const StraightPath& path) override;
+
+    /**
+     * @brief If @p record and the monitor is online, record the reference particle if its piece
+     *        of path from @p start to @p end passed the plane forward, with the test of
+     *        applyPlanes(). Never changes @p end; returns false.
+     *
+     * The reference row holds, in the lab frame, the point on the plane and the momentum there,
+     * interpolated as in applyPlanes(); the time at the fraction f of the piece; the path length
+     * of the first beam at the start of the step plus the distance from its stored reference
+     * position (which the tracker moves on after the reference step) to the point; and the step
+     * number. A TYPE TEMPORAL monitor then saves the bunch (driftToCorrectPositionAndSave()).
+     */
+    bool applyPlanesOnHost(
+            const track_reference::State& start, track_reference::State& end, double startTime,
+            double endTime, bool record) override;
 
     /// Takes ASCIIDUMP and COMPUTEPERCENTILES.
     void setRunValues(
@@ -60,29 +76,34 @@ public:
 
     void setCollectionType(CollectionType type);
 
-    /**
-     * @brief Whether a reference particle that crosses the monitor is recorded.
-     * @note The tracker turns this off for the reference start and the reference pass; only
-     *       the step loop records.
-     */
-    void setRecordReference(bool record) { recordReference_m = record; }
-
     virtual int getRequiredNumberOfTimeSteps() const override;
 
-    virtual bool isInside(const Vector_t<double, 3>& r) const override;
-
-    /// The isInside() window |z| <= L/2 around the monitor plane joined with the body [0, L).
-    BoundingBox getLocalSupportBox(double reach) const override;
-
 private:
-    void driftToCorrectPositionAndSave(const Vector_t<double, 3>& R, const Vector_t<double, 3>& P);
+    /**
+     * @brief The fraction of the straight piece from @p a to @p b (monitor frame, m) at which it
+     *        passes the plane z = 0 forward, from a_z < 0 to b_z >= 0; -1 if it does not.
+     */
+    KOKKOS_INLINE_FUNCTION static double passedFraction(
+            const Vector_t<double, 3>& a, const Vector_t<double, 3>& b) {
+        return a(2) < 0.0 && b(2) >= 0.0 ? -a(2) / (b(2) - a(2)) : -1.0;
+    }
+
+    /**
+     * @brief Add a row for each particle of the first beam, in the frame at the point @p refR
+     *        with its z axis along @p refP (both in the monitor's frame), at the time @p time
+     *        (s) when the reference passed the plane.
+     *
+     * The particles are at the end of the step, the bunch time; each goes back along its
+     * momentum by c (bunch time - @p time) beta. The momenta stay in the bunch frame.
+     */
+    void driftToCorrectPositionAndSave(
+            const Vector_t<double, 3>& refR, const Vector_t<double, 3>& refP, double time);
 
     Monitor& operator=(const Monitor&) = delete;
 
     std::string filename_m; /**< The name of the output file */
     CollectionType type_m;
     unsigned int numPassages_m;
-    bool recordReference_m = true;  ///< See setRecordReference().
 
     // Run values, see setRunValues(); the defaults are those of a fresh run without OPTION.
     bool asciiDump_m          = false;
@@ -96,10 +117,5 @@ private:
 inline void Monitor::setCollectionType(CollectionType type) { type_m = type; }
 
 inline int Monitor::getRequiredNumberOfTimeSteps() const { return 1; }
-
-inline bool Monitor::isInside(const Vector_t<double, 3>& r) const {
-    const double length = getGeometry().getElementLength();
-    return std::abs(r(2)) <= 0.5 * length && ApertureHelper::isInsideAperture(r, aperture_m);
-}
 
 #endif  // OPALX_Monitor_HH

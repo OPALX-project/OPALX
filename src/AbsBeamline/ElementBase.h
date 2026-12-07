@@ -20,6 +20,7 @@
 #include "Algorithms/Quaternion.hpp"
 #include "BeamlineGeometry/Geometry.h"
 #include "OPALTypes.h"
+#include "Physics/Physics.h"
 #include "Structure/BoundingBox.h"
 #include "Utilities/GeneralOpalException.h"
 #include "VectorMath.h"
@@ -38,6 +39,10 @@ namespace opalx::run {
     struct OptionValues;
     struct RunContext;
 }  // namespace opalx::run
+
+namespace track_reference {
+    struct State;
+}  // namespace track_reference
 
 enum class ElementType : unsigned short {
     ANY,
@@ -106,12 +111,56 @@ struct StepTime {
     /// Fraction of the step at which the fields are sampled: 1/2 for the Boris kick, the stage
     /// fraction c_i for a Runge-Kutta stage.
     double fieldFraction = 0.5;
-    /// Whether diagnostics (MONITOR) record in this call. A scheme that evaluates the fields
-    /// several times per step lets them record in one of these calls only.
-    bool record = true;
 
     /// Time at which the fields are sampled (s).
     double fieldTime() const { return t + fieldFraction * dt; }
+};
+
+/**
+ * @brief The straight segment of path the particles of a container took last, passed to
+ *        ElementBase::applyPlanes().
+ */
+struct StraightPath {
+
+    double endTime = 0.0;
+
+    /// Time step units, 1/2 for Boris and 1 for RK4...
+    double duration = 0.0;
+
+    /// Particle starting positions and momenta relative to current R. 
+    Kokkos::View<Vector_t<double, 3>*> startR, startP;
+
+    /**
+     * @brief Where particle @p i was (@p r0) and what momentum it had (@p p0) at the start of
+     *        the segment.
+     *
+     * If startR and startP are filled, the answer is read from them. Otherwise the segment was a
+     * drift: the particle moved in a straight line with the constant velocity v = c p / gamma
+     * for the time duration * dt. So it started at r - v * duration * dt, with the same
+     * momentum. gamma is sqrt(1 + p.p), because p is beta gamma.
+     *
+     * @param r Position of the particle now, at the end of the segment (m).
+     * @param p Momentum of the particle now (beta gamma).
+     * @param dt Time step of the particle (s).
+     */
+    KOKKOS_INLINE_FUNCTION void start(
+            size_t i, const Vector_t<double, 3>& r, const Vector_t<double, 3>& p, double dt,
+            Vector_t<double, 3>& r0, Vector_t<double, 3>& p0) const {
+        /// RK4
+        if (startR.is_allocated()) {
+            r0 = startR(i);
+            p0 = startP(i);
+            return;
+        }
+        /// Boris
+        r0 = r - (Physics::c * duration * dt / Kokkos::sqrt(1.0 + dot(p))) * p;
+        p0 = p;
+    }
+
+    /// @brief Time at the fraction @p f of the segment for a particle with the time step @p dt (s).
+    KOKKOS_INLINE_FUNCTION double timeAt(double f, double dt) const {
+        return endTime - (1.0 - f) * duration * dt;
+    }
 };
 
 /// How ParallelTracker uses an element of the tracked line.
@@ -362,6 +411,36 @@ public:
      */
     virtual size_t markOutsideAperture(
             const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal);
+
+    /// @brief Whether the element acts when a particle passes a plane; OpalBeamline calls
+    ///        applyPlanes() and applyPlanesOnHost() only then.
+    virtual bool hasPlanes() const { return false; }
+
+    /**
+     * @brief Act on the particles of @p pc that passed a plane of this element on @p path.
+     *
+     * Called by OpalBeamline::applyPlanes() only if hasPlanes(). The element may record these
+     * particles and may change their R and P. The default does nothing.
+     * @param toLocal Transform from the frame of the particles of @p pc to the element's frame,
+     *        for positions and momenta (as in markOutsideAperture()).
+     */
+    virtual void applyPlanes(
+            const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal,
+            const StraightPath& path);
+
+    /**
+     * @brief Act on one particle, on the host, on the straight segment of path it took from
+     *        @p start to @p end, both in the element's own frame (m and beta gamma).
+     *
+     * The element may record, only if @p record, and may change @p end. What it does to @p end
+     * must not depend on @p record. The default does nothing.
+     * @param startTime Time at @p start (s).
+     * @param endTime Time at @p end (s).
+     * @return Whether it changed @p end.
+     */
+    virtual bool applyPlanesOnHost(
+            const track_reference::State& start, track_reference::State& end, double startTime,
+            double endTime, bool record);
 
     // Design energy for elements such as RF-cavities
     virtual double getDesignEnergy() const;

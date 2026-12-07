@@ -23,12 +23,14 @@ public:
 
     void advance() override {
         halfDrift();
+        applyPlanes(0.5, 0.5);
         solveSelfFields();
         emit(EmissionStart::HalfDrifted);
         applySourcePlaneLoss();
         addExternalFields();
         kick();
         halfDrift();
+        applyPlanes(1.0, 0.5);
     }
 };
 
@@ -43,11 +45,13 @@ public:
     void advance() override {
         solveSelfFields();
         halfDrift();
+        applyPlanes(0.5, 0.5);
         emit(EmissionStart::HalfDrifted);
         applySourcePlaneLoss();
         addExternalFields();
         kick();
         halfDrift();
+        applyPlanes(1.0, 0.5);
     }
 };
 

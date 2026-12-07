@@ -75,15 +75,18 @@ struct BunchReference::ReferencePass {
     std::set<std::string> visited = {};
 };
 
-track_reference::FieldEvaluator track_reference::beamlineFields(
-        OpalBeamline& beamline, bool diagnostics) {
-    return [&beamline, diagnostics](
-                   const Vector_t<double, 3>& r, const Vector_t<double, 3>& p, double t,
-                   bool record, Vector_t<double, 3>& electric, Vector_t<double, 3>& magnetic) {
-        const ElementSet elements = beamline.getElements(r);
-        const bool hit            = beamline.applyOnHost(elements, r, t, electric, magnetic);
-        if (diagnostics && record) beamline.recordReference(elements, r, p, t);
-        return hit;
+track_reference::FieldEvaluator track_reference::beamlineFields(OpalBeamline& beamline) {
+    return [&beamline](
+                   const Vector_t<double, 3>& r, const Vector_t<double, 3>&, double t,
+                   Vector_t<double, 3>& electric, Vector_t<double, 3>& magnetic) {
+        return beamline.applyOnHost(r, t, electric, magnetic);
+    };
+}
+
+track_reference::PlaneEvaluator track_reference::beamlinePlanes(
+        OpalBeamline& beamline, bool record) {
+    return [&beamline, record](const State& start, State& end, double startTime, double endTime) {
+        beamline.applyPlanesOnHost(start, end, startTime, endTime, record);
     };
 }
 
@@ -223,7 +226,7 @@ bool BunchReference::findStartPositions(
             }
         }
 
-        updateReferenceParticles();
+        updateReferenceParticles(false);
 
         for (size_t i = 0; i < containers.size(); ++i) {
             if (!containers[i] || bunch_m.isFollower(i)) {
@@ -483,7 +486,7 @@ void BunchReference::logReturn(
 void BunchReference::advance() {
     Inform m("BunchReference::advance");
     if (bunch_m.getT() > 0.0) {
-        updateReferenceParticles();
+        updateReferenceParticles(true);
         updateRefToLabCSTrafo();
     }
 
@@ -558,7 +561,7 @@ void BunchReference::copyFollowers() {
     }
 }
 
-void BunchReference::updateReferenceParticles() {
+void BunchReference::updateReferenceParticles(const bool record) {
     const double dt = std::min(bunch_m.getT(), bunch_m.getdT());
 
     const size_t n = bunch_m.getNumParticleContainers();
@@ -576,7 +579,7 @@ void BunchReference::updateReferenceParticles() {
         const Vector_t<double, 3> before = pc.getRefPartR();
         const auto end                   = referenceStep(
                 pc.requireReference("BunchReference::updateReferenceParticles"),
-                {pc.getRefPartR(), pc.getRefPartP()}, dt, bunch_m.getT(), true);
+                {pc.getRefPartR(), pc.getRefPartP()}, dt, bunch_m.getT(), record);
         pc.setRefPartR(end.position);
         pc.setRefPartP(end.momentum);
         if (end.hitMaterial) {
@@ -594,10 +597,11 @@ void BunchReference::updateReferenceParticles() {
 
 track_reference::State BunchReference::referenceStep(
         const PartData& particle, const track_reference::State& start, double dt, double endTime,
-        bool diagnostics) const {
+        bool record) const {
     return scheme_m.advanceReference(
             start, dt, endTime, particle.getM(), particle.getQ(),
-            track_reference::beamlineFields(beamline_m, diagnostics));
+            track_reference::beamlineFields(beamline_m),
+            track_reference::beamlinePlanes(beamline_m, record));
 }
 
 void BunchReference::updateRefToLabCSTrafo() {

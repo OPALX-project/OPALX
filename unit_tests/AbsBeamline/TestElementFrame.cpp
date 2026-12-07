@@ -98,7 +98,7 @@ namespace {
         Multipole multipole("multipole");
         Monitor monitor("monitor");
         EXPECT_EQ(multipole.fieldFrame(), ElementFrame::Local);
-        EXPECT_EQ(monitor.fieldFrame(), ElementFrame::Local);
+        EXPECT_EQ(monitor.fieldFrame(), ElementFrame::None);
         EXPECT_EQ(Drift("drift").fieldFrame(), ElementFrame::None);
     }
 

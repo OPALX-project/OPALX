@@ -1,6 +1,11 @@
+// Opens the reference rows of a Monitor (Monitor::lossDs_m, LossDataSink::RefPartR_m) to the
+// tests.
+#define private public
+#include "AbsBeamline/Monitor.h"
+#undef private
+
 #include "../BunchBeam.h"
 #include "../KeywordObjects.h"
-#include "AbsBeamline/Monitor.h"
 #include "AbsBeamline/Multipole.h"
 #include "Algorithms/BunchReference.h"
 #include "Algorithms/PartData.h"
@@ -14,17 +19,16 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <vector>
 
 using track_reference::State;
 using Vector = Vector_t<double, 3>;
 
 namespace {
-    class CountingMonitor : public Monitor {
-    public:
-        CountingMonitor() : Monitor("M") { getGeometry().setElementLength(1); }
-        void initialise(PartBunch_t*) override {}
-        void recordReference(const Vector&, const Vector&, const double) override { ++calls; }
-        int calls = 0;
+    /// The arguments of one call of a plane callback.
+    struct Piece {
+        State start, end;
+        double startTime, endTime;
     };
 
 }  // namespace
@@ -48,9 +52,8 @@ TEST_F(TrackReferenceStepTest, DriftAndMidpointTime) {
     const State start{Vector(0.2, -0.1, 0.3), Vector(0.3, 0.4, 1.2)};
     const double dt = 1e-10, time = 2e-9;
     int calls  = 0;
-    auto field = [&](const Vector& r, const Vector& p, double t, bool record, Vector&, Vector&) {
+    auto field = [&](const Vector& r, const Vector& p, double t, Vector&, Vector&) {
         ++calls;
-        EXPECT_TRUE(record);
         EXPECT_DOUBLE_EQ(t, time - 0.5 * dt);
         for (unsigned d = 0; d < 3; ++d)
             EXPECT_NEAR(
@@ -80,7 +83,7 @@ TEST_F(TrackReferenceStepTest, MagneticBorisAngleAndEnergyForBothCharges) {
     for (double charge : {-1., 1.}) {
         const auto end = track_reference::advance(
                 start, dt, dt, mass, charge,
-                [&](const Vector&, const Vector&, double, bool, Vector&, Vector& b) {
+                [&](const Vector&, const Vector&, double, Vector&, Vector& b) {
                     b(1) = fieldStrength;
                     return false;
                 });
@@ -94,33 +97,119 @@ TEST_F(TrackReferenceStepTest, MagneticBorisAngleAndEnergyForBothCharges) {
     }
 }
 
+TEST_F(TrackReferenceStepTest, PlanesSeeEachHalfPush) {
+    const State start{Vector(0.2, -0.1, 0.3), Vector(0.3, 0.4, 1.2)};
+    const double mass = 9.382720813e8, dt = 1e-10, time = 2e-9;
+    const auto field = [](const Vector&, const Vector&, double, Vector& e, Vector& b) {
+        e(0) = 1e7;
+        b(1) = 0.8;
+        return false;
+    };
+    std::vector<Piece> pieces;
+    const auto end = track_reference::advance(
+            start, dt, time, mass, 1, field,
+            [&](const State& from, State& to, double startTime, double endTime) {
+                pieces.push_back({from, to, startTime, endTime});
+            });
+    ASSERT_EQ(pieces.size(), 2u);
+    EXPECT_EQ(pieces[0].startTime, time - dt);
+    EXPECT_EQ(pieces[0].endTime, time - 0.5 * dt);
+    EXPECT_EQ(pieces[1].startTime, time - 0.5 * dt);
+    EXPECT_EQ(pieces[1].endTime, time);
+    for (unsigned d = 0; d < 3; ++d) {
+        EXPECT_EQ(pieces[0].start.position(d), start.position(d));
+        EXPECT_EQ(pieces[0].end.position(d), pieces[1].start.position(d));
+        EXPECT_EQ(pieces[1].end.position(d), end.position(d));
+        EXPECT_EQ(pieces[1].end.momentum(d), end.momentum(d));
+    }
+    // Each piece is a drift over half the step; the kick lies between them.
+    for (const Piece& piece : pieces) {
+        const Vector& p = piece.start.momentum;
+        for (unsigned d = 0; d < 3; ++d) {
+            EXPECT_EQ(piece.end.momentum(d), p(d));
+            EXPECT_NEAR(
+                    piece.end.position(d),
+                    piece.start.position(d)
+                            + 0.5 * Physics::c * dt * p(d) / std::sqrt(1 + dot(p, p)),
+                    2e-16);
+        }
+    }
+    EXPECT_NE(pieces[0].end.momentum(0), pieces[1].start.momentum(0));
+}
+
+TEST_F(TrackReferenceStepTest, PlanesCanChangeTheStateBetweenTheHalfPushes) {
+    const State start{Vector(0.2, -0.1, 0.3), Vector(0.3, 0.4, 1.2)};
+    const double mass = 9.382720813e8, dt = 1e-10, time = 2e-9;
+    const Vector change(0.01, -0.02, 0.05);
+    Vector seen(0);
+    const auto field = [&](const Vector&, const Vector& p, double, Vector& e, Vector& b) {
+        seen = p;
+        e(0) = 1e7;
+        b(1) = 0.8;
+        return false;
+    };
+    const auto end = track_reference::advance(
+            start, dt, time, mass, 1, field, [&](const State&, State& to, double, double endTime) {
+                if (endTime == time - 0.5 * dt) to.momentum += change;
+            });
+
+    // The same step by hand: half push, the change, the kick in the field at the changed state,
+    // half push.
+    const BorisPusher pusher;
+    const double scale = Physics::c * dt;
+    State byHand       = start;
+    byHand.position /= scale;
+    pusher.push(byHand.position, byHand.momentum, dt);
+    byHand.position *= scale;
+    byHand.momentum += change;
+    for (unsigned d = 0; d < 3; ++d)
+        EXPECT_EQ(seen(d), byHand.momentum(d));
+    Vector electric(0), magnetic(0);
+    field(byHand.position, byHand.momentum, time - 0.5 * dt, electric, magnetic);
+    pusher.kick(byHand.position, byHand.momentum, electric, magnetic, dt, mass, 1);
+    byHand.position /= scale;
+    pusher.push(byHand.position, byHand.momentum, dt);
+    byHand.position *= scale;
+    for (unsigned d = 0; d < 3; ++d) {
+        EXPECT_EQ(end.position(d), byHand.position(d));
+        EXPECT_EQ(end.momentum(d), byHand.momentum(d));
+    }
+}
+
+// A step of about 2.1 cm through the plane of a MONITOR at z = 0.5 m, once as a trial and once
+// committed: only the committed step records the reference, and both end the same.
 TEST_F(TrackReferenceStepTest, BeamlineTrialsDoNotWriteMonitors) {
     auto beamObject = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
     Beam& beam      = *beamObject;
     PartBunch_t bunch(
             {opalx::test::bunchBeam(beam, 0)}, opalx::spacecharge::CartesianDomainConfig3D{});
     OpalBeamline lattice;
-    auto monitor = std::make_shared<CountingMonitor>();
-    monitor->setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector(0), Quaternion()));
+    auto monitor = std::make_shared<Monitor>("M");
+    monitor->getGeometry().setElementLength(0.01);
+    monitor->setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector(0, 0, 0.5), Quaternion()));
     monitor->fixPosition();
     lattice.addElement(monitor, bunch);
     lattice.placeElements();
     lattice.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
-    auto* stored = dynamic_cast<CountingMonitor*>(lattice.getElements().begin()->get());
-    ASSERT_NE(stored, nullptr);
     const PartData reference(1., 9.382720813e8, 1e6);
-    const State start{Vector(0, 0, 0.2), Vector(0, 0, 1)};
-    const auto trial = track_reference::advance(
-            start, 1e-10, 1e-10, reference.getM(), reference.getQ(),
-            track_reference::beamlineFields(lattice, false));
-    EXPECT_EQ(stored->calls, 0);
-    const auto committed = track_reference::advance(
-            start, 1e-10, 1e-10, reference.getM(), reference.getQ(),
-            track_reference::beamlineFields(lattice, true));
-    EXPECT_EQ(stored->calls, 1);
+    const State start{Vector(0, 0, 0.49), Vector(0, 0, 1)};
+    const auto step = [&](const bool record) {
+        return track_reference::advance(
+                start, 1e-10, 1e-10, reference.getM(), reference.getQ(),
+                track_reference::beamlineFields(lattice),
+                track_reference::beamlinePlanes(lattice, record));
+    };
+
+    const auto trial = step(false);
+    EXPECT_TRUE(monitor->lossDs_m->RefPartR_m.empty());
+    EXPECT_EQ(monitor->numPassages_m, 0u);
+    const auto committed = step(true);
+    EXPECT_EQ(monitor->lossDs_m->RefPartR_m.size(), 1u);
+    EXPECT_EQ(monitor->numPassages_m, 1u);
+    ASSERT_GT(committed.position(2), 0.5);
     for (unsigned d = 0; d < 3; ++d) {
-        EXPECT_DOUBLE_EQ(trial.position(d), committed.position(d));
-        EXPECT_DOUBLE_EQ(trial.momentum(d), committed.momentum(d));
+        EXPECT_EQ(trial.position(d), committed.position(d));
+        EXPECT_EQ(trial.momentum(d), committed.momentum(d));
     }
 }
 
@@ -161,7 +250,7 @@ TEST_F(TrackReferenceStepTest, LineOrderMakesReferenceFieldSumsIndependentOfAddr
         EXPECT_EQ(magnetic(1), (dipoles[0] + dipoles[1]) + dipoles[2]);
         const auto end = track_reference::advance(
                 start, 1e-9, 1e-9, reference.getM(), reference.getQ(),
-                track_reference::beamlineFields(lattice, false));
+                track_reference::beamlineFields(lattice));
         for (unsigned d = 0; d < 3; ++d) {
             snapshots[arrangement][d]     = electric(d);
             snapshots[arrangement][3 + d] = magnetic(d);
@@ -215,7 +304,7 @@ TEST_F(TrackReferenceStepTest, MisalignmentMovesTheElementForBunchAndReference) 
     const PartData reference(1., 9.382720813e8, 1e6);
     const auto end = track_reference::advance(
             State{Vector(0., 0., 0.5), forward}, 1e-10, 1e-10, reference.getM(), reference.getQ(),
-            track_reference::beamlineFields(lattice, false));
+            track_reference::beamlineFields(lattice));
     EXPECT_FALSE(end.hitMaterial);
     EXPECT_NE(end.momentum(0), 0.);
     EXPECT_EQ(end.momentum(1), 0.);
@@ -278,7 +367,7 @@ TEST_F(TrackReferenceStepTest, CircularOrbitPassesTheLaunchPlaneOncePerTurn) {
             Physics::two_pi * gamma * mass / (Physics::c * Physics::c * charge * field);
     const unsigned stepsPerTurn = 500;
     const double dt             = period / stepsPerTurn;
-    const auto uniformField = [&](const Vector&, const Vector&, double, bool, Vector&, Vector& b) {
+    const auto uniformField     = [&](const Vector&, const Vector&, double, Vector&, Vector& b) {
         b(1) = field;
         return false;
     };

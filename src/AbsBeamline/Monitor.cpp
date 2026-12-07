@@ -8,6 +8,7 @@
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
 #include "Physics/Units.h"
+#include "Steppers/TrackReferenceStep.h"
 #include "Structure/LossDataSink.h"
 #include "Track/RunDescription.h"
 #include "Utilities/Util.h"
@@ -22,7 +23,7 @@ const double Monitor::halfLength_s = 0.005;
 Monitor::Monitor() : Monitor("") {}
 
 Monitor::Monitor(const Monitor& right)
-    : ElementBase(right),
+    : FramelessElement(right),
       filename_m(right.filename_m),
       type_m(right.type_m),
       numPassages_m(0),
@@ -30,125 +31,110 @@ Monitor::Monitor(const Monitor& right)
       computePercentiles_m(right.computePercentiles_m) {}
 
 Monitor::Monitor(const std::string& name)
-    : ElementBase(name),
-      filename_m(""),
-      type_m(CollectionType::SPATIAL),
-      numPassages_m(0) {}
+    : FramelessElement(name), filename_m(""), type_m(CollectionType::SPATIAL), numPassages_m(0) {}
 
 Monitor::~Monitor() {}
 
-void Monitor::apply(const std::shared_ptr<ParticleContainer_t>& pc, const StepTime& time) {
-    if (!online_m || lossDs_m == nullptr || pc == nullptr || !time.record) {
+void Monitor::applyPlanes(
+        const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal,
+        const StraightPath& path) {
+    if (!online_m || lossDs_m == nullptr || pc == nullptr || type_m != CollectionType::SPATIAL) {
         return;
     }
 
-    if (type_m != CollectionType::SPATIAL) {
+    // Count on the device first; most calls find no particle at the plane and copy nothing.
+    const auto nLoc   = pc->getLocalNum();
+    const auto Rview  = pc->R.getView();
+    const auto Pview  = pc->P.getView();
+    const auto dtview = pc->dt.getView();
+    size_t passed     = 0;
+    Kokkos::parallel_reduce(
+            "Monitor::applyPlanes", nLoc,
+            KOKKOS_LAMBDA(const size_t i, size_t& count) {
+                Vector_t<double, 3> r0, p0;
+                path.start(i, Rview(i), Pview(i), dtview(i), r0, p0);
+                count += passedFraction(toLocal.pointTo(r0), toLocal.pointTo(Rview(i))) >= 0.0;
+            },
+            passed);
+    if (passed == 0) {
         return;
     }
-
-    const long long globalStep = time.step;
-    const double sPos          = pc->get_sPos();
-
-    if (globalStep == 0 && std::abs(sPos) < 1.0e-14) {
-        Inform msg("Monitor::apply(pc)");
-        msg << level5 << "Ignoring pre-tracking spatial particle crossing"
-            << " globalStep=" << globalStep << " pc_spos=" << sPos << endl;
-        return;
-    }
-
-    const auto nLoc = pc->getLocalNum();
-    if (nLoc == 0) {
-        return;
-    }
-
-    auto Rview  = pc->R.getView();
-    auto Pview  = pc->P.getView();
-    auto dtview = pc->dt.getView();
-    auto IDview = pc->ID.getView();
-    auto Qview  = pc->getQView();
-    auto Mview  = pc->getMView();
 
     auto hR  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Rview);
     auto hP  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Pview);
     auto hdt = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), dtview);
-    auto hID = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), IDview);
-    auto hQ  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Qview);
-    auto hM  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Mview);
+    auto hID = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->ID.getView());
+    auto hQ  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->getQView());
+    auto hM  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->getMView());
+
+    using HostVectors = Kokkos::View<ippl::Vector<double, 3>*, Kokkos::HostSpace>;
+    HostVectors hStartR, hStartP;
+    if (path.startR.is_allocated()) {
+        hStartR = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), path.startR);
+        hStartP = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), path.startP);
+    }
+    // The start of a drift, StraightPath::start() without start views.
+    StraightPath drift;
+    drift.endTime  = path.endTime;
+    drift.duration = path.duration;
 
     const bool hasSpin = pc->hasSpin();
-    using SpinHostView = Kokkos::View<ippl::Vector<double, 3>*, Kokkos::HostSpace>;
-    SpinHostView hPol;
+    HostVectors hPol;
     if (hasSpin) {
-        auto Polview = pc->Pol.getView();
-        hPol         = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Polview);
+        hPol = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->Pol.getView());
     }
 
     const bool qmAreAttributes =
             (pc->getQMStorageMode() == ParticleContainer_t::QMStorageMode::Attributes);
 
-    const double fieldTime = time.fieldTime();
-
     for (size_t i = 0; i < nLoc; ++i) {
-        const Vector_t<double, 3> R = hR(i);
         const Vector_t<double, 3> P = hP(i);
-        const double dt             = hdt(i);
-
-        const Vector_t<double, 3> singleStep = Physics::c * dt * Util::getBeta(P);
-
-        if (singleStep(2) == 0.0) {
+        Vector_t<double, 3> r0, p0;
+        if (hStartR.is_allocated()) {
+            r0 = hStartR(i);
+            p0 = hStartP(i);
+        } else {
+            drift.start(i, hR(i), P, hdt(i), r0, p0);
+        }
+        const Vector_t<double, 3> a = toLocal.pointTo(r0);
+        const Vector_t<double, 3> b = toLocal.pointTo(hR(i));
+        const double f              = passedFraction(a, b);
+        if (f < 0.0) {
             continue;
         }
 
-        if (dt * R(2) < 0.0 && dt * (R(2) + singleStep(2)) > 0.0) {
-            const double frac = -R(2) / singleStep(2);
+        const Vector_t<double, 3> crossingR = a + f * (b - a);
+        const Vector_t<double, 3> crossingP =
+                toLocal.vectorTo(Vector_t<double, 3>(p0 + f * (P - p0)));
+        const double crossingTime = path.timeAt(f, hdt(i));
 
-            const Vector_t<double, 3> crossingR = R + frac * singleStep;
-            const double crossingTime           = fieldTime + frac * dt;
+        const std::size_t id = static_cast<std::size_t>(hID(i));
+        const double q       = qmAreAttributes ? hQ(i) : hQ(0);
+        const double m       = qmAreAttributes ? hM(i) : hM(0);
 
-            const std::size_t id = static_cast<std::size_t>(hID(i));
-            const double q       = qmAreAttributes ? hQ(i) : hQ(0);
-            const double m       = qmAreAttributes ? hM(i) : hM(0);
-
-            if (hasSpin) {
-                const Vector_t<double, 3> pol(
-                        static_cast<double>(hPol(i)[0]), static_cast<double>(hPol(i)[1]),
-                        static_cast<double>(hPol(i)[2]));
-                lossDs_m->addParticle(OpalParticle(id, crossingR, P, crossingTime, q, m, pol));
-            } else {
-                lossDs_m->addParticle(OpalParticle(id, crossingR, P, crossingTime, q, m));
-            }
+        if (hasSpin) {
+            const Vector_t<double, 3> pol(
+                    static_cast<double>(hPol(i)[0]), static_cast<double>(hPol(i)[1]),
+                    static_cast<double>(hPol(i)[2]));
+            lossDs_m->addParticle(OpalParticle(id, crossingR, crossingP, crossingTime, q, m, pol));
+        } else {
+            lossDs_m->addParticle(OpalParticle(id, crossingR, crossingP, crossingTime, q, m));
         }
     }
 }
 
 void Monitor::driftToCorrectPositionAndSave(
-        const Vector_t<double, 3>& refR, const Vector_t<double, 3>& refP) {
-    if (lossDs_m == nullptr || RefPartBunch_m == nullptr) {
-        return;
-    }
-
+        const Vector_t<double, 3>& refR, const Vector_t<double, 3>& refP, const double time) {
     const std::shared_ptr<ParticleContainer_t> pc = RefPartBunch_m->getParticleContainer();
-    if (!pc) {
-        return;
-    }
     pc->requireReferenceFrame("Monitor::driftToCorrectPositionAndSave");
 
-    const double dt  = RefPartBunch_m->getdT();
-    const double cdt = Physics::c * dt;
-
-    const Vector_t<double, 3> driftPerTimeStep = cdt * Util::getBeta(refP);
-
-    if (driftPerTimeStep(2) == 0.0) {
-        return;
-    }
-
-    const double tau = -refR(2) / driftPerTimeStep(2);
-
     const CoordinateSystemTrafo update(
-            refR + tau * driftPerTimeStep, getQuaternion(refP, Vector_t<double, 3>(0.0, 0.0, 1.0)));
+            refR, getQuaternion(refP, Vector_t<double, 3>(0.0, 0.0, 1.0)));
 
     const CoordinateSystemTrafo refToLocalCSTrafo =
             update * (misalignment_m * (getCSTrafoGlobal2Local() * pc->getToLabTrafo()));
+
+    const double cBack = Physics::c * (RefPartBunch_m->getT() - time);
 
     auto Rview  = pc->R.getView();
     auto Pview  = pc->P.getView();
@@ -174,8 +160,6 @@ void Monitor::driftToCorrectPositionAndSave(
 
     const bool qmAreAttributes =
             (pc->getQMStorageMode() == ParticleContainer_t::QMStorageMode::Attributes);
-
-    const double particleTime = RefPartBunch_m->getT();
 
     for (size_t i = 0; i < nLoc; ++i) {
         const Vector_t<double, 3> globalR = hR(i);
@@ -183,9 +167,7 @@ void Monitor::driftToCorrectPositionAndSave(
 
         const Vector_t<double, 3> beta = refToLocalCSTrafo.rotateTo(Util::getBeta(globalP));
 
-        const Vector_t<double, 3> dS = (tau - 0.5) * cdt * beta;
-
-        const Vector_t<double, 3> localR = refToLocalCSTrafo.transformTo(globalR) + dS;
+        const Vector_t<double, 3> localR = refToLocalCSTrafo.transformTo(globalR) - cBack * beta;
 
         const std::size_t id = static_cast<std::size_t>(hID(i));
 
@@ -201,67 +183,48 @@ void Monitor::driftToCorrectPositionAndSave(
             const Vector_t<double, 3> pol(
                     static_cast<double>(hPol(i)[0]), static_cast<double>(hPol(i)[1]),
                     static_cast<double>(hPol(i)[2]));
-            lossDs_m->addParticle(OpalParticle(id, localR, globalP, particleTime, q, m, pol));
+            lossDs_m->addParticle(OpalParticle(id, localR, globalP, time, q, m, pol));
         } else {
-            lossDs_m->addParticle(OpalParticle(id, localR, globalP, particleTime, q, m));
+            lossDs_m->addParticle(OpalParticle(id, localR, globalP, time, q, m));
         }
     }
 }
 
-void Monitor::recordReference(
-        const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, const double t) {
-    if (!online_m || lossDs_m == nullptr || RefPartBunch_m == nullptr || !recordReference_m) {
-        return;
+bool Monitor::applyPlanesOnHost(
+        const track_reference::State& start, track_reference::State& end, const double startTime,
+        const double endTime, const bool record) {
+    if (!record || !online_m || lossDs_m == nullptr || RefPartBunch_m == nullptr) {
+        return false;
     }
-
     const std::shared_ptr<ParticleContainer_t> pc = RefPartBunch_m->getParticleContainer();
-    if (!pc) {
-        return;
+    const double f                                = passedFraction(start.position, end.position);
+    if (!pc || f < 0.0) {
+        return false;
     }
 
-    const double dt                      = RefPartBunch_m->getdT();
-    const double cdt                     = Physics::c * dt;
-    const Vector_t<double, 3> singleStep = cdt * Util::getBeta(P);
+    const Vector_t<double, 3> point    = start.position + f * (end.position - start.position);
+    const Vector_t<double, 3> momentum = start.momentum + f * (end.momentum - start.momentum);
+    // The arithmetic of StraightPath::timeAt().
+    const double time = endTime - (1.0 - f) * (endTime - startTime);
 
-    if (singleStep(2) == 0.0) {
-        return;
-    }
+    const CoordinateSystemTrafo labToMonitor = misalignment_m * csTrafoGlobal2Local_m;
+    const Vector_t<double, 3> labPoint       = labToMonitor.transformFrom(point);
+    lossDs_m->addReferenceParticle(
+            labPoint, labToMonitor.rotateFrom(momentum), time,
+            pc->get_sPos() + euclidean_norm(Vector_t<double, 3>(labPoint - pc->getRefPartR())),
+            RefPartBunch_m->getGlobalTrackStep());
 
-    if (dt * R(2) < 0.0 && dt * (R(2) + singleStep(2)) > 0.0) {
-        const long long globalStep = RefPartBunch_m->getGlobalTrackStep();
-        const double sPos          = pc->get_sPos();
+    if (type_m == CollectionType::TEMPORAL) {
+        driftToCorrectPositionAndSave(point, momentum, time);
 
-        if (globalStep == 0 && std::abs(sPos) < 1.0e-14) {
-            Inform msg("Monitor::recordReference");
-            msg << level5 << "Ignoring pre-tracking reference crossing"
-                << " globalStep=" << globalStep << " pc_spos=" << sPos << endl;
-            return;
+        auto stats = lossDs_m->computeStatistics(1);
+        if (!stats.empty()) {
+            lossDs_m->save(1, numPassages_m > 0);
         }
-
-        const double frac            = -R(2) / singleStep(2);
-        const double time            = t + frac * dt;
-        const Vector_t<double, 3> dR = frac * singleStep;
-
-        const Vector_t<double, 3> dsVec = dR + 0.5 * singleStep;
-        const double ds                 = euclidean_norm(dsVec);
-
-        // R and P come in the monitor frame with its misalignment.
-        const CoordinateSystemTrafo labToMonitor = misalignment_m * csTrafoGlobal2Local_m;
-        lossDs_m->addReferenceParticle(
-                labToMonitor.transformFrom(R + dR), labToMonitor.rotateFrom(P), time,
-                pc->get_sPos() + ds, RefPartBunch_m->getGlobalTrackStep());
-
-        if (type_m == CollectionType::TEMPORAL) {
-            driftToCorrectPositionAndSave(R, P);
-
-            auto stats = lossDs_m->computeStatistics(1);
-            if (!stats.empty()) {
-                lossDs_m->save(1, numPassages_m > 0);
-            }
-        }
-
-        ++numPassages_m;
     }
+
+    ++numPassages_m;
+    return false;
 }
 
 void Monitor::setRunValues(
@@ -304,17 +267,6 @@ void Monitor::goOffline() {
 void Monitor::getFieldExtent(double& zBegin, double& zEnd) const {
     zBegin = -halfLength_s;
     zEnd   = halfLength_s;
-}
-
-BoundingBox Monitor::getLocalSupportBox(const double reach) const {
-    // The base box covers the body [0, L), where an APERTURE deletes particles; add the
-    // isInside() window |z| <= L/2 around the monitor plane.
-    BoundingBox box           = ElementBase::getLocalSupportBox(reach);
-    const auto [lower, upper] = box.getCorners();
-    const double halfLength   = 0.5 * getGeometry().getElementLength();
-    box.enlargeToContainPosition(Vector_t<double, 3>({lower(0), lower(1), -halfLength}));
-    box.enlargeToContainPosition(Vector_t<double, 3>({upper(0), upper(1), halfLength}));
-    return box;
 }
 
 /// \todo Check switch statements over ElementType and add a MONITOR case where needed.

@@ -13,11 +13,13 @@
 #include "Steppers/RungeKuttaIntegrator.h"
 #include "Utilities/OpalException.h"
 
+#include <tuple>
 #include <utility>
 
 NumericalIntegrator::NumericalIntegrator(Context context)
     : context_m(std::move(context)),
       pushTimer_m(IpplTimings::getTimer("Step: push")),
+      planesTimer_m(IpplTimings::getTimer("Step: planes")),
       spaceChargeTimer_m(IpplTimings::getTimer("Step: space charge")),
       emissionTimer_m(IpplTimings::getTimer("Step: emission")),
       externalFieldsTimer_m(IpplTimings::getTimer("Step: ext. fields")),
@@ -74,16 +76,34 @@ void NumericalIntegrator::applySourcePlaneLoss() {
     IpplTimings::stopTimer(externalFieldsTimer_m);
 }
 
-void NumericalIntegrator::addExternalFields(double fieldFraction, bool record) {
+void NumericalIntegrator::addExternalFields(double fieldFraction) {
     IpplTimings::startTimer(externalFieldsTimer_m);
-    context_m.beamline.applyExternalFields(context_m.bunch, fieldFraction, record);
+    context_m.beamline.applyExternalFields(context_m.bunch, fieldFraction);
     IpplTimings::stopTimer(externalFieldsTimer_m);
+}
+
+void NumericalIntegrator::applyPlanes(
+        double endFraction, double duration,
+        const std::vector<
+                std::pair<Kokkos::View<Vector_t<double, 3>*>, Kokkos::View<Vector_t<double, 3>*>>>&
+                starts) {
+    IpplTimings::startTimer(planesTimer_m);
+    PartBunch_t& bunch = context_m.bunch;
+    StraightPath path;
+    path.endTime  = bunch.getT() + endFraction * bunch.getdT();
+    path.duration = duration;
+    for (size_t ci = 0; ci < bunch.getNumParticleContainers(); ++ci) {
+        if (!starts.empty()) std::tie(path.startR, path.startP) = starts[ci];
+        context_m.beamline.applyPlanes(bunch, ci, path);
+    }
+    IpplTimings::stopTimer(planesTimer_m);
 }
 
 track_reference::State NumericalIntegrator::advanceReference(
         const track_reference::State& start, double dt, double endTime, double mass, double charge,
-        const track_reference::FieldEvaluator& field) const {
-    return track_reference::advance(start, dt, endTime, mass, charge, field);
+        const track_reference::FieldEvaluator& field,
+        const track_reference::PlaneEvaluator& planes) const {
+    return track_reference::advance(start, dt, endTime, mass, charge, field, planes);
 }
 
 std::unique_ptr<NumericalIntegrator> makeNumericalIntegrator(

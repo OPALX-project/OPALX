@@ -1,12 +1,19 @@
 //
 // Tests of the schemes makeNumericalIntegrator() builds: Boris invariants in uniform fields, the
 // stage times of RK4 and BORIS in a time-dependent element field, the orders in a quadrupole and in
-// a position-dependent self field, and RK4 in a uniform held self field. A test double of the
-// space-charge algorithm prescribes the self field; a test that needs an element adds it.
+// a position-dependent self field, RK4 in a uniform held self field, the straight pieces of path
+// the schemes hand to the elements with planes, and what a MONITOR records from them. A test
+// double of the space-charge algorithm prescribes the self field; a test that needs an element
+// adds it.
 //
 #include <gtest/gtest.h>
 
 #include "Ippl.h"
+
+// Opens the records of a Monitor (Monitor::lossDs_m, LossDataSink::particles_m) to the tests.
+#define private public
+#include "AbsBeamline/Monitor.h"
+#undef private
 
 #include "../BunchBeam.h"
 #include "../KeywordObjects.h"
@@ -21,12 +28,15 @@
 #include "SpaceCharge/SpaceChargeAlgorithm.h"
 #include "SpaceCharge/SpaceChargeSolver.h"
 #include "Steppers/NumericalIntegrator.h"
+#include "Steppers/RungeKuttaIntegrator.h"
 #include "Structure/Beam.h"
 #include "Utilities/OpalException.h"
 
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -84,15 +94,72 @@ namespace {
         SelfField field_m;
     };
 
-    /// A VARIABLE_RF_CAVITY that counts the bunch calls allowed to record (StepTime::record).
-    class RecordingCavity final : public VariableRFCavity {
+    /**
+     * A thin element with planes. For each applyPlanes() call it keeps the piece of path and, per
+     * particle, the start StraightPath::start() gives and the end, in the frame of the particles;
+     * in its first call it adds kick to P_x of every particle.
+     */
+    class PlaneElement final : public FramelessElement {
     public:
-        RecordingCavity() : VariableRFCavity("RF") {}
-        void apply(const std::shared_ptr<ParticleContainer_t>& pc, const StepTime& time) override {
-            records += time.record;
-            VariableRFCavity::apply(pc, time);
+        /// What one applyPlanes() call was handed.
+        struct Call {
+            StraightPath path;
+            State start, end;
+        };
+
+        PlaneElement() : FramelessElement("PLANE") {}
+        void initialise(PartBunch_t*) override {}
+        void getFieldExtent(double& zBegin, double& zEnd) const override {
+            zBegin = 0.0;
+            zEnd   = 0.0;
         }
-        int records = 0;
+        bool hasPlanes() const override { return planes; }
+        void applyPlanes(
+                const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform&,
+                const StraightPath& path) override {
+            const size_t n = pc->getLocalNum();
+            auto R         = pc->R.getView();
+            auto P         = pc->P.getView();
+            calls.push_back({path, startsOf(path, R, P, pc->dt.getView(), n), hostState(R, P, n)});
+            if (calls.size() > 1 || kick == 0.0) return;
+            const double k = kick;
+            Kokkos::parallel_for(
+                    "PlaneElement::kick", n, KOKKOS_LAMBDA(const size_t i) { P(i)(0) += k; });
+            Kokkos::fence();
+        }
+
+        /// The starts StraightPath::start() gives in a kernel for the first @p n particles,
+        /// which end at @p R with momentum @p P and have the time steps @p dt.
+        template <class Positions, class Momenta, class TimeSteps>
+        static State startsOf(
+                const StraightPath& path, const Positions& R, const Momenta& P, const TimeSteps& dt,
+                size_t n) {
+            Kokkos::View<Vector*> startR("startR", n), startP("startP", n);
+            Kokkos::parallel_for(
+                    "PlaneElement::startsOf", n, KOKKOS_LAMBDA(const size_t i) {
+                        path.start(i, R(i), P(i), dt(i), startR(i), startP(i));
+                    });
+            Kokkos::fence();
+            return hostState(startR, startP, n);
+        }
+
+        /// The first @p n entries of @p R and @p P on the host.
+        template <class Positions, class Momenta>
+        static State hostState(const Positions& R, const Momenta& P, size_t n) {
+            const auto hostR = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), R);
+            const auto hostP = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), P);
+            State state(n);
+            for (size_t i = 0; i < n; ++i)
+                state[i] = {hostR(i), hostP(i)};
+            return state;
+        }
+
+        /// The calls so far.
+        std::vector<Call> calls;
+        /// Added to P_x of every particle in the first call; 0 leaves the particles alone.
+        double kick = 0.0;
+        /// What hasPlanes() returns.
+        bool planes = true;
     };
 
     class NumericalIntegratorTest : public ::testing::Test {
@@ -134,8 +201,8 @@ namespace {
 
         /// A cavity of 1 m^3 around all particles with E_z(t) = 10 MV/m sin(omega t + 0.3),
         /// omega = 2 pi 100 MHz, and B = 0.
-        std::shared_ptr<RecordingCavity> placeCavity() {
-            const auto cavity = std::make_shared<RecordingCavity>();
+        std::shared_ptr<VariableRFCavity> placeCavity() {
+            const auto cavity = std::make_shared<VariableRFCavity>("RF");
             cavity->setAmplitudeModel(
                     std::make_shared<PolynomialTimeDependence>(std::vector{10.0}));
             cavity->setFrequencyModel(
@@ -155,6 +222,26 @@ namespace {
             quadrupole->setNormalComponent(1, gradient);
             quadrupole->setAperture(ApertureType::RECTANGULAR, {0.1, 0.1});
             place(quadrupole, -0.2);
+        }
+
+        /// A MONITOR @p name, 1 cm long as OpalMonitor makes it, with its plane at lab z = @p z0.
+        std::shared_ptr<Monitor> placeMonitor(const std::string& name, double z0) {
+            const auto monitor = std::make_shared<Monitor>(name);
+            monitor->getGeometry().setElementLength(0.01);
+            place(monitor, z0);
+            return monitor;
+        }
+
+        /// The particles @p monitor has recorded.
+        static std::vector<OpalParticle>& records(const Monitor& monitor) {
+            return monitor.lossDs_m->particles_m;
+        }
+
+        /// The particle ids, in the order of the container.
+        std::vector<int64_t> ids() {
+            const auto id =
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc().ID.getView());
+            return std::vector<int64_t>(id.data(), id.data() + pc().getLocalNum());
         }
 
         /// Put the particles at @p state and give each the time step @p dt (s).
@@ -200,36 +287,28 @@ namespace {
          * The reference samples a stage at (t + dt) - dt + c_i dt instead of t + c_i dt, off by
          * less than eps (t + dt), which changes a field by eps-relative amounts; the bunch goes
          * into the element frame (z - z0) and back in each field evaluation, which rounds R_z by
-         * up to eps |z0| each time, at most five times. Both get one call per step that may
-         * record: the reference field callback and, if @p bunchRecords counts them, the bunch's
-         * element.
+         * up to eps |z0| each time, at most five times.
          */
         void expectReferenceStepIsBunchStep(
-                const std::array<Vector, 2>& start, double t, double dt, double z0,
-                const int* bunchRecords) {
+                const std::array<Vector, 2>& start, double t, double dt, double z0) {
             for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
-                const int bunchRecordsBefore = bunchRecords ? *bunchRecords : 0;
                 load({start}, dt);
                 bunch_m->setT(t);
                 const auto bunchEnd = run(name, SelfField{}, 1).back()[0];
-                if (bunchRecords) EXPECT_EQ(*bunchRecords - bunchRecordsBefore, 1) << name;
 
                 SpaceChargeSolver solver(std::make_unique<PrescribedField>(pc(), SelfField{}), 1);
                 EmittingSamplers samplers;
                 const auto scheme = makeNumericalIntegrator(
                         name,
                         {*bunch_m, beamline_m, solver, samplers, DirichletPlaneConfig{}, 0, false});
-                int calls = 0, records = 0;
+                int calls      = 0;
                 const auto end = scheme->advanceReference(
                         {start[0], start[1]}, dt, t + dt, mass_m, charge_m,
-                        [&](const Vector& r, const Vector&, double time, bool record, Vector& E,
-                            Vector& B) {
+                        [&](const Vector& r, const Vector&, double time, Vector& E, Vector& B) {
                             ++calls;
-                            records += record;
                             return beamline_m.applyOnHost(r, time, E, B);
                         });
                 EXPECT_EQ(calls, name == "RK4" ? 4 : 1) << name;
-                EXPECT_EQ(records, 1) << name;
                 for (unsigned d = 0; d < 3; ++d) {
                     const double gain = std::abs(bunchEnd[1](d) - start[1](d));
                     EXPECT_NEAR(
@@ -240,6 +319,35 @@ namespace {
                             end.momentum(d), bunchEnd[1](d),
                             4 * eps * (std::abs(start[1](d)) + gain))
                             << name << " " << d;
+                }
+            }
+        }
+
+        /// Expect the same positions and momenta, bit for bit.
+        static void expectSame(const State& actual, const State& expected) {
+            ASSERT_EQ(actual.size(), expected.size());
+            for (size_t i = 0; i < actual.size(); ++i)
+                for (unsigned j = 0; j < 2; ++j)
+                    for (unsigned d = 0; d < 3; ++d)
+                        EXPECT_EQ(actual[i][j](d), expected[i][j](d)) << i << " " << j << " " << d;
+        }
+
+        /**
+         * @brief Expect the positions of @p actual at those of @p expected within @p tolerance
+         *        eps (|R| + c @p time |beta|) per component, with the momenta of @p expected: the
+         *        rounding of drifts over @p time (s) in all.
+         */
+        static void expectNearAfterDrift(
+                const State& actual, const State& expected, double time, double tolerance) {
+            ASSERT_EQ(actual.size(), expected.size());
+            for (size_t i = 0; i < actual.size(); ++i) {
+                const Vector& p = expected[i][1];
+                for (unsigned d = 0; d < 3; ++d) {
+                    const double length = Physics::c * time * p(d) / std::sqrt(1 + dot(p, p));
+                    EXPECT_NEAR(
+                            actual[i][0](d), expected[i][0](d),
+                            tolerance * eps * (std::abs(expected[i][0](d)) + std::abs(length)))
+                            << i << " " << d;
                 }
             }
         }
@@ -437,18 +545,375 @@ TEST_F(NumericalIntegratorTest, Rk4RotatesInAUniformHeldMagneticField) {
 
 // At t = 1.7 ns and dt = 0.9 ns, (t + dt) - dt differs from t by 2e-25 s.
 TEST_F(NumericalIntegratorTest, ReferenceStepIsTheBunchStepInACavity) {
-    const auto cavity = placeCavity();
+    placeCavity();
     expectReferenceStepIsBunchStep(
-            {Vector(1e-3, -2e-3, 0.0), Vector(0.02, -0.01, 0.1)}, 1.7e-9, 0.9e-9, -0.5,
-            &cavity->records);
+            {Vector(1e-3, -2e-3, 0.0), Vector(0.02, -0.01, 0.1)}, 1.7e-9, 0.9e-9, -0.5);
 }
 
 TEST_F(NumericalIntegratorTest, ReferenceStepIsTheBunchStepInAQuadrupole) {
     placeQuadrupole(10.0);
     expectReferenceStepIsBunchStep(
-            {Vector(1e-3, 5e-4, 0.0), Vector(0.01, 0.0, 0.1)}, 1.7e-9, 0.9e-9, -0.2, nullptr);
+            {Vector(1e-3, 5e-4, 0.0), Vector(0.01, 0.0, 0.1)}, 1.7e-9, 0.9e-9, -0.2);
 }
 
 TEST_F(NumericalIntegratorTest, UnknownNameThrows) {
     EXPECT_THROW(run("LF2", SelfField{}, 1), OpalException);
+}
+
+// For a drift the start is r - c duration dt_i beta with each particle's own dt_i and the same
+// momentum; the coefficient and the difference round by a few eps (|r| + c duration dt_i |beta|).
+// A particle at rest starts where it ends. Start views replace both. The times are exact here,
+// since duration and f are powers of two.
+TEST_F(NumericalIntegratorTest, StraightPathGivesStartAndTime) {
+    State ends = protons;
+    ends.push_back({Vector(1e-3, 2e-3, 3e-3), Vector(0.0)});
+    const std::vector<double> dts{1e-10, 4e-11, 2.5e-10, 7e-11, 1e-10};
+    const size_t n = ends.size();
+    Kokkos::View<Vector*> R("R", n), P("P", n), startR("startR", n), startP("startP", n);
+    Kokkos::View<double*> dt("dt", n);
+    const auto hostR      = Kokkos::create_mirror_view(R);
+    const auto hostP      = Kokkos::create_mirror_view(P);
+    const auto hostStartR = Kokkos::create_mirror_view(startR);
+    const auto hostStartP = Kokkos::create_mirror_view(startP);
+    const auto hostDt     = Kokkos::create_mirror_view(dt);
+    State given(n);
+    for (size_t i = 0; i < n; ++i) {
+        hostR(i)      = ends[i][0];
+        hostP(i)      = ends[i][1];
+        hostDt(i)     = dts[i];
+        given[i]      = {Vector(0.1 * i, -0.2, 0.3), Vector(0.01, 0.02 * i, -0.03)};
+        hostStartR(i) = given[i][0];
+        hostStartP(i) = given[i][1];
+    }
+    Kokkos::deep_copy(R, hostR);
+    Kokkos::deep_copy(P, hostP);
+    Kokkos::deep_copy(startR, hostStartR);
+    Kokkos::deep_copy(startP, hostStartP);
+    Kokkos::deep_copy(dt, hostDt);
+
+    StraightPath path;
+    path.endTime  = 3e-9;
+    path.duration = 0.5;
+
+    const State drift = PlaneElement::startsOf(path, R, P, dt, n);
+    for (size_t i = 0; i < n; ++i) {
+        const Vector& r = ends[i][0];
+        const Vector& p = ends[i][1];
+        for (unsigned d = 0; d < 3; ++d) {
+            const double length =
+                    Physics::c * path.duration * dts[i] * p(d) / std::sqrt(1 + dot(p, p));
+            EXPECT_NEAR(
+                    drift[i][0](d), r(d) - length, 2 * eps * (std::abs(r(d)) + std::abs(length)))
+                    << i << " " << d;
+            EXPECT_EQ(drift[i][1](d), p(d)) << i << " " << d;
+        }
+    }
+    expectSame({drift.back()}, {ends.back()});
+
+    path.startR = startR;
+    path.startP = startP;
+    expectSame(PlaneElement::startsOf(path, R, P, dt, n), given);
+
+    for (const double step : dts) {
+        EXPECT_EQ(path.timeAt(0.0, step), path.endTime - 0.5 * step);
+        EXPECT_EQ(path.timeAt(0.5, step), path.endTime - 0.25 * step);
+        EXPECT_EQ(path.timeAt(1.0, step), path.endTime);
+    }
+}
+
+// One step in a self field that kicks. BORIS and BORIS-PRESTEP hand over both half drifts, RK4
+// its whole step with its start state. The start of a Boris piece is recomputed from its end:
+// about ten roundings of eps/2 (|R| + c dt/2 |beta|) on the drift and on its undoing, so 4 eps
+// bounds it; 0.55 eps is measured here.
+TEST_F(NumericalIntegratorTest, PlaneElementsSeeEveryDrift) {
+    const double t = 1.7e-9, dt = 1e-10;
+    const SelfField field = {.e0 = Vector(2e6, 0.0, -1e6), .b0 = Vector(0.3, -0.2, 0.5)};
+    const auto plane      = std::make_shared<PlaneElement>();
+    place(plane, 0.0);
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+        SCOPED_TRACE(name);
+        plane->calls.clear();
+        load(protons, dt);
+        bunch_m->setT(t);
+        const State end = run(name, field, 1).back();
+        ASSERT_NE(end[0][1](0), protons[0][1](0));
+        const auto& calls = plane->calls;
+        if (name == "RK4") {
+            ASSERT_EQ(calls.size(), 1u);
+            EXPECT_EQ(calls[0].path.endTime, t + dt);
+            EXPECT_EQ(calls[0].path.duration, 1.0);
+            EXPECT_TRUE(calls[0].path.startR.is_allocated());
+            expectSame(calls[0].start, protons);
+            expectSame(calls[0].end, end);
+            continue;
+        }
+        ASSERT_EQ(calls.size(), 2u);
+        EXPECT_EQ(calls[0].path.endTime, t + 0.5 * dt);
+        EXPECT_EQ(calls[1].path.endTime, t + dt);
+        for (const auto& call : calls) {
+            EXPECT_EQ(call.path.duration, 0.5);
+            EXPECT_FALSE(call.path.startR.is_allocated());
+        }
+        expectNearAfterDrift(calls[0].start, protons, 0.5 * dt, 4);
+        expectNearAfterDrift(calls[1].start, calls[0].end, 0.5 * dt, 4);
+        for (size_t i = 0; i < protons.size(); ++i) {
+            for (unsigned d = 0; d < 3; ++d) {
+                EXPECT_EQ(calls[0].start[i][1](d), protons[i][1](d)) << i << " " << d;
+                EXPECT_EQ(calls[1].start[i][1](d), end[i][1](d)) << i << " " << d;
+            }
+        }
+        expectSame(calls[1].end, end);
+    }
+}
+
+// A plane element adds 0.01 to P_x in the first half drift; the kick and the second half drift
+// of both Boris schemes start from that momentum, as in the step done here by hand with
+// BorisPusher. The two differ by the rounding of two half drifts done two ways, bounded by
+// 8 eps (|R| + c dt |beta|), and of the kick, a few eps |P|; measured: 0.56 eps and 0. Without the
+// change the end would be off by about 0.01 in P.
+TEST_F(NumericalIntegratorTest, PlaneElementChangesAreSeenByTheRestOfTheStep) {
+    const double dt = 1e-10, kick = 0.01;
+    const SelfField field = {.e0 = Vector(2e6, 0.0, -1e6), .b0 = Vector(0.3, -0.2, 0.5)};
+    const auto plane      = std::make_shared<PlaneElement>();
+    plane->kick           = kick;
+    place(plane, 0.0);
+
+    const BorisPusher pusher;
+    const auto halfDrift = [&](Vector& r, const Vector& p) {
+        r += 0.5 * Physics::c * dt / std::sqrt(1 + dot(p, p)) * p;
+    };
+    State expected = protons;
+    for (auto& [r, p] : expected) {
+        halfDrift(r, p);
+        p(0) += kick;
+        pusher.kick(r, p, field.e0, field.b0, dt, mass_m, charge_m);
+        halfDrift(r, p);
+    }
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP"}) {
+        SCOPED_TRACE(name);
+        plane->calls.clear();
+        load(protons, dt);
+        const State end = run(name, field, 1).back();
+        ASSERT_EQ(plane->calls.size(), 2u);
+        expectNearAfterDrift(end, expected, dt, 8);
+        for (size_t i = 0; i < protons.size(); ++i)
+            for (unsigned d = 0; d < 3; ++d)
+                EXPECT_NEAR(end[i][1](d), expected[i][1](d), 4 * eps * norm(expected[i][1]))
+                        << i << " " << d;
+    }
+}
+
+// One proton from the origin with P = (0, 0, 1) drifts 1.06 cm in the first half step of
+// dt = 0.1 ns. An element in the middle of that piece lies behind the bunch box at its end but
+// within c dt/2 = 1.5 cm of it, so it is still called; one 3 cm behind is not.
+TEST_F(NumericalIntegratorTest, PlaneCandidatesCoverThePieceBehindTheBunch) {
+    const double t = 1e-9, dt = 1e-10;
+    const State start = {{Vector(0.0), Vector(0.0, 0.0, 1.0)}};
+    const double end  = 0.5 * Physics::c * dt / std::sqrt(2.0);
+    const auto near   = std::make_shared<PlaneElement>();
+    const auto far    = std::make_shared<PlaneElement>();
+    place(near, 0.5 * end);
+    place(far, end - Physics::c * dt);
+    load(start, dt);
+    bunch_m->setT(t);
+    run("BORIS", SelfField{}, 1);
+    ASSERT_FALSE(near->calls.empty());
+    EXPECT_EQ(near->calls[0].path.endTime, t + 0.5 * dt);
+    EXPECT_TRUE(far->calls.empty());
+}
+
+// With an element without planes, a step of each scheme gives the R and P of the same step made
+// of the public operations it consists of (PartBunch::pushParticles() and kickParticles(), the
+// RK4 kernels), which do not call applyPlanes(), bit for bit; the element is never called.
+TEST_F(NumericalIntegratorTest, LineWithoutPlaneElementsDoesNothingNew) {
+    const double dt       = 1e-10;
+    const SelfField field = {.e0 = Vector(2e6, 0.0, -1e6), .b0 = Vector(0.3, -0.2, 0.5)};
+    const auto element    = std::make_shared<PlaneElement>();
+    element->planes       = false;
+    place(element, 0.0);
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+        SCOPED_TRACE(name);
+        load(protons, dt);
+        const State stepped = run(name, field, 1).back();
+
+        load(protons, dt);
+        pc().E = field.e0;
+        pc().B = field.b0;
+        if (name == "RK4") {
+            SpaceChargeSolver solver(std::make_unique<PrescribedField>(pc(), field), 1);
+            EmittingSamplers samplers;
+            RungeKutta4 scheme(
+                    {*bunch_m, beamline_m, solver, samplers, DirichletPlaneConfig{}, 0, false});
+            scheme.holdSelfField();
+            for (unsigned i = 0; i < 4; ++i) {
+                if (i > 0) scheme.restoreSelfField();
+                scheme.advanceStage(i);
+            }
+        } else {
+            bunch_m->pushParticles();
+            bunch_m->kickParticles();
+            bunch_m->pushParticles();
+        }
+        expectSame(
+                PlaneElement::hostState(pc().R.getView(), pc().P.getView(), pc().getLocalNum()),
+                stepped);
+    }
+    EXPECT_TRUE(element->calls.empty());
+}
+
+TEST_F(NumericalIntegratorTest, InactiveContainerGetsNoPlaneCalls) {
+    const auto plane = std::make_shared<PlaneElement>();
+    place(plane, 0.0);
+    load(protons, 1e-10);
+    StraightPath path;
+    path.endTime  = 1e-10;
+    path.duration = 0.5;
+    beamline_m.applyPlanes(*bunch_m, 0, path);
+    EXPECT_EQ(plane->calls.size(), 1u);
+    bunch_m->setPcAtSStop(0);
+    beamline_m.applyPlanes(*bunch_m, 0, path);
+    EXPECT_EQ(plane->calls.size(), 1u);
+}
+
+// A uniform self field kicks between the two half drifts. Particle 0 passes the plane of a
+// MONITOR in the first half drift and is recorded with the momentum it started with; particle 1
+// passes in the second and is recorded with the momentum after the kick, its end momentum. The
+// monitor's frame is the bunch frame, so both are bit for bit.
+TEST_F(NumericalIntegratorTest, MonitorSeesTheKickBetweenTheHalfDrifts) {
+    const double t = 1e-9, dt = 1e-10;
+    const SelfField field = {.e0 = Vector(2e6, -1e6, 3e6), .b0 = Vector(0.1, 0.2, 0.3)};
+    const Vector p(0.01, 0.0, 0.1);
+    const double half  = 0.5 * Physics::c * dt * p(2) / std::sqrt(1 + dot(p, p));
+    const State start  = {{Vector(0.0, 0.0, -0.5 * half), p}, {Vector(1e-3, 0.0, -1.5 * half), p}};
+    const auto monitor = placeMonitor("M", 0.0);
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP"}) {
+        SCOPED_TRACE(name);
+        records(*monitor).clear();
+        load(start, dt);
+        bunch_m->setT(t);
+        const State end      = run(name, field, 1).back();
+        const auto& recorded = records(*monitor);
+        ASSERT_EQ(recorded.size(), 2u);
+        EXPECT_EQ(recorded[0].getId(), ids()[0]);
+        EXPECT_EQ(recorded[1].getId(), ids()[1]);
+        for (unsigned d = 0; d < 3; ++d) {
+            ASSERT_NE(end[1][1](d), p(d)) << d;
+            EXPECT_EQ(recorded[0].getP()(d), p(d)) << d;
+            EXPECT_EQ(recorded[1].getP()(d), end[1][1](d)) << d;
+        }
+        EXPECT_GT(recorded[0].getTime(), t);
+        EXPECT_LE(recorded[0].getTime(), t + 0.5 * dt);
+        EXPECT_GT(recorded[1].getTime(), t + 0.5 * dt);
+        EXPECT_LE(recorded[1].getTime(), t + dt);
+    }
+}
+
+// Forty particles spread over 2 cm behind the plane, in a field that kicks; dt changes every
+// step, between 0.6 and 1.4 times 0.1 ns. After 20 steps, at least 6 cm, every particle has
+// passed the plane once and is recorded exactly once.
+TEST_F(NumericalIntegratorTest, ChangedTimeStepLeavesNoGapAndNoDoubleCount) {
+    const SelfField field = {.e0 = Vector(1e5, -2e5, 3e5), .b0 = Vector(0.0, 0.0, 0.2)};
+    const size_t n        = 40;
+    State start(n);
+    for (size_t i = 0; i < n; ++i)
+        start[i] = {
+                Vector(1e-4 * i, -5e-5 * i, -0.02 * (i + 0.5) / n),
+                Vector(1e-3 * std::sin(i), 0.0, 0.1)};
+    const auto monitor = placeMonitor("M", 0.0);
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+        SCOPED_TRACE(name);
+        records(*monitor).clear();
+        load(start, 1e-10);
+        bunch_m->setT(0.0);
+        for (int step = 0; step < 20; ++step) {
+            bunch_m->setTimeStep(1e-10 * (1.0 + 0.4 * std::sin(1.7 * step)));
+            run(name, field, 1);
+            bunch_m->incrementT();
+        }
+        std::map<int64_t, int> passages;
+        for (const auto& record : records(*monitor))
+            ++passages[record.getId()];
+        EXPECT_EQ(passages.size(), n);
+        for (const int64_t id : ids())
+            EXPECT_EQ(passages[id], 1) << id;
+    }
+}
+
+// Two MONITORs 0.3 and 0.7 of the first half drift from the particle's start, which is a
+// straight line in every scheme without a field: both record the particle, at t + 0.15 dt and
+// t + 0.35 dt, within the rounding of positions near 1e-3 m.
+TEST_F(NumericalIntegratorTest, TwoMonitorsPassedInOneDrift) {
+    const double t = 1e-9, dt = 1e-10;
+    const Vector p(0.005, -0.002, 0.1);
+    const double half = 0.5 * Physics::c * dt * p(2) / std::sqrt(1 + dot(p, p));
+    const auto first  = placeMonitor("M1", 0.2 * half);
+    const auto second = placeMonitor("M2", 0.6 * half);
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+        SCOPED_TRACE(name);
+        records(*first).clear();
+        records(*second).clear();
+        load({{Vector(0.0, 0.0, -0.1 * half), p}}, dt);
+        bunch_m->setT(t);
+        run(name, SelfField{}, 1);
+        ASSERT_EQ(records(*first).size(), 1u);
+        ASSERT_EQ(records(*second).size(), 1u);
+        const double t1 = records(*first)[0].getTime(), t2 = records(*second)[0].getTime();
+        EXPECT_LT(t1, t2);
+        EXPECT_NEAR(t1, t + 0.15 * dt, 16 * eps * t);
+        EXPECT_NEAR(t2, t + 0.35 * dt, 16 * eps * t);
+    }
+}
+
+// In a field that bends, RK4 hands over the straight line from the start state to the end state
+// of its step. The monitor's frame is the bunch frame, so it records what is computed here: the
+// point and the momentum at the fraction f of that line where it meets the plane, and t + f dt.
+TEST_F(NumericalIntegratorTest, Rk4MonitorRecordsOnTheStraightLineOfTheStep) {
+    const double t = 1e-9, dt = 1e-10;
+    const SelfField field = {.e0 = Vector(2e6, 0.0, -1e6), .b0 = Vector(0.3, -0.2, 0.5)};
+    const Vector r0(1e-3, 2e-3, -1e-3), p0(0.02, -0.01, 0.1);
+    const auto monitor = placeMonitor("M", 0.0);
+    load({{r0, p0}}, dt);
+    bunch_m->setT(t);
+    const auto [r1, p1] = run("RK4", field, 1).back()[0];
+    ASSERT_EQ(records(*monitor).size(), 1u);
+    const OpalParticle& record = records(*monitor)[0];
+
+    const double f = -r0(2) / (r1(2) - r0(2));
+    const Vector point(r0 + f * (r1 - r0)), momentum(p0 + f * (p1 - p0));
+    EXPECT_EQ(record.getX(), point(0));
+    EXPECT_EQ(record.getY(), point(1));
+    EXPECT_EQ(record.getZ(), point(2));
+    for (unsigned d = 0; d < 3; ++d)
+        EXPECT_EQ(record.getP()(d), momentum(d)) << d;
+    EXPECT_EQ(record.getTime(), t + dt - (1 - f) * dt);
+}
+
+// Several steps through a quadrupole, first without and then with a MONITOR inside it that
+// every particle passes. The monitor's plane is at a z that is not a round number, so moving
+// the bunch into its frame and back would change R. R and P are the same bit for bit.
+TEST_F(NumericalIntegratorTest, MonitorsDoNotChangeTheTracking) {
+    const double dt   = 1e-10;
+    const int steps   = 8;
+    const State start = {
+            {Vector(1e-3, 0.0, -2e-3), Vector(0.01, 0.0, 0.1)},
+            {Vector(0.0, -1e-3, -5e-3), Vector(0.0, 0.02, 0.1)},
+            {Vector(2e-3, 1e-3, -1e-2), Vector(-0.01, 0.01, 0.2)}};
+    const std::vector<std::string> names{"BORIS", "BORIS-PRESTEP", "RK4"};
+    placeQuadrupole(10.0);
+    std::vector<std::vector<State>> without;
+    for (const auto& name : names) {
+        load(start, dt);
+        without.push_back(run(name, SelfField{}, steps));
+    }
+
+    const auto monitor = placeMonitor("M", 3.3e-3);
+    for (size_t s = 0; s < names.size(); ++s) {
+        SCOPED_TRACE(names[s]);
+        records(*monitor).clear();
+        load(start, dt);
+        const std::vector<State> with = run(names[s], SelfField{}, steps);
+        EXPECT_EQ(records(*monitor).size(), start.size());
+        for (int step = 0; step < steps; ++step)
+            expectSame(with[step], without[s][step]);
+    }
 }

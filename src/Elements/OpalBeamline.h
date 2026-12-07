@@ -107,18 +107,15 @@ public:
     /// @brief Switch every element off (ElementBase::goOffline()).
     void switchElementsOff();
 
-    /// @brief Turn the recording of the reference particle by every MONITOR on or off.
-    void setMonitorsRecordReference(bool record);
-
     /**
      * @brief Apply the field of every element near each active container of @p bunch whose
      *        fieldFrame() is ElementFrame::Local, with the container in that element's frame.
      *        Elements get the bunch time, time step and step number (ElementBase::apply()) and
-     *        sample their fields at t + @p fieldFraction dt; MONITORs record if @p record. Each
-     *        container goes from one element's frame directly to the next and returns to its
-     *        reference frame after its last element, also when an element throws. Collective.
+     *        sample their fields at t + @p fieldFraction dt. Each container goes from one
+     *        element's frame directly to the next and returns to its reference frame after its
+     *        last element, also when an element throws. Collective.
      */
-    void applyExternalFields(PartBunch_t& bunch, double fieldFraction = 0.5, bool record = true);
+    void applyExternalFields(PartBunch_t& bunch, double fieldFraction = 0.5);
 
     /**
      * @brief Mark the particles of @p bunch outside the transverse aperture of each element near
@@ -126,6 +123,17 @@ public:
      *        deletion. Returns the global number of newly marked particles. Collective.
      */
     size_t applyElementApertures(PartBunch_t& bunch);
+
+    /**
+     * @brief Let the elements with planes (ElementBase::hasPlanes()) near container
+     *        @p container of @p bunch act on its particles, which have just taken the straight
+     *        piece of path @p path (ElementBase::applyPlanes()). Collective.
+     *
+     * Returns at once if no element of the line has planes. The particles stay where they are;
+     * each element gets the transform into its frame. A piece starts at most c duration dt
+     * from where it ends, so the bunch box is grown by that much on every side.
+     */
+    void applyPlanes(PartBunch_t& bunch, size_t container, const StraightPath& path);
 
     /// @brief The LINE start frame, in which particles are emitted, for the particles of @p pc.
     ParticleFrame beamlineFrame(const ParticleContainer_t& pc) const;
@@ -159,12 +167,23 @@ public:
             Vector_t<double, 3>& B) const;
 
     /**
-     * @brief Let every MONITOR in @p elements record the reference particle at lab position @p r
-     *        with lab momentum @p p and time @p t (Monitor::recordReference()).
+     * @brief Let the elements with planes (ElementBase::hasPlanes()) act on one particle that
+     *        took the straight piece of path from lab state @p start to lab state @p end.
+     *
+     * Returns at once if no element of the line has planes. Otherwise it takes, in line order,
+     * every element with planes whose box in the element grid touches the box around @p start
+     * and @p end, so that a piece longer than an element still finds it. Each gets both
+     * states in its frame, misalignment included (getCSTrafoLab2Element()), and calls
+     * ElementBase::applyPlanesOnHost(); @p end is moved back to the lab only if the element
+     * changed it, so an unchanged @p end keeps every bit.
+     * @param startTime Time at @p start (s).
+     * @param endTime Time at @p end (s).
+     * @param record Whether the elements may record.
+     * @return Whether an element changed @p end.
      */
-    void recordReference(
-            const ElementSet& elements, const Vector_t<double, 3>& r, const Vector_t<double, 3>& p,
-            double t);
+    bool applyPlanesOnHost(
+            const track_reference::State& start, track_reference::State& end, double startTime,
+            double endTime, bool record) const;
 
     /**
      * @brief The external field at the reference particle of each container of @p bunch, at the
@@ -220,9 +239,10 @@ private:
      * @brief The elements near container @p ci of @p bunch, in the order of the element grid;
      *        empty for an inactive container or one without its own or its root's reference
      *        particle. Collective.
+     * @param margin Grows the bunch box on every side (m).
      */
     std::vector<std::shared_ptr<ElementBase>> candidateElements(
-            const PartBunch_t& bunch, size_t ci) const;
+            const PartBunch_t& bunch, size_t ci, double margin = 0.0) const;
 
     /// @brief The frame of @p element, misalignment included, for the particles of @p pc.
     ParticleFrame elementFrame(

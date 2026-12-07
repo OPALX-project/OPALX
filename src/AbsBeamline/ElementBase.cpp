@@ -421,4 +421,14 @@ size_t ElementBase::markOutsideAperture(
     return localMarked;
 }
 
+void ElementBase::applyPlanes(
+        const std::shared_ptr<ParticleContainer_t>& /*pc*/, const RigidTransform& /*toLocal*/,
+        const StraightPath& /*path*/) {}
+
+bool ElementBase::applyPlanesOnHost(
+        const track_reference::State& /*start*/, track_reference::State& /*end*/,
+        double /*startTime*/, double /*endTime*/, bool /*record*/) {
+    return false;
+}
+
 /* ========================================================================== */

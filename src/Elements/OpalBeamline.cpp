@@ -5,16 +5,17 @@
 
 #include "Elements/OpalBeamline.h"
 
-#include "AbsBeamline/Monitor.h"
 #include "Elements/PlacementResolver.h"
 
 #include "Moments/BeamMoments.h"
 #include "Physics/Physics.h"
 #include "Physics/Units.h"
+#include "Steppers/TrackReferenceStep.h"
 #include "Structure/MeshGenerator.h"
 #include "Utilities/LogicalError.h"
 #include "Utilities/Util.h"
 
+#include <algorithm>
 #include <fstream>
 #include <limits>
 #include <regex>
@@ -106,14 +107,36 @@ bool OpalBeamline::applyOnHost(
     return applyOnHost(getElements(r), r, t, E, B);
 }
 
-void OpalBeamline::recordReference(
-        const ElementSet& elements, const Vector_t<double, 3>& r, const Vector_t<double, 3>& p,
-        const double t) {
-    for (const auto& element : elements) {
-        if (element->getType() != ElementType::MONITOR) continue;
-        static_cast<Monitor*>(element.get())
-                ->recordReference(transformToLocalCS(element, r), rotateToLocalCS(element, p), t);
+bool OpalBeamline::applyPlanesOnHost(
+        const track_reference::State& start, track_reference::State& end, const double startTime,
+        const double endTime, const bool record) const {
+    const auto hasPlanes = [](const std::shared_ptr<ElementBase>& element) {
+        return element->hasPlanes();
+    };
+    if (std::none_of(elements_m.begin(), elements_m.end(), hasPlanes)) return false;
+
+    const auto [lower, upper] =
+            BoundingBox::getBoundingBox({start.position, end.position}).getCorners();
+    ElementSet planeElements;
+    for (const auto& element : getElementMapping().query(lower, upper, CoordinateSystemTrafo())) {
+        if (hasPlanes(element)) planeElements.insert(element);
     }
+
+    bool changed = false;
+    for (const auto& element : planeElements) {
+        const CoordinateSystemTrafo toElement = getCSTrafoLab2Element(element);
+        const track_reference::State localStart{
+                toElement.transformTo(start.position), toElement.rotateTo(start.momentum),
+                start.hitMaterial};
+        track_reference::State localEnd{
+                toElement.transformTo(end.position), toElement.rotateTo(end.momentum),
+                end.hitMaterial};
+        if (!element->applyPlanesOnHost(localStart, localEnd, startTime, endTime, record)) continue;
+        end = {toElement.transformFrom(localEnd.position), toElement.rotateFrom(localEnd.momentum),
+               localEnd.hitMaterial};
+        changed = true;
+    }
+    return changed;
 }
 
 std::vector<ReferenceField> OpalBeamline::getReferenceFields(const PartBunch_t& bunch) const {
@@ -138,15 +161,10 @@ void OpalBeamline::switchElementsOff() {
         (*flit)->goOffline();
 }
 
-void OpalBeamline::setMonitorsRecordReference(bool record) {
-    for (const auto& element : getElementByType(ElementType::MONITOR))
-        static_cast<Monitor*>(element.get())->setRecordReference(record);
-}
-
-void OpalBeamline::applyExternalFields(PartBunch_t& bunch, double fieldFraction, bool record) {
+void OpalBeamline::applyExternalFields(PartBunch_t& bunch, double fieldFraction) {
     const StepTime time{
             bunch.getT(), bunch.getdT(), static_cast<long long>(bunch.getGlobalTrackStep()),
-            fieldFraction, record};
+            fieldFraction};
     forEachElementInBunchFrame(
             bunch,
             [](const ElementBase& element) {
@@ -176,7 +194,7 @@ void OpalBeamline::forEachElementInBunchFrame(
 }
 
 std::vector<std::shared_ptr<ElementBase>> OpalBeamline::candidateElements(
-        const PartBunch_t& bunch, size_t ci) const {
+        const PartBunch_t& bunch, size_t ci, const double margin) const {
     const auto pc = bunch.getParticleContainer(ci);
     if (!bunch.isPcActive(ci) || !pc) {
         return {};
@@ -197,11 +215,14 @@ std::vector<std::shared_ptr<ElementBase>> OpalBeamline::candidateElements(
         rmax              = bounds.maxR();
     }
 
-    // The bunch box, extended forward by the distance one step can cover, c dt: a MONITOR
-    // records particles that cross its plane during the next step. Elements come in lattice
-    // order.
+    // The bunch box, extended forward by c dt, the distance one step can cover. The extension
+    // is kept because an element found one step earlier moves the bunch into its frame and back,
+    // which rounds the positions: without it the last digits of the results change. Elements
+    // come in lattice order.
     Vector_t<double, 3> upper = rmax;
     upper(2) += Physics::c * bunch.getdT();
+    rmin -= margin;
+    upper += margin;
     return getElementMapping().query(rmin, upper, pc->getToLabTrafo());
 }
 
@@ -269,6 +290,21 @@ size_t OpalBeamline::applyElementApertures(PartBunch_t& bunch) {
     size_t globalMarked = 0;
     ippl::Comm->allreduce(localMarked, globalMarked, 1, std::plus<size_t>());
     return globalMarked;
+}
+
+void OpalBeamline::applyPlanes(
+        PartBunch_t& bunch, const size_t container, const StraightPath& path) {
+    const auto hasPlanes = [](const std::shared_ptr<ElementBase>& element) {
+        return element->hasPlanes();
+    };
+    if (std::none_of(elements_m.begin(), elements_m.end(), hasPlanes)) return;
+
+    const auto pc = bunch.getParticleContainer(container);
+    for (const auto& element :
+         candidateElements(bunch, container, Physics::c * path.duration * bunch.getdT())) {
+        if (!hasPlanes(element)) continue;
+        element->applyPlanes(pc, pc->frame().to(elementFrame(element, *pc)).rigid(), path);
+    }
 }
 
 void OpalBeamline::placeElements() {

@@ -84,9 +84,6 @@ void ParallelTracker::execute() {
 
 void ParallelTracker::startTracking() {
     Inform m("ParallelTracker::startTracking");
-    // The reference start and pass may cross a MONITOR; only the step loop records.
-    itsOpalBeamline_m.setMonitorsRecordReference(false);
-
     // PartBunch::resetPcActive() ran in the constructor while containers were still empty
     // (allocate-then-destroy for capacity). Initial particles are loaded later in TrackRun
     // without refreshing these flags, so reference updates must not skip all containers.
@@ -114,9 +111,6 @@ void ParallelTracker::startTracking() {
 
     // Handle any dump field requests
     writeEMFieldDumps(emFieldDumps_m, itsOpalBeamline_m.getElements());
-
-    // Only crossings in the step loop write MONITOR output.
-    itsOpalBeamline_m.setMonitorsRecordReference(true);
 }
 
 void ParallelTracker::placeReferences() {

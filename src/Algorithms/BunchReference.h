@@ -25,11 +25,17 @@ class StepSizeConfig;
 namespace track_reference {
     /**
      * @brief The field callback of a reference step in the elements of @p beamline at a lab
-     *        position (OpalBeamline::applyOnHost()).
-     * @param diagnostics Let the monitors record the reference (committed steps only, in the call
-     *        with record = true); without it the callback has no side effects, for trials.
+     *        position (OpalBeamline::applyOnHost()). It has no side effects.
      */
-    FieldEvaluator beamlineFields(OpalBeamline& beamline, bool diagnostics);
+    FieldEvaluator beamlineFields(OpalBeamline& beamline);
+
+    /**
+     * @brief The plane callback of a reference step: lets the elements of @p beamline with
+     *        planes act on each straight piece of path (OpalBeamline::applyPlanesOnHost()).
+     * @param record Let the elements record (committed steps only); what they do to the state
+     *        does not depend on it.
+     */
+    PlaneEvaluator beamlinePlanes(OpalBeamline& beamline, bool record);
 }  // namespace track_reference
 
 /**
@@ -171,8 +177,9 @@ private:
     struct ReferencePass;
 
     /// Advance reference positions and momenta through the beamline for one step and count the
-    /// forward passes through the launch planes.
-    void updateReferenceParticles();
+    /// forward passes through the launch planes. @p record goes to referenceStep(): true in the
+    /// tracking steps, false in the start search.
+    void updateReferenceParticles(bool record);
 
     /**
      * @brief One step of a reference particle from @p start with the scheme's reference step in
@@ -180,11 +187,11 @@ private:
      * @param particle Mass and charge of the reference particle.
      * @param dt Duration of the step (s); negative for a step back in time.
      * @param endTime Time at the end of the step (s).
-     * @param diagnostics Let the monitors record the reference (track_reference::beamlineFields()).
+     * @param record Let the elements with planes record (track_reference::beamlinePlanes()).
      */
     track_reference::State referenceStep(
             const PartData& particle, const track_reference::State& start, double dt,
-            double endTime, bool diagnostics) const;
+            double endTime, bool record) const;
 
     /// Move each container's reference-to-lab transform onto its advanced reference particle.
     void updateRefToLabCSTrafo();

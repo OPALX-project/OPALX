@@ -14,6 +14,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 class OpalBeamline;
 
@@ -56,10 +58,14 @@ public:
      *
      * The default is the Boris step track_reference::advance(), the single-particle form of both
      * Boris schemes, which differ only in the self field.
+     * @param planes Called after each of the two half drifts of the Boris step, with the state at
+     *        the start and at the end of that half drift. RK4 has no drifts: it calls @p planes
+     *        once after the step, with the states at the start and at the end of the step.
      */
     virtual track_reference::State advanceReference(
             const track_reference::State& start, double dt, double endTime, double mass,
-            double charge, const track_reference::FieldEvaluator& field) const;
+            double charge, const track_reference::FieldEvaluator& field,
+            const track_reference::PlaneEvaluator& planes = {}) const;
 
 protected:
     explicit NumericalIntegrator(Context context);
@@ -107,16 +113,29 @@ protected:
      * @brief Add the fields of the elements to E and B (OpalBeamline::applyExternalFields()).
      *        Collective.
      * @param fieldFraction Elements sample their fields at t + fieldFraction dt.
-     * @param record Whether MONITORs record. Monitor::apply() assumes the positions half a step
-     *        after the step start.
      */
-    void addExternalFields(double fieldFraction = 0.5, bool record = true);
+    void addExternalFields(double fieldFraction = 0.5);
+
+    /**
+     * @brief Let the elements with planes act on the particles of every container.
+     * @param endFraction The segment ends at t + endFraction dt.
+     * @param duration Length of the segment in units of each particle's own dt.
+     * @param starts For a segment that is not a drift: the start positions and momenta of the
+     *        particles of each container (StraightPath::startR and startP), indexed like the
+     *        containers.
+     */
+    void applyPlanes(
+            double endFraction, double duration,
+            const std::vector<std::pair<
+                    Kokkos::View<Vector_t<double, 3>*>, Kokkos::View<Vector_t<double, 3>*>>>&
+                    starts = {});
 
 private:
     Context context_m;
 
     /// Created in the step order of BORIS; they do not overlap.
     IpplTimings::TimerRef pushTimer_m;
+    IpplTimings::TimerRef planesTimer_m;
     IpplTimings::TimerRef spaceChargeTimer_m;
     IpplTimings::TimerRef emissionTimer_m;
     IpplTimings::TimerRef externalFieldsTimer_m;

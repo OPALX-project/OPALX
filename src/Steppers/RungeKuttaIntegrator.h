@@ -22,8 +22,9 @@
  * particle behind the source plane does not enter the self field of that step. Stage i adds the
  * element fields at its positions and at the time t + c_i dt to the held self field and advances
  * every particle over its own dt, so the scheme is of fourth order in the external fields and of
- * first order in the self-field term. MONITORs record at stage 1 only (Monitor::apply()). Spin is
- * not transported; validate() refuses a polarized beam.
+ * first order in the self-field term. After the last stage the elements with planes see the
+ * straight line from each particle's start state to its end state (applyPlanes()). Spin is not
+ * transported; validate() refuses a polarized beam.
  *
  * A particle born in the step goes through the four stages over its fractional dt, but the
  * elements sample its fields at the stage times of the bunch, not at its own, so its creation
@@ -43,10 +44,12 @@ public:
     void advance() override;
 
     /// The stages of advanceStage() on the host, at the times endTime - dt + c_i dt; a stage in
-    /// material marks the step.
+    /// material marks the step. RK4 has no drifts: @p planes is called once, after the last
+    /// stage, with the straight line from the start state to the end state.
     track_reference::State advanceReference(
             const track_reference::State& start, double dt, double endTime, double mass,
-            double charge, const track_reference::FieldEvaluator& field) const override;
+            double charge, const track_reference::FieldEvaluator& field,
+            const track_reference::PlaneEvaluator& planes = {}) const override;
 
     // The kernels of advance(), public only because CUDA requires the function that encloses a
     // device lambda to be public.
@@ -71,9 +74,9 @@ private:
      *
      * Plain views, not particle attributes: the three operations of the step that change the
      * particle set, applySourcePlaneLoss() (deletes), solveSelfFields() (migrates, reorders) and
-     * emit() (creates), all run before holdSelfField() fills them, and they are read until the
-     * last stage. In between, OpalBeamline::applyExternalFields() changes frames in place and
-     * the element apply() overrides only add fields or record (Monitor); losses are marked after
+     * emit() (creates), all run before holdSelfField() fills them, and they are read until
+     * applyPlanes() after the last stage. In between, OpalBeamline::applyExternalFields() changes
+     * frames in place and the element apply() overrides only add fields; losses are marked after
      * the step. advanceStage() checks the particle count.
      */
     struct Scratch {

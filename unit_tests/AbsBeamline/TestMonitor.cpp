@@ -1,44 +1,39 @@
 /**
  * \file TestMonitor.cpp
- * \brief Unit tests for lightweight Monitor behavior.
+ * \brief Unit tests for Monitor: basic API, the particles applyPlanes() records and the
+ *        reference particle applyPlanesOnHost() records.
  *
- * This test suite validates basic Monitor behavior using:
- *  - a Monitor subclass with test access to protected state
- *  - direct access to internal state where needed
- *  - a single-rank initialized IPPL/MPI environment
+ * The records are read from the monitor's LossDataSink (private members, opened by the macro
+ * below). The particles are real ParticleContainer particles; each test builds the straight piece
+ * of path (StraightPath, or the start and end state of the reference) and the transform into the
+ * monitor's frame by hand.
  *
  * ---------------------------------------------------------------------------
  * Coverage
  * ---------------------------------------------------------------------------
  *
- * 1. Basic API
- *    - getType()
- *    - getRequiredNumberOfTimeSteps()
- *    - getFieldExtent()
+ * 1. Basic API: getType(), getRequiredNumberOfTimeSteps(), getFieldExtent(), collection type,
+ *    and safe calls without a bunch or a sink.
  *
- * 2. Collection type bookkeeping
- *    - default collection type is SPATIAL
- *    - setCollectionType() updates the stored collection mode
+ * 2. applyPlanes()
+ *    - a drift through the plane: point on the straight line, time, momentum unchanged
+ *    - a piece that ends on the plane is recorded, the next one that starts there is not
+ *    - backward motion is not recorded
+ *    - point and momentum in the monitor's own frame
+ *    - a piece with start views: point on the chord, interpolated momentum
+ *    - each particle's own dt
+ *    - a TYPE TEMPORAL monitor records no single particles
+ *    - one record per particle that passed
  *
- * 3. Geometry / containment
- *    - isInside() accepts points inside the monitor length
- *    - isInside() rejects points outside the monitor length
- *
- * 4. Safe early-return behavior
- *    - apply(nullptr) returns false
- *    - recordReference() does nothing without a reference bunch
- *    - goOffline() is safe before a LossDataSink is created
- *
- * ---------------------------------------------------------------------------
- * Notes
- * ---------------------------------------------------------------------------
- *
- * - These tests intentionally avoid file-output checks. They focus on behavior
- *   that can be verified without constructing a full PartBunch/ParticleContainer
- *   tracking setup.
+ * 3. applyPlanesOnHost()
+ *    - the reference row in the lab: point on the plane, momentum, time, path length, step
+ *    - the same point, momentum and time as applyPlanes() for the same piece
+ *    - nothing without the record flag, nothing for a piece that does not pass the plane
+ *    - TYPE TEMPORAL: the bunch at the time the reference passed
  */
 
 #include <gtest/gtest.h>
+#include <mpi.h>
 
 #include "Ippl.h"
 
@@ -47,10 +42,25 @@
 #include "BeamlineGeometry/Geometry.h"
 #undef private
 
+#include "../BunchBeam.h"
+#include "../KeywordObjects.h"
+#include "PartBunch/PartBunch.h"
+#include "Physics/Physics.h"
+#include "Steppers/TrackReferenceStep.h"
+#include "Structure/Beam.h"
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
 #include <memory>
+#include <vector>
+
+extern Inform* gmsg;
 
 // ---------------------------------------------------------------------------
-// Monitor with test access to protected state
+// Monitor of 1 cm, the length OpalMonitor gives it
 // ---------------------------------------------------------------------------
 class TestMonitor : public Monitor {
 public:
@@ -59,11 +69,6 @@ public:
     explicit TestMonitor(const std::string& name) : Monitor(name) {
         getGeometry().setElementLength(0.01);
     }
-
-    void setLength(double length) { getGeometry().setElementLength(length); }
-
-    /// What initialise() sets at the end, without the bunch and the loss file it also needs.
-    void markOnline() { online_m = true; }
 };
 
 // ---------------------------------------------------------------------------
@@ -71,13 +76,165 @@ public:
 // ---------------------------------------------------------------------------
 class MonitorTest : public ::testing::Test {
 protected:
+    using Vec       = Vector_t<double, 3>;
+    using Reference = track_reference::State;
+    /// Position (m) and momentum (beta gamma) of each particle at the end of its piece of path.
+    using State = std::vector<std::array<Vec, 2>>;
+
+    static constexpr double eps = std::numeric_limits<double>::epsilon();
+    /// End time of the pieces of path (s).
+    static constexpr double endTime = 2e-9;
+    /// Time step of the particles (s).
+    static constexpr double dt = 1e-10;
+    /// Charge (C) and mass (GeV) of each particle.
+    static constexpr double charge = 1e-15, mass = 0.938;
+
     static void SetUpTestSuite() {
         int argc    = 0;
         char** argv = nullptr;
         ippl::initialize(argc, argv);
+        gmsg = new Inform(nullptr, -1);
     }
 
-    static void TearDownTestSuite() { ippl::finalize(); }
+    static void TearDownTestSuite() {
+        delete gmsg;
+        gmsg = nullptr;
+        ippl::finalize();
+    }
+
+    /// @brief A container with the particles at @p ends and the time steps @p dts (s).
+    static std::shared_ptr<ParticleContainer_t> makeContainer(
+            const State& ends, const std::vector<double>& dts) {
+        ippl::Vector<int, 3> nr        = 8;
+        ippl::Vector<double, 3> rmin   = -4.0;
+        ippl::Vector<double, 3> rmax   = 4.0;
+        ippl::Vector<double, 3> origin = rmin;
+        ippl::Vector<double, 3> hr     = (rmax - rmin) / ippl::Vector<double, 3>(nr);
+        std::array<bool, 3> decomp     = {true, true, true};
+        ippl::NDIndex<3> domain;
+        for (unsigned i = 0; i < 3; i++) {
+            domain[i] = ippl::Index(nr[i]);
+        }
+        Mesh_t<3> mesh(domain, hr, origin);
+        FieldLayout_t<3> fl(MPI_COMM_WORLD, domain, decomp, true);
+        auto pc = std::make_shared<ParticleContainer_t>(mesh, fl);
+        pc->setQ(charge);
+        pc->setM(mass);
+
+        pc->createParticles(ends.size());
+        auto R = pc->R.getHostMirror(), P = pc->P.getHostMirror();
+        auto timeSteps = pc->dt.getHostMirror();
+        for (size_t i = 0; i < ends.size(); ++i) {
+            R(i)         = ends[i][0];
+            P(i)         = ends[i][1];
+            timeSteps(i) = dts[i];
+        }
+        Kokkos::deep_copy(pc->R.getView(), R);
+        Kokkos::deep_copy(pc->P.getView(), P);
+        Kokkos::deep_copy(pc->dt.getView(), timeSteps);
+        return pc;
+    }
+
+    /// @brief A container with the particles at @p ends, each with the time step dt.
+    static std::shared_ptr<ParticleContainer_t> makeContainer(const State& ends) {
+        return makeContainer(ends, std::vector<double>(ends.size(), dt));
+    }
+
+    /// @brief The particle ids of @p pc, in particle order.
+    static std::vector<int64_t> ids(const ParticleContainer_t& pc) {
+        const auto id = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.ID.getView());
+        std::vector<int64_t> out(pc.getLocalNum());
+        for (size_t i = 0; i < out.size(); ++i)
+            out[i] = static_cast<int64_t>(id(i));
+        return out;
+    }
+
+    /**
+     * @brief A bunch of one beam whose particles are at @p ends; the frame of the particles is
+     *        the lab.
+     */
+    static std::unique_ptr<PartBunch_t> makeBunch(const State& ends) {
+        const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
+        auto bunch      = std::make_unique<PartBunch_t>(
+                std::vector{opalx::test::bunchBeam(*beam, 8, charge, mass)},
+                opalx::spacecharge::CartesianDomainConfig3D{});
+        auto& pc = *bunch->getParticleContainer();
+        if (!ends.empty()) pc.createParticles(ends.size());
+        auto R = pc.R.getHostMirror(), P = pc.P.getHostMirror();
+        for (size_t i = 0; i < ends.size(); ++i) {
+            R(i) = ends[i][0];
+            P(i) = ends[i][1];
+        }
+        Kokkos::deep_copy(pc.R.getView(), R);
+        Kokkos::deep_copy(pc.P.getView(), P);
+        bunch->resetPcActive();
+        return bunch;
+    }
+
+    /**
+     * @brief A TYPE @p type monitor named @p name that is online and has a sink, as after
+     *        initialise() with @p bunch.
+     */
+    static std::unique_ptr<TestMonitor> makeMonitor(
+            CollectionType type = CollectionType::SPATIAL, PartBunch_t* bunch = nullptr,
+            const std::string& name = "test_monitor") {
+        auto monitor = std::make_unique<TestMonitor>(name);
+        monitor->setCollectionType(type);
+        monitor->initialise(bunch);
+        return monitor;
+    }
+
+    /// @brief Place @p monitor shifted and tilted in the lab, then misaligned; returns the
+    ///        transform from the lab to its frame.
+    static CoordinateSystemTrafo place(Monitor& monitor) {
+        monitor.setCSTrafoGlobal2Local(CoordinateSystemTrafo(
+                Vec(0.03, -0.02, 0.15), getQuaternion(Vec(0.1, 0.05, 1.0), Vec(0, 0, 1))));
+        monitor.setMisalignment(CoordinateSystemTrafo(Vec(1e-3, -2e-3, 0.01), Quaternion()));
+        return monitor.getMisalignment() * monitor.getCSTrafoGlobal2Local();
+    }
+
+    /// @brief What @p monitor has recorded.
+    static const std::vector<OpalParticle>& records(const Monitor& monitor) {
+        return monitor.lossDs_m->particles_m;
+    }
+
+    /// @brief How far a particle with momentum @p p moves along z in the time @p time (s) (m).
+    static double driftZ(const Vec& p, double time) {
+        return Physics::c * time * p(2) / std::sqrt(1 + dot(p, p));
+    }
+
+    /**
+     * @brief Expect @p record to be the passage of the plane by a particle that drifts with
+     *        momentum @p p over the time @p time (s) to @p b at endTime, all in the monitor's
+     *        frame: the point b - (b_z / p_z) p and the time endTime - b_z / v_z within the
+     *        rounding of a few operations, and the momentum @p p bit for bit.
+     */
+    static void expectDriftPassage(
+            const OpalParticle& record, const Vec& b, const Vec& p, double time) {
+        const double gamma                = std::sqrt(1 + dot(p, p));
+        const std::array<double, 3> point = {record.getX(), record.getY(), record.getZ()};
+        for (unsigned d = 0; d < 3; ++d) {
+            const double length = Physics::c * time * p(d) / gamma;
+            EXPECT_NEAR(
+                    point[d], b(d) - b(2) / p(2) * p(d),
+                    4 * eps * (std::abs(b(d)) + std::abs(length)))
+                    << d;
+            EXPECT_EQ(record.getP()(d), p(d)) << d;
+        }
+        EXPECT_NEAR(
+                record.getTime(), endTime - b(2) * gamma / (Physics::c * p(2)), 4 * eps * endTime);
+    }
+
+    /// A half drift of every particle's own dt that ends at @p end.
+    static StraightPath halfDriftEndingAt(double end) {
+        StraightPath path;
+        path.endTime  = end;
+        path.duration = 0.5;
+        return path;
+    }
+
+    /// A half drift of every particle's own dt, ending at endTime.
+    const StraightPath halfDrift_m = halfDriftEndingAt(endTime);
 };
 
 // ---------------------------------------------------------------------------
@@ -129,43 +286,23 @@ TEST_F(MonitorTest, SetCollectionTypeUpdatesCollectionMode) {
 }
 
 // ---------------------------------------------------------------------------
-// Geometry / containment
-// ---------------------------------------------------------------------------
-TEST_F(MonitorTest, IsInsideAcceptsPointsWithinElementLength) {
-    TestMonitor monitor;
-    monitor.setLength(0.02);
-
-    EXPECT_TRUE(monitor.isInside(Vector_t<double, 3>(0.0, 0.0, 0.0)));
-    EXPECT_TRUE(monitor.isInside(Vector_t<double, 3>(0.0, 0.0, 0.009)));
-    EXPECT_TRUE(monitor.isInside(Vector_t<double, 3>(0.0, 0.0, -0.009)));
-}
-
-TEST_F(MonitorTest, IsInsideRejectsPointsOutsideElementLength) {
-    TestMonitor monitor;
-    monitor.setLength(0.02);
-
-    EXPECT_FALSE(monitor.isInside(Vector_t<double, 3>(0.0, 0.0, 0.011)));
-    EXPECT_FALSE(monitor.isInside(Vector_t<double, 3>(0.0, 0.0, -0.011)));
-}
-
-// ---------------------------------------------------------------------------
 // Safe early returns
 // ---------------------------------------------------------------------------
-TEST_F(MonitorTest, ApplyNullParticleContainerIsSafe) {
-    TestMonitor monitor;
+TEST_F(MonitorTest, ApplyPlanesWithoutParticleContainerIsSafe) {
+    const auto monitor = makeMonitor();
 
-    EXPECT_NO_THROW(monitor.apply(std::shared_ptr<ParticleContainer_t>(), StepTime{}));
+    EXPECT_NO_THROW(monitor->applyPlanes(nullptr, RigidTransform{}, halfDrift_m));
+    EXPECT_TRUE(records(*monitor).empty());
 }
 
-TEST_F(MonitorTest, RecordReferenceWithoutReferenceBunchDoesNothing) {
-    TestMonitor monitor;
+TEST_F(MonitorTest, ReferenceWithoutReferenceBunchIsNotRecorded) {
+    const auto monitor = makeMonitor();
+    Reference end{Vec(0.0, 0.0, 0.01), Vec(0.0, 0.0, 0.1)};
 
-    Vector_t<double, 3> R(0.0);
-    Vector_t<double, 3> P(0.0);
-
-    monitor.markOnline();
-
-    EXPECT_NO_THROW(monitor.recordReference(R, P, 0.0));
+    EXPECT_FALSE(
+            monitor->applyPlanesOnHost({Vec(0.0, 0.0, -0.01), end.momentum}, end, 0.0, dt, true));
+    EXPECT_TRUE(monitor->lossDs_m->RefPartR_m.empty());
+    EXPECT_EQ(monitor->numPassages_m, 0u);
 }
 
 TEST_F(MonitorTest, FieldOnlyApplyOverloadLeavesFieldsUnchanged) {
@@ -199,4 +336,354 @@ TEST_F(MonitorTest, GoOfflineWithoutLossDataSinkIsSafe) {
     TestMonitor monitor;
 
     EXPECT_NO_THROW(monitor.goOffline());
+}
+
+// ---------------------------------------------------------------------------
+// Particles that pass the plane (applyPlanes)
+// ---------------------------------------------------------------------------
+
+// Each particle ends its half drift the given fraction of the drift's z length beyond the plane.
+TEST_F(MonitorTest, RecordsADriftCrossingExactly) {
+    State ends = {
+            {Vec(1e-3, -2e-3, 0.3), Vec(0.02, -0.01, 0.1)},
+            {Vec(-4e-3, 1e-3, 0.9), Vec(-0.05, 0.03, 0.5)},
+            {Vec(0.0, 5e-4, 0.05), Vec(0.0, 0.0, 2.0)}};
+    for (auto& [r, p] : ends)
+        r(2) *= driftZ(p, 0.5 * dt);
+    const auto pc      = makeContainer(ends);
+    const auto monitor = makeMonitor();
+
+    monitor->applyPlanes(pc, RigidTransform{}, halfDrift_m);
+
+    const auto& recorded = records(*monitor);
+    ASSERT_EQ(recorded.size(), ends.size());
+    for (size_t i = 0; i < ends.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(recorded[i].getId(), ids(*pc)[i]);
+        EXPECT_EQ(recorded[i].getCharge(), charge);
+        EXPECT_EQ(recorded[i].getMass(), mass);
+        EXPECT_FALSE(recorded[i].hasPol());
+        expectDriftPassage(recorded[i], ends[i][0], ends[i][1], 0.5 * dt);
+    }
+}
+
+// The first piece ends exactly on the plane. The second ends where StraightPath::start() puts
+// its start exactly on the plane, as the next half drift of the same particle would.
+TEST_F(MonitorTest, RecordsALandingOnThePlaneOnce) {
+    const Vec p(0.01, -0.02, 0.2);
+    Vec r0, p0;
+    halfDrift_m.start(0, Vec(0.0), p, dt, r0, p0);
+    const State first = {{Vec(1e-3, 2e-3, 0.0), p}}, second = {{Vec(1e-3, 2e-3, -r0(2)), p}};
+    halfDrift_m.start(0, second[0][0], p, dt, r0, p0);
+    ASSERT_EQ(r0(2), 0.0);
+    const auto monitor = makeMonitor();
+
+    monitor->applyPlanes(makeContainer(first), RigidTransform{}, halfDrift_m);
+    ASSERT_EQ(records(*monitor).size(), 1u);
+    EXPECT_EQ(records(*monitor)[0].getZ(), 0.0);
+    EXPECT_EQ(records(*monitor)[0].getTime(), endTime);
+
+    monitor->applyPlanes(
+            makeContainer(second), RigidTransform{}, halfDriftEndingAt(endTime + 0.5 * dt));
+    EXPECT_EQ(records(*monitor).size(), 1u);
+}
+
+// Ends given as fractions of the drift's z length, which is negative here: the first particle
+// passes the plane backward, the second lands on it from z > 0; the third moves along it.
+TEST_F(MonitorTest, DoesNotRecordBackwardCrossings) {
+    const Vec back(0.01, 0.0, -0.1);
+    const double length = driftZ(back, 0.5 * dt);
+    const State ends    = {
+            {Vec(0.0, 0.0, 0.3 * length), back},
+            {Vec(0.0, 0.0, 0.0), back},
+            {Vec(1e-3, 0.0, -1e-3), Vec(0.1, 0.0, 0.0)}};
+    const auto monitor = makeMonitor();
+
+    monitor->applyPlanes(makeContainer(ends), RigidTransform{}, halfDrift_m);
+
+    EXPECT_TRUE(records(*monitor).empty());
+}
+
+// The monitor's frame is shifted by more than the particles' offsets and tilted against the
+// frame of the particles. Ends and momenta are given in the monitor's frame; they are stored in
+// the other frame and come back with the rounding of the transforms there and back, below
+// 1e-16 m and 1e-16 |p|. A wrong frame is off by millimetres.
+TEST_F(MonitorTest, RecordsInItsOwnFrame) {
+    const CoordinateSystemTrafo toLocal(
+            Vec(0.008, -0.006, -0.1), getQuaternion(Vec(0.01, -0.02, 1.0), Vec(0, 0, 1)));
+    State local = {
+            {Vec(1e-3, -2e-3, 0.4), Vec(0.02, -0.01, 0.1)},
+            {Vec(3e-3, 1e-3, 0.8), Vec(-0.03, 0.02, 0.3)}};
+    State stored;
+    for (auto& [r, p] : local) {
+        r(2) *= driftZ(p, 0.5 * dt);
+        stored.push_back({toLocal.transformFrom(r), toLocal.rotateFrom(p)});
+    }
+    const auto monitor = makeMonitor();
+
+    monitor->applyPlanes(makeContainer(stored), toLocal.rigid(), halfDrift_m);
+
+    const auto& recorded = records(*monitor);
+    ASSERT_EQ(recorded.size(), local.size());
+    for (size_t i = 0; i < local.size(); ++i) {
+        const auto& [b, p] = local[i];
+        const double vz    = driftZ(p, 1.0);
+        EXPECT_NEAR(recorded[i].getX(), b(0) - b(2) / p(2) * p(0), 1e-15) << i;
+        EXPECT_NEAR(recorded[i].getY(), b(1) - b(2) / p(2) * p(1), 1e-15) << i;
+        EXPECT_NEAR(recorded[i].getZ(), 0.0, 1e-15) << i;
+        EXPECT_NEAR(recorded[i].getTime(), endTime - b(2) / vz, 1e-15 / vz) << i;
+        for (unsigned d = 0; d < 3; ++d)
+            EXPECT_NEAR(recorded[i].getP()(d), p(d), 1e-15) << i << " " << d;
+    }
+}
+
+// An RK4 step hands over its start states. The first particle passes the plane at
+// f = 0.004 / 0.01 = 0.4 of the chord from start to end; the second starts beyond it.
+TEST_F(MonitorTest, InterpolatesAPieceWithStartViews) {
+    const State starts = {
+            {Vec(1e-3, 2e-3, -0.004), Vec(0.01, 0.0, 0.1)},
+            {Vec(0.0, 0.0, 0.001), Vec(0.0, 0.0, 0.1)}};
+    const State ends = {
+            {Vec(1.5e-3, 1.9e-3, 0.006), Vec(0.03, -0.01, 0.12)},
+            {Vec(0.0, 0.0, 0.004), Vec(0.0, 0.0, 0.1)}};
+    StraightPath path;
+    path.endTime      = endTime;
+    path.duration     = 1.0;
+    path.startR       = Kokkos::View<Vec*>("startR", starts.size());
+    path.startP       = Kokkos::View<Vec*>("startP", starts.size());
+    const auto startR = Kokkos::create_mirror_view(path.startR);
+    const auto startP = Kokkos::create_mirror_view(path.startP);
+    for (size_t i = 0; i < starts.size(); ++i) {
+        startR(i) = starts[i][0];
+        startP(i) = starts[i][1];
+    }
+    Kokkos::deep_copy(path.startR, startR);
+    Kokkos::deep_copy(path.startP, startP);
+    const auto monitor = makeMonitor();
+
+    monitor->applyPlanes(makeContainer(ends), RigidTransform{}, path);
+
+    const auto& recorded = records(*monitor);
+    ASSERT_EQ(recorded.size(), 1u);
+    const std::array<double, 3> point = {
+            recorded[0].getX(), recorded[0].getY(), recorded[0].getZ()};
+    const Vec expectedR(1.2e-3, 1.96e-3, 0.0), expectedP(0.018, -0.004, 0.108);
+    for (unsigned d = 0; d < 3; ++d) {
+        EXPECT_NEAR(point[d], expectedR(d), 4 * eps * 0.01) << d;
+        EXPECT_NEAR(recorded[0].getP()(d), expectedP(d), 4 * eps * 0.12) << d;
+    }
+    EXPECT_NEAR(recorded[0].getTime(), endTime - 0.6 * dt, 4 * eps * endTime);
+}
+
+// Particles 1 and 2 have the time step 0.3 dt of a particle emitted in the step, so their half
+// drift is 0.3 times as long. Particles 0 and 1 end 0.1 of the full half drift beyond the plane:
+// both pass it at the same point and time. Particle 2 ends 0.5 of it beyond the plane and
+// started beyond it; it would pass with the bunch's dt.
+TEST_F(MonitorTest, UsesTheOwnDtOfAnEmittedParticle) {
+    const Vec p(0.01, 0.0, 0.1);
+    const double length = driftZ(p, 0.5 * dt);
+    const State ends    = {
+            {Vec(0.0, 0.0, 0.1 * length), p},
+            {Vec(0.0, 0.0, 0.1 * length), p},
+            {Vec(0.0, 0.0, 0.5 * length), p}};
+    const auto monitor = makeMonitor();
+
+    monitor->applyPlanes(
+            makeContainer(ends, {dt, 0.3 * dt, 0.3 * dt}), RigidTransform{}, halfDrift_m);
+
+    const auto& recorded = records(*monitor);
+    ASSERT_EQ(recorded.size(), 2u);
+    expectDriftPassage(recorded[0], ends[0][0], p, 0.5 * dt);
+    expectDriftPassage(recorded[1], ends[1][0], p, 0.15 * dt);
+}
+
+TEST_F(MonitorTest, TemporalMonitorRecordsNoSingleCrossings) {
+    const Vec p(0.0, 0.0, 0.1);
+    const State ends   = {{Vec(0.0, 0.0, 0.5 * driftZ(p, 0.5 * dt)), p}};
+    const auto monitor = makeMonitor(CollectionType::TEMPORAL);
+
+    monitor->applyPlanes(makeContainer(ends), RigidTransform{}, halfDrift_m);
+
+    EXPECT_TRUE(records(*monitor).empty());
+}
+
+// Particles around the plane moving in all directions; the ones that passed, found here with
+// StraightPath::start() on the host, are recorded once each.
+TEST_F(MonitorTest, CountsAndRecordsAgree) {
+    const size_t n = 300;
+    State ends(n);
+    for (size_t i = 0; i < n; ++i) {
+        const double k = static_cast<double>(i);
+        ends[i]        = {
+                Vec(1e-3 * std::cos(3 * k), 0.0, 1e-3 * std::sin(1.3 * k)),
+                Vec(0.01 * std::sin(k), 0.01 * std::cos(k), 0.1 * std::sin(0.7 * k))};
+    }
+    const auto pc      = makeContainer(ends);
+    const auto monitor = makeMonitor();
+
+    monitor->applyPlanes(pc, RigidTransform{}, halfDrift_m);
+
+    std::map<int64_t, int> expected, recorded;
+    for (size_t i = 0; i < n; ++i) {
+        Vec r0, p0;
+        halfDrift_m.start(i, ends[i][0], ends[i][1], dt, r0, p0);
+        if (r0(2) < 0.0 && ends[i][0](2) >= 0.0) expected[ids(*pc)[i]] = 1;
+    }
+    for (const auto& record : records(*monitor))
+        ++recorded[record.getId()];
+    EXPECT_GT(expected.size(), n / 10);
+    EXPECT_LT(expected.size(), n / 2);
+    EXPECT_EQ(recorded, expected);
+}
+
+// ---------------------------------------------------------------------------
+// The reference particle (applyPlanesOnHost)
+// ---------------------------------------------------------------------------
+
+// A piece of the reference's path in the frame of a shifted, tilted and misaligned monitor, with
+// a kick between its ends (as an RK4 step): it passes the plane at f = 0.004 / 0.01 = 0.4. The
+// stored reference of the bunch, the start of the step, lies 2 cm before the plane. The row is in
+// the lab, where the transforms round positions near 0.15 m below 1e-16 m; a wrong frame is off
+// by millimetres.
+TEST_F(MonitorTest, RecordsTheReferenceInTheLab) {
+    const auto bunch                      = makeBunch({});
+    const auto monitor                    = makeMonitor(CollectionType::SPATIAL, bunch.get());
+    const CoordinateSystemTrafo toMonitor = place(*monitor);
+    const Vec stepStart(1e-3, 2e-3, -0.02);
+    auto& pc = *bunch->getParticleContainer();
+    pc.setRefPartR(toMonitor.transformFrom(stepStart));
+    pc.set_sPos(2.5);
+    bunch->setGlobalTrackStep(7);
+
+    const Reference start{Vec(1e-3, 2e-3, -0.004), Vec(0.01, 0.0, 0.1)};
+    Reference end{Vec(1.5e-3, 1.9e-3, 0.006), Vec(0.03, -0.01, 0.12)};
+    const Reference before = end;
+    EXPECT_FALSE(monitor->applyPlanesOnHost(start, end, 1e-9, 1.1e-9, true));
+    for (unsigned d = 0; d < 3; ++d) {
+        EXPECT_EQ(end.position(d), before.position(d));
+        EXPECT_EQ(end.momentum(d), before.momentum(d));
+    }
+
+    const LossDataSink& sink = *monitor->lossDs_m;
+    ASSERT_EQ(sink.RefPartR_m.size(), 1u);
+    const Vec point(1.2e-3, 1.96e-3, 0.0), momentum(0.018, -0.004, 0.108);
+    const Vec labPoint    = toMonitor.transformFrom(point),
+              labMomentum = toMonitor.rotateFrom(momentum);
+    for (unsigned d = 0; d < 3; ++d) {
+        EXPECT_NEAR(sink.RefPartR_m[0](d), labPoint(d), 1e-15) << d;
+        EXPECT_NEAR(sink.RefPartP_m[0](d), labMomentum(d), 1e-15) << d;
+    }
+    EXPECT_NEAR(toMonitor.transformTo(sink.RefPartR_m[0])(2), 0.0, 1e-15);
+    EXPECT_NEAR(sink.refTime_m[0], 1.04e-9, 4 * eps * 1.1e-9);
+    EXPECT_NEAR(sink.spos_m[0], 2.5 + euclidean_norm(Vec(point - stepStart)), 4 * eps * 2.5);
+    EXPECT_EQ(sink.globalTrackStep_m[0], 7);
+    EXPECT_EQ(monitor->numPassages_m, 1u);
+    EXPECT_TRUE(records(*monitor).empty());
+}
+
+// A particle and the reference take the same half drift through the plane of a shifted and tilted
+// monitor; the host gets the start that StraightPath::start() gives the particle, both in the
+// monitor's frame. dt and the end time are powers of two, so the host's endTime - startTime is
+// the particle's dt / 2 exactly. Both rows then come from the same operations: the particle's row
+// (monitor frame), taken to the lab with the monitor's transform, is the reference row bit for
+// bit.
+TEST_F(MonitorTest, RecordsTheSameOnHostAndDevice) {
+    const double step = std::ldexp(1.0, -33), stepEnd = std::ldexp(1.0, -29);
+    const StraightPath drift              = halfDriftEndingAt(stepEnd);
+    const auto bunch                      = makeBunch({});
+    const auto monitor                    = makeMonitor(CollectionType::SPATIAL, bunch.get());
+    const CoordinateSystemTrafo toMonitor = place(*monitor);
+    const RigidTransform toLocal          = toMonitor.rigid();
+    const Vec localP(0.02, -0.01, 0.1);
+    const Vec r = toMonitor.transformFrom(Vec(1e-3, -2e-3, 0.3 * driftZ(localP, 0.5 * step)));
+    const Vec p = toMonitor.rotateFrom(localP);
+
+    monitor->applyPlanes(makeContainer({{r, p}}, {step}), toLocal, drift);
+    Vec r0, p0;
+    drift.start(0, r, p, step, r0, p0);
+    Reference end{toLocal.pointTo(r), toLocal.vectorTo(p)};
+    monitor->applyPlanesOnHost(
+            {toLocal.pointTo(r0), toLocal.vectorTo(p0)}, end, stepEnd - 0.5 * step, stepEnd, true);
+
+    ASSERT_EQ(records(*monitor).size(), 1u);
+    ASSERT_EQ(monitor->lossDs_m->RefPartR_m.size(), 1u);
+    const OpalParticle& particle = records(*monitor)[0];
+    const Vec particleR =
+            toMonitor.transformFrom(Vec(particle.getX(), particle.getY(), particle.getZ()));
+    const Vec particleP = toMonitor.rotateFrom(particle.getP());
+    for (unsigned d = 0; d < 3; ++d) {
+        EXPECT_EQ(monitor->lossDs_m->RefPartR_m[0](d), particleR(d)) << d;
+        EXPECT_EQ(monitor->lossDs_m->RefPartP_m[0](d), particleP(d)) << d;
+    }
+    EXPECT_EQ(monitor->lossDs_m->refTime_m[0], particle.getTime());
+}
+
+TEST_F(MonitorTest, NothingRecordedWithoutRecord) {
+    const State ends = {{Vec(0.0, 0.0, 0.01), Vec(0.0, 0.0, 0.1)}};
+    const auto bunch = makeBunch(ends);
+    bunch->setT(endTime);
+    for (const CollectionType type : {CollectionType::SPATIAL, CollectionType::TEMPORAL}) {
+        const auto monitor = makeMonitor(type, bunch.get(), "");
+        const Reference start{Vec(1e-3, 2e-3, -0.004), Vec(0.01, 0.0, 0.1)};
+        Reference end{Vec(1.5e-3, 1.9e-3, 0.006), Vec(0.01, 0.0, 0.1)};
+
+        EXPECT_FALSE(monitor->applyPlanesOnHost(start, end, endTime - dt, endTime, false));
+        EXPECT_TRUE(monitor->lossDs_m->RefPartR_m.empty());
+        EXPECT_TRUE(records(*monitor).empty());
+        EXPECT_EQ(monitor->numPassages_m, 0u);
+    }
+}
+
+// A piece backward through the plane, one that ends before it and one that starts on it.
+TEST_F(MonitorTest, ReferenceThatDoesNotPassIsNotRecorded) {
+    const auto bunch   = makeBunch({});
+    const auto monitor = makeMonitor(CollectionType::SPATIAL, bunch.get());
+    const Vec forward(0.0, 0.0, 0.1), backward(0.0, 0.0, -0.1);
+    const std::vector<std::array<Reference, 2>> pieces = {
+            {Reference{Vec(0.0, 0.0, 0.006), backward}, Reference{Vec(0.0, 0.0, -0.004), backward}},
+            {Reference{Vec(0.0, 0.0, -0.006), forward}, Reference{Vec(0.0, 0.0, -0.001), forward}},
+            {Reference{Vec(0.0, 0.0, 0.0), forward}, Reference{Vec(0.0, 0.0, 0.005), forward}}};
+    for (auto [start, end] : pieces)
+        EXPECT_FALSE(monitor->applyPlanesOnHost(start, end, endTime - dt, endTime, true));
+
+    EXPECT_TRUE(monitor->lossDs_m->RefPartR_m.empty());
+    EXPECT_EQ(monitor->numPassages_m, 0u);
+}
+
+// The monitor sits at the lab origin and the reference passes its plane there along z, at
+// f = 0.4 of a piece that ends at the bunch time; the frame of the rows is then the lab. The
+// particles are at the end of the step: each row is the particle drifted back with its momentum
+// over the 0.6 dt from the passage to the end of the step, with the time of the passage. A
+// monitor without a name writes no file, so the rows stay in its sink.
+TEST_F(MonitorTest, TemporalMonitorSavesTheBunchAtTheReferencePassage) {
+    const State ends = {
+            {Vec(1e-3, -2e-3, 0.01), Vec(0.02, -0.01, 0.1)},
+            {Vec(-4e-3, 1e-3, 0.02), Vec(-0.05, 0.03, 0.5)},
+            {Vec(0.0, 5e-4, -0.01), Vec(0.0, 0.0, 2.0)}};
+    const auto bunch = makeBunch(ends);
+    bunch->setT(endTime);
+    const auto monitor = makeMonitor(CollectionType::TEMPORAL, bunch.get(), "");
+    const Vec p(0.0, 0.0, 0.1);
+    Reference end{Vec(0.0, 0.0, 0.006), p};
+
+    monitor->applyPlanesOnHost({Vec(0.0, 0.0, -0.004), p}, end, endTime - dt, endTime, true);
+
+    EXPECT_EQ(monitor->lossDs_m->RefPartR_m.size(), 1u);
+    EXPECT_EQ(monitor->numPassages_m, 1u);
+    const auto& recorded = records(*monitor);
+    ASSERT_EQ(recorded.size(), ends.size());
+    const auto id = ids(*bunch->getParticleContainer());
+    for (size_t i = 0; i < ends.size(); ++i) {
+        SCOPED_TRACE(i);
+        const auto& [r, momentum] = ends[i];
+        const Vec back =
+                r - Physics::c * 0.6 * dt / std::sqrt(1 + dot(momentum, momentum)) * momentum;
+        EXPECT_EQ(recorded[i].getId(), id[i]);
+        EXPECT_NEAR(recorded[i].getTime(), endTime - 0.6 * dt, 4 * eps * endTime);
+        EXPECT_NEAR(recorded[i].getX(), back(0), 1e-15);
+        EXPECT_NEAR(recorded[i].getY(), back(1), 1e-15);
+        EXPECT_NEAR(recorded[i].getZ(), back(2), 1e-15);
+        for (unsigned d = 0; d < 3; ++d)
+            EXPECT_EQ(recorded[i].getP()(d), momentum(d)) << d;
+    }
 }

@@ -19,12 +19,16 @@ namespace track_reference {
     };
 
     /// Field callback of a reference step: adds E (V/m) and B (T) at position r, momentum p and
-    /// time t, and returns whether r is in material. record is true in one call per step, at the
-    /// state half a step after the start, where a MONITOR records the reference
-    /// (Monitor::recordReference()).
+    /// time t, and returns whether r is in material.
     using FieldEvaluator = std::function<bool(
-            const Vector_t<double, 3>& r, const Vector_t<double, 3>& p, double t, bool record,
+            const Vector_t<double, 3>& r, const Vector_t<double, 3>& p, double t,
             Vector_t<double, 3>& E, Vector_t<double, 3>& B)>;
+
+    /// Plane callback of a reference step: called for each straight piece of path the particle
+    /// has taken, with the state at its start and at its end (lab frame, m and beta gamma) and
+    /// the times at both (s). It may change @p end.
+    using PlaneEvaluator =
+            std::function<void(const State& start, State& end, double startTime, double endTime)>;
 
     /// @throws std::invalid_argument unless dt is finite and nonzero and endTime is finite.
     inline void checkStep(double dt, double endTime) {
@@ -32,26 +36,34 @@ namespace track_reference {
             throw std::invalid_argument("Invalid TRACK reference step duration/time");
     }
 
-    /** Advance a copy by one Boris step. The field callback receives the midpoint (R,P,t) with
-     * record = true and returns a material flag. A trial callback must have no output or state
-     * side effects. No energy or section projection is applied.
+    /** Advance a copy by one Boris step. The field callback receives the midpoint (R,P,t) and
+     * returns a material flag. A trial callback must have no output or state side effects. No
+     * energy or section projection is applied.
+     * @param planes If not empty, called after each half push with the piece of path it took:
+     *        from endTime - dt to endTime - dt/2, then, after the kick, to endTime. A change it
+     *        makes to the state after the first half push is what the field and the kick see.
      */
     template <class Field>
     State advance(
-            State state, double dt, double endTime, double mass, double charge, Field&& field) {
+            State state, double dt, double endTime, double mass, double charge, Field&& field,
+            const PlaneEvaluator& planes = {}) {
         checkStep(dt, endTime);
         const BorisPusher pusher;
         const double scale = Physics::c * dt;
+        const State before = state;
         state.position /= scale;
         pusher.push(state.position, state.momentum, dt);
         state.position *= scale;
+        if (planes) planes(before, state, endTime - dt, endTime - 0.5 * dt);
         Vector_t<double, 3> electric(0), magnetic(0);
         state.hitMaterial =
-                field(state.position, state.momentum, endTime - 0.5 * dt, true, electric, magnetic);
+                field(state.position, state.momentum, endTime - 0.5 * dt, electric, magnetic);
         pusher.kick(state.position, state.momentum, electric, magnetic, dt, mass, charge);
+        const State mid = state;
         state.position /= scale;
         pusher.push(state.position, state.momentum, dt);
         state.position *= scale;
+        if (planes) planes(mid, state, endTime - 0.5 * dt, endTime);
         return state;
     }
 

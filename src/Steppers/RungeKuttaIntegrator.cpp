@@ -30,11 +30,6 @@ namespace {
         return true;
     }
     static_assert(usesOnlyThePreviousStage(rk4));
-
-    /// The stage at which MONITORs record; Monitor::apply() expects the state half a step after
-    /// the start.
-    constexpr unsigned recordingStage = 1;
-    static_assert(rk4.c[recordingStage] == 0.5);
 }  // namespace
 
 RungeKutta4::RungeKutta4(Context context)
@@ -48,14 +43,20 @@ void RungeKutta4::advance() {
     holdSelfField();
     for (unsigned i = 0; i < numStages; ++i) {
         if (i > 0) restoreSelfField();
-        addExternalFields(rk4.c[i], i == recordingStage);
+        addExternalFields(rk4.c[i]);
         advanceStage(i);
     }
+    std::vector<std::pair<Kokkos::View<Vector_t<double, 3>*>, Kokkos::View<Vector_t<double, 3>*>>>
+            starts;
+    for (const Scratch& scratch : scratch_m)
+        starts.emplace_back(scratch.startR, scratch.startP);
+    applyPlanes(1.0, 1.0, starts);
 }
 
 track_reference::State RungeKutta4::advanceReference(
         const track_reference::State& start, double dt, double endTime, double mass, double charge,
-        const track_reference::FieldEvaluator& field) const {
+        const track_reference::FieldEvaluator& field,
+        const track_reference::PlaneEvaluator& planes) const {
     track_reference::checkStep(dt, endTime);
     track_reference::State state = start;
     PhaseSpaceRate sum{Vector_t<double, 3>(0.0), Vector_t<double, 3>(0.0)};
@@ -63,7 +64,7 @@ track_reference::State RungeKutta4::advanceReference(
     for (unsigned i = 0; i < numStages; ++i) {
         Vector_t<double, 3> E(0.0), B(0.0);
         const double t = endTime - dt + rk4.c[i] * dt;
-        hit            = field(state.position, state.momentum, t, i == recordingStage, E, B) || hit;
+        hit                    = field(state.position, state.momentum, t, E, B) || hit;
         const PhaseSpaceRate k = phaseSpaceRate(state.momentum, E, B, charge, mass);
         sum.dR += rk4.b[i] * k.dR;
         sum.dP += rk4.b[i] * k.dP;
@@ -73,6 +74,7 @@ track_reference::State RungeKutta4::advanceReference(
         state.momentum  = start.momentum + h * (last ? sum.dP : k.dP);
     }
     state.hitMaterial = hit;
+    if (planes) planes(start, state, endTime - dt, endTime);
     return state;
 }
 

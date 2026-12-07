@@ -270,11 +270,12 @@ TEST_F(LocalSupportBoxTest, TravelingWaveCoversItsWholeFieldWindow) {
 }
 
 TEST_F(LocalSupportBoxTest, MonitorCoversItsPlaneAndItsBody) {
+    // The field extent, 5 mm around the plane z = 0, joined with the body [0, L).
     Monitor monitor("M");
     monitor.getGeometry().setElementLength(0.1);
 
     const auto [lower, upper] = monitor.getLocalSupportBox(reach).getCorners();
-    EXPECT_DOUBLE_EQ(lower[2], -0.05);
+    EXPECT_DOUBLE_EQ(lower[2], -0.005);
     EXPECT_DOUBLE_EQ(upper[2], 0.1);
 }
 
