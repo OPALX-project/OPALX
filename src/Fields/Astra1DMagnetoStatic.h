@@ -37,6 +37,9 @@ public:
         return r(2) >= zbegin_m && r(2) < zend_m;
     }
 
+    /// @brief True: the field does not change with time.
+    bool isStatic() const override { return true; }
+
     template <class ViewType>
     KOKKOS_INLINE_FUNCTION static void computeField(
             const Vector_t<double, 3>& R, Vector_t<double, 3>& /*E*/, Vector_t<double, 3>& B,

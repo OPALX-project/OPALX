@@ -124,6 +124,9 @@ public:
         return r(2) >= zbegin_m && r(2) < zend_m && sqrt(r(0) * r(0) + r(1) * r(1)) < rend_m;
     }
 
+    /// @brief True: the field does not change with time.
+    bool isStatic() const override { return true; }
+
     /**
      * @brief Apply the FM to all the particles
      *

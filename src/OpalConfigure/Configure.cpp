@@ -69,6 +69,7 @@
 #include "Elements/OpalCollimator.h"
 #include "Elements/OpalConstantEFieldCavity.h"
 #include "Elements/OpalConstantFocusing.h"
+#include "Elements/OpalCyclotronSector.h"
 #include "Elements/OpalDrift.h"
 #include "Elements/OpalFieldmapElement.h"
 #include "Elements/OpalLaser.h"
@@ -84,6 +85,7 @@
 #include "Elements/OpalSolenoid.h"
 #include "Elements/OpalSplineTimeDependence.h"
 #include "Elements/OpalTravelingWave.h"
+#include "Elements/OpalTrimCoil.h"
 #include "Elements/OpalVariableRFCavity.h"
 
 // Structure-related commands.
@@ -146,6 +148,7 @@ namespace {
         opal->addKeyword<OpalTravelingWave>();
         opal->addKeyword<OpalConstantEFieldCavity>();
         opal->addKeyword<OpalConstantFocusing>();
+        opal->addKeyword<OpalCyclotronSector>();
         opal->addKeyword<OpalBox>();
         opal->addKeyword<OpalCollimator>();
         opal->addKeyword<OpalDrift>();
@@ -164,6 +167,7 @@ namespace {
         opal->addKeyword<OpalPolynomialTimeDependence>();
         opal->addKeyword<OpalSinusoidalTimeDependence>();
         opal->addKeyword<OpalSplineTimeDependence>();
+        opal->addKeyword<OpalTrimCoil>();
         opal->addKeyword<OpalMultipoleT>();
         opal->addKeyword<OpalVariableRFCavity>();
     }

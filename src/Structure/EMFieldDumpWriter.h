@@ -29,7 +29,7 @@
  *
  * The fields are summed with OpalBeamline::applyOnHost(): each element is evaluated in its local
  * frame and its fields are rotated back to the global frame. The grid time is in ns. Along the rows
- * t varies fastest and x slowest. File format:
+ * t varies fastest and the first coordinate slowest. File format of a Cartesian grid:
  *
  *     <number of grid points>
  *     1  x [m]
@@ -45,6 +45,11 @@
  *     0
  *     <x> <y> <z> <t> <Bx> <By> <Bz> <Ex> <Ey> <Ez>
  *     ...
+ *
+ * A cylindrical grid node (r, phi, y) is the lab point (r cos(phi) + ox, y + oy, r sin(phi) + oz)
+ * with (ox, oy, oz) the origin of the request. Its file has the columns r [m], phi [deg], y [m],
+ * t [ns], Br [T], Bphi [T], By [T], Er [MV/m], Ephi [MV/m], Ey [MV/m] in the same layout, with
+ * Br = Bx cos(phi) + Bz sin(phi), Bphi = -Bx sin(phi) + Bz cos(phi), and the same for E.
  *
  * @throws OpalException if a file cannot be opened or written.
  */

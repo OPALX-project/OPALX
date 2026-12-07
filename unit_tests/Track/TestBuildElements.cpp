@@ -18,6 +18,7 @@
 #include "Algorithms/AbstractTimeDependence.h"
 #include "Algorithms/PolynomialTimeDependence.h"
 #include "Attributes/Attributes.h"
+#include "Elements/OpalTrimCoil.h"
 #include "Ippl.h"
 #include "OpalConfigure/Configure.h"
 #include "Physics/Physics.h"
@@ -129,6 +130,24 @@ TEST_F(BuildElementsTest, TimeDependencesOfAnEarlierRunAreGone) {
     EXPECT_TRUE(errors.empty());
     EXPECT_NO_THROW(AbstractTimeDependence::getTimeDependence("CURRENT"));
     EXPECT_THROW(AbstractTimeDependence::getTimeDependence("EARLIER"), GeneralOpalException);
+}
+
+TEST_F(BuildElementsTest, TrimCoilsOfAnEarlierRunAreGone) {
+    const auto coil = [](const std::string& name) {
+        std::unique_ptr<Object> input(OpalData::getInstance()->makeObject("TRIMCOIL", name));
+        Attributes::setReal(*input->findAttribute("RMIN"), 4.35);
+        Attributes::setReal(*input->findAttribute("RMAX"), 4.47);
+        Attributes::setReal(*input->findAttribute("SLPTC"), 600);
+        LineDescription line;
+        line.models = {describeObject(*input)};
+        return line;
+    };
+    std::vector<std::string> errors;
+    buildElements(coil("EARLIER"), kP0, errors);
+    buildElements(coil("CURRENT"), kP0, errors);
+    EXPECT_TRUE(errors.empty());
+    EXPECT_TRUE(OpalTrimCoil::getCoil("CURRENT"));
+    EXPECT_FALSE(OpalTrimCoil::getCoil("EARLIER"));
 }
 
 int main(int argc, char** argv) {

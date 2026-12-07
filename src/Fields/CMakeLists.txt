@@ -9,6 +9,7 @@ set (_SRCS
     FM3DDynamic.cpp
     G4BL2DMagnetoStatic.cpp
     G4BL3DGrid.cpp
+    PSI2DMagnetoStatic.cpp
 
     # To be ported from OPAL
     #FM3DH5BlockBase.cpp
@@ -52,6 +53,7 @@ set (HDRS
     G4BL2DMagnetoStatic.h
     G4BL3DGrid.h
     G4BLMapSyntax.h
+    PSI2DMagnetoStatic.h
     
     # To be ported from OPAL
     #FM3DH5BlockBase.h

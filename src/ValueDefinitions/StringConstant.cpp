@@ -209,6 +209,7 @@ void StringConstant::defineBuiltins() {
 
     // DumpEMFields / COORDINATE_SYSTEM
     CREATE_STRINGCONSTANT("CARTESIAN");
+    CREATE_STRINGCONSTANT("CYLINDRICAL");
 }
 
 StringConstant::StringConstant(const std::string& name, const std::string& value)

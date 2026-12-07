@@ -8,6 +8,7 @@ set(_SRCS
     Collimator.cpp
     ConstantEFieldCavity.cpp
     ConstantFocusing.cpp
+    CyclotronSector.cpp
     Drift.cpp
     FieldmapElement.cpp
     ElementBase.cpp
@@ -32,6 +33,7 @@ set(_HDRS
     Collimator.h
     ConstantEFieldCavity.h
     ConstantFocusing.h
+    CyclotronSector.h
     Drift.h
     FieldmapElement.h
     ElementBase.h

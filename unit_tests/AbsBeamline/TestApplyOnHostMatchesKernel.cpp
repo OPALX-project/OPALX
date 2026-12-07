@@ -11,6 +11,7 @@
  */
 
 #include "AbsBeamline/ConstantEFieldCavity.h"
+#include "AbsBeamline/CyclotronSector.h"
 #include "AbsBeamline/FieldmapElement.h"
 #include "AbsBeamline/Multipole.h"
 #include "AbsBeamline/MultipoleT.h"
@@ -31,6 +32,7 @@
 #include "gtest/gtest.h"
 
 #include "../BunchBeam.h"
+#include "../PSISectorMap.h"
 #include "../TemporaryDirectory.h"
 
 #include <cmath>
@@ -44,10 +46,13 @@ extern Inform* gmsg;
 namespace {
     using Vector = Vector_t<double, 3>;
 
-    /// Points around the field window [zBegin, zEnd] of @p element, on and off axis.
+    /// Points around the field window [zBegin, zEnd] of @p element, on and off axis. The axis is
+    /// the centre in x of the element's field map range, for a map that is not centred on x = 0.
     std::vector<Vector> samplePoints(const ElementBase& element) {
         double zBegin = 0.0, zEnd = 0.0;
         element.getFieldExtent(zBegin, zEnd);
+        const auto range    = element.getFieldMapRange();
+        const double x0     = range ? range->centreX : 0.0;
         const double margin = 0.1 * (zEnd - zBegin);
         std::vector<Vector> points;
         constexpr int nz = 23;
@@ -55,10 +60,10 @@ namespace {
             const double z = zBegin - margin + (zEnd - zBegin + 2 * margin) * iz / (nz - 1);
             for (double x : {0.0, 0.004, -0.013, 0.03})
                 for (double y : {0.0, -0.006, 0.02})
-                    points.push_back(Vector(x, y, z));
+                    points.push_back(Vector(x0 + x, y, z));
         }
-        points.push_back(Vector(0.0, 0.0, zBegin));  // window edges exactly
-        points.push_back(Vector(0.0, 0.0, zEnd));
+        points.push_back(Vector(x0, 0.0, zBegin));  // window edges exactly
+        points.push_back(Vector(x0, 0.0, zEnd));
         return points;
     }
 
@@ -230,6 +235,22 @@ TEST_F(ApplyOnHostMatchesKernelTest, FieldmapElement) {
     element.initialise(nullptr);
     Fieldmap::readMap(map);
     expectSameField(element);
+}
+
+TEST_F(ApplyOnHostMatchesKernelTest, CyclotronSector) {
+    // 45 deg, r = 1 .. 1.4 m, F = (1 + 0.1 i + 0.01 j^2) T: both derivatives are nonzero. A trim
+    // coil adds its profile.
+    const std::string map = file("sector.dat");
+    opalx::test::writePSISectorMap(map, 5, 8, 1000, 100, 0, 5.625, [](int i, int j) {
+        return 10 * (1 + 0.1 * i + 0.01 * j * j);
+    });
+    CyclotronSector sector("CYCLOTRONSECTOR");
+    sector.setFieldMapFN(map);
+    sector.setBScale(1.5);
+    sector.setVerticalRange(-0.01, 0.015);
+    sector.setTrimCoils({TrimCoil{1.1, 1.3, 0.05, 40.0}});
+    sector.initialise(nullptr);
+    expectSameField(sector);
 }
 
 TEST_F(ApplyOnHostMatchesKernelTest, RFCavityIdealAndMapWithErrors) {

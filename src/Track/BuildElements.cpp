@@ -18,6 +18,7 @@
 #include "Elements/OpalCollimator.h"
 #include "Elements/OpalConstantEFieldCavity.h"
 #include "Elements/OpalConstantFocusing.h"
+#include "Elements/OpalCyclotronSector.h"
 #include "Elements/OpalDrift.h"
 #include "Elements/OpalFieldmapElement.h"
 #include "Elements/OpalLaser.h"
@@ -33,6 +34,7 @@
 #include "Elements/OpalSolenoid.h"
 #include "Elements/OpalSplineTimeDependence.h"
 #include "Elements/OpalTravelingWave.h"
+#include "Elements/OpalTrimCoil.h"
 #include "Elements/OpalVariableRFCavity.h"
 #include "Track/ObjectValues.h"
 #include "Utilities/LogicalError.h"
@@ -57,6 +59,8 @@ namespace opalx::run {
                      {ElementType::CONSTANTEFIELDCAVITY, &OpalConstantEFieldCavity::build}},
                     {"CONSTANTFOCUSING",
                      {ElementType::CONSTANTFOCUSING, &OpalConstantFocusing::build}},
+                    {"CYCLOTRONSECTOR",
+                     {ElementType::CYCLOTRONSECTOR, &OpalCyclotronSector::build}},
                     {"DRIFT", {ElementType::DRIFT, &OpalDrift::build}},
                     {"FIELDMAP", {ElementType::FIELDMAP, &OpalFieldmapElement::build}},
                     {"LASER", {ElementType::LASER, &OpalLaser::build}},
@@ -116,12 +120,13 @@ namespace opalx::run {
 
         using RegisterModel = void (*)(const ObjectValues&);
 
-        /// The keywords of time dependences, with their registerModel().
+        /// The keywords of the models (time dependences, trim coils), with their registerModel().
         const std::map<std::string, RegisterModel>& modelKeywords() {
             static const std::map<std::string, RegisterModel> table = {
                     {"POLYNOMIAL_TIME_DEPENDENCE", &OpalPolynomialTimeDependence::registerModel},
                     {"SINUSOIDAL_TIME_DEPENDENCE", &OpalSinusoidalTimeDependence::registerModel},
                     {"SPLINE_TIME_DEPENDENCE", &OpalSplineTimeDependence::registerModel},
+                    {"TRIMCOIL", &OpalTrimCoil::registerModel},
             };
             return table;
         }
@@ -136,7 +141,7 @@ namespace opalx::run {
             if (found == modelKeywords().end()) {
                 throw LogicalError(
                         "opalx::run::registerModels",
-                        "\"" + model.keyword + "\" is not a time dependence.");
+                        "\"" + model.keyword + "\" is not the keyword of a model.");
             }
             found->second(ObjectValues(model));
         }
@@ -154,6 +159,7 @@ namespace opalx::run {
             }
         };
         AbstractTimeDependence::clearTimeDependences();
+        OpalTrimCoil::clearCoils();
         for (const ObjectDescription& model : line.models) {
             try {
                 registerModels({model});

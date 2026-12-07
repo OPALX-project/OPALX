@@ -5,6 +5,7 @@ set (_INPUT_SRCS
     OpalCollimator.cpp
     OpalConstantEFieldCavity.cpp
     OpalConstantFocusing.cpp
+    OpalCyclotronSector.cpp
     OpalTravelingWave.cpp
     OpalBend.cpp
     OpalDrift.cpp
@@ -22,6 +23,7 @@ set (_INPUT_SRCS
     OpalPolynomialTimeDependence.cpp
     OpalSplineTimeDependence.cpp
     OpalSinusoidalTimeDependence.cpp
+    OpalTrimCoil.cpp
     OpalVariableRFCavity.cpp
 )
 
@@ -40,6 +42,7 @@ set (HDRS
     OpalCollimator.h
     OpalConstantEFieldCavity.h
     OpalConstantFocusing.h
+    OpalCyclotronSector.h
     OpalDrift.h
     OpalFieldmapElement.h
     OpalElement.h
@@ -56,6 +59,7 @@ set (HDRS
     OpalPolynomialTimeDependence.h
     OpalSplineTimeDependence.h
     OpalSinusoidalTimeDependence.h
+    OpalTrimCoil.h
     OpalVariableRFCavity.h
 )
 

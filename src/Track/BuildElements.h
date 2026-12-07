@@ -44,20 +44,20 @@ namespace opalx::run {
     /**
      * @brief Build the runtime elements of every occurrence of @p line, in line order.
      *
-     * The time dependences of @p line replace those of an earlier RUN. An element or time
-     * dependence that cannot be built is left out and its message, naming the element, is added
-     * to @p errors once, so the RUN reports it with its other input errors.
+     * The models of @p line (time dependences, trim coils) replace those of an earlier RUN. An
+     * element or model that cannot be built is left out and its message, naming it, is added to
+     * @p errors once, so the RUN reports it with its other input errors.
      */
     std::vector<std::shared_ptr<ElementBase>> buildElements(
             const LineDescription& line, double p0, std::vector<std::string>& errors);
 
-    /// True if @p keyword defines a time dependence.
+    /// True if @p keyword defines a model: a time dependence or a trim coil.
     bool isModelKeyword(const std::string& keyword);
 
     /**
-     * @brief Make each time dependence of @p models and register it under its name
-     *        (AbstractTimeDependence), where the elements look it up. buildElements() calls it
-     *        for each model of the line.
+     * @brief Make each model of @p models and register it under its name
+     *        (AbstractTimeDependence, OpalTrimCoil), where the elements look it up.
+     *        buildElements() calls it for each model of the line.
      */
     void registerModels(const std::vector<ObjectDescription>& models);
 

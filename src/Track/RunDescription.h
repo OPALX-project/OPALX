@@ -103,7 +103,7 @@ namespace opalx::run {
         std::array<double, 3> origin{0.0, 0.0, 0.0};          ///< Start position (m). Not written.
         std::array<double, 4> direction{1.0, 0.0, 0.0, 0.0};  ///< Start direction. Not written.
         bool closed = false;  ///< The line is a RING: its end meets its start.
-        /// The time dependences and end-field models of the input, by name; elements name them.
+        /// The models of the input (time dependences, trim coils), by name; elements name them.
         std::vector<ObjectDescription> models;
     };
 
@@ -151,15 +151,27 @@ namespace opalx::run {
     };
 
     /**
-     * @brief One DUMPEMFIELDS command: the file and the Cartesian space-time grid on which the
-     *        external fields of the tracked line are written.
+     * @brief One DUMPEMFIELDS command: the file and the space-time grid on which the external
+     *        fields of the tracked line are written.
+     *
+     * The grid is (x, y, z, t), or (r, phi, y, t) around @c origin if @c cylindrical is set.
      */
     struct EMFieldDumpDescription {
         /// FILE_NAME; a relative name is placed in the auxiliary output directory.
         std::string fileName;
-        std::array<double, 4> start{};    ///< X_START, Y_START, Z_START (m) and T_START (ns).
-        std::array<double, 4> spacing{};  ///< DX, DY, DZ (m) and DT (ns).
-        std::array<int, 4> steps{};       ///< X_STEPS, Y_STEPS, Z_STEPS, T_STEPS: grid points.
+        /// COORDINATE_SYSTEM is CYLINDRICAL.
+        bool cylindrical = false;
+        /// X_START, Y_START, Z_START (m) and T_START (ns); if cylindrical R_START (m), PHI_START
+        /// (rad), Y_START (m) and T_START (ns).
+        std::array<double, 4> start{};
+        /// DX, DY, DZ (m) and DT (ns); if cylindrical DR (m), DPHI (rad), DY (m) and DT (ns).
+        std::array<double, 4> spacing{};
+        /// Grid points: X_STEPS, Y_STEPS, Z_STEPS, T_STEPS; if cylindrical R_STEPS, PHI_STEPS,
+        /// Y_STEPS, T_STEPS.
+        std::array<int, 4> steps{};
+        /// CYL_ORIGIN_X, CYL_ORIGIN_Y, CYL_ORIGIN_Z (m): lab position of r = 0, y = 0. Used only
+        /// if cylindrical.
+        std::array<double, 3> origin{};
     };
 
     /**

@@ -56,7 +56,8 @@ enum class ElementType : unsigned short {
     RBEND,
     SOLENOID,
     CONSTANTEFIELDCAVITY,
-    CONSTANTFOCUSING
+    CONSTANTFOCUSING,
+    CYCLOTRONSECTOR
 };
 
 /// Oriented box: centre, orthonormal axes and half-extents along those axes [m].

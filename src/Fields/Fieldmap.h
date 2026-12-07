@@ -9,6 +9,17 @@
 #include "AbsBeamline/ElementRegions.h"
 #include "OPALTypes.h"
 
+/**
+ * @brief The kinds of field map file.
+ *
+ * Most files name their kind in their first line, and Fieldmap::getFieldmap() reads it from
+ * there. A PSI sector file starts with numbers, so the caller has to name the kind:
+ * getFieldmap(file, false, false, TPSI2DMagnetoStatic). UNKNOWN is the default of that
+ * argument and means "read the kind from the first line".
+ *
+ * A file is loaded once and kept under its name. Asking for a loaded file as another kind
+ * throws.
+ */
 enum MapType {
     UNKNOWN = 0,
     T1DDynamic,
@@ -32,7 +43,8 @@ enum MapType {
     T3DMagnetoStaticH5Block,
     T3DDynamicH5Block,
     TG4BL2DMagnetoStatic,
-    TG4BL3DGrid
+    TG4BL3DGrid,
+    TPSI2DMagnetoStatic
 };
 
 enum SwapType {
@@ -73,9 +85,12 @@ public:
      * @param zReverse If true, mirror the map in z and negate the longitudinal
      * component on load. Only supported by readers that document it; the
      * others throw when it is set.
+     * @param format The kind of file; see MapType.
      * @return Pointer to the Fieldmap instance.
      */
-    static Fieldmap* getFieldmap(std::string Filename, bool fast = false, bool zReverse = false);
+    static Fieldmap* getFieldmap(
+            std::string Filename, bool fast = false, bool zReverse = false,
+            MapType format = UNKNOWN);
 
     /**
      * @brief Clear the entire field map cache.
@@ -204,6 +219,12 @@ public:
     virtual bool isInside(const Vector_t<double, 3>& /*r*/) const = 0;
 
     /**
+     * @brief Whether the map's field does not change with time.
+     * @note FIELDMAP accepts only static maps.
+     */
+    virtual bool isStatic() const { return false; }
+
+    /**
      * @brief Pure virtual method to read the map data.
      * Called by the public static readMap().
      */
@@ -296,8 +317,10 @@ private:
         Fieldmap* Map;
         unsigned int RefCounter;
         bool read;
-        FieldmapDescription(MapType aType, Fieldmap* aMap)
-            : Type(aType), Map(aMap), RefCounter(1), read(false) {}
+        /// The format the first getFieldmap() call asked for; UNKNOWN if it read the header.
+        MapType Format;
+        FieldmapDescription(MapType aType, Fieldmap* aMap, MapType aFormat)
+            : Type(aType), Map(aMap), RefCounter(1), read(false), Format(aFormat) {}
     };
 
     static std::map<std::string, FieldmapDescription> FieldmapDictionary;

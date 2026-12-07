@@ -44,7 +44,8 @@ const std::map<ElementType, std::string> ElementBase::elementTypeToString_s = {
         {ElementType::RBEND, "RBEND"},
         {ElementType::SOLENOID, "SOLENOID"},
         {ElementType::CONSTANTEFIELDCAVITY, "ConstantEFieldCavity"},
-        {ElementType::CONSTANTFOCUSING, "ConstantFocusing"}};
+        {ElementType::CONSTANTFOCUSING, "ConstantFocusing"},
+        {ElementType::CYCLOTRONSECTOR, "CyclotronSector"}};
 
 ElementBase::ElementBase() : ElementBase("") {}
 

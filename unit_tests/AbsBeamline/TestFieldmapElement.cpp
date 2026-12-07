@@ -10,7 +10,7 @@
  * - The geometry starts where the map starts, so markOutsideAperture gates on the field
  *   window, not on [0, L]
  * - getSupportEnvelope: aperture first, map extent second, false for a 1D map
- * - Time-dependent (RF) maps are rejected
+ * - Time-dependent (RF) maps are rejected; the static readers say isStatic(), FM2DDynamic not
  * - Type name and field extent
  */
 
@@ -324,6 +324,35 @@ TEST_F(FieldmapElementTest, DynamicMapIsRejected) {
     FieldmapElement element("FM_DYN");
     element.setFieldMapFN(file);
     EXPECT_THROW(element.initialise(nullptr), GeneralOpalException);
+}
+
+// The element asks the map whether it is static: the four static readers say yes, an RF map no.
+TEST_F(FieldmapElementTest, OnlyStaticMapsSayStatic) {
+    const auto cylinder = track(mapPath("_cylinder.g4blmap"));
+    writeUniformCylinderMap(cylinder, 0.0, 11, 100.0, 5, 10.0, 0.25);
+    const auto astra = track(mapPath("_astra.txt"));
+    writeAstra1DMap(astra, {0.0, 0.25, 0.5, 0.75, 1.0}, {1.0, 1.0, 1.0, 1.0, 1.0});
+    const auto fm2d = track(mapPath("_fm2d.txt"));
+    {
+        std::ofstream f(fm2d);
+        f << "2DMagnetoStatic XZ\n0.0 10.0 4\n0.0 3.0 3\n";
+        for (int i = 0; i < 5 * 4; ++i) {
+            f << "1.0 0.0\n";
+        }
+    }
+    const auto grid = track(mapPath("_grid.g4blmap"));
+    {
+        std::ofstream f(grid);
+        f << "grid X0=0 Y0=0 Z0=0 nX=2 nY=2 nZ=2 dX=1 dY=1 dZ=1\ndata\n";
+    }
+
+    for (const auto& file : {cylinder, astra, fm2d, grid}) {
+        EXPECT_TRUE(Fieldmap::getFieldmap(file)->isStatic()) << file;
+    }
+
+    const auto dynamic = track(mapPath("_dynamic.txt"));
+    writeFM2DDynamicMap(dynamic);
+    EXPECT_FALSE(Fieldmap::getFieldmap(dynamic)->isStatic());
 }
 
 TEST_F(FieldmapElementTest, MissingFieldMapIsRejected) {

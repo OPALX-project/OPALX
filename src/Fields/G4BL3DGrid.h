@@ -172,6 +172,9 @@ public:
                && r(2) >= zbegin_m && r(2) < zend_m;
     }
 
+    /// @brief True: the field does not change with time.
+    bool isStatic() const override { return true; }
+
     void applyField(
             std::shared_ptr<ParticleContainer_t> pc, double scale = 1.0, double escale = 1.0,
             const ElementRegions& regions = ElementRegions()) override;

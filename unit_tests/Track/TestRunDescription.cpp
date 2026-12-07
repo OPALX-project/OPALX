@@ -203,12 +203,30 @@ TEST_F(RunDescriptionTest, FieldDumpsExecutedBeforeTheRun) {
                       DY = 0.1, Y_STEPS = 1, Z_START = -0.5, DZ = 0.25, Z_STEPS = 5, T_START = 0,
                       DT = 1, T_STEPS = 1;
     )";
-    run(common + trackAndRun + fieldDump + trackAndRun);
+    const std::string cylindricalDump = R"(
+        DUMPEMFIELDS, FILE_NAME = "cyl.dat", COORDINATE_SYSTEM = "CYLINDRICAL", R_START = 1.9,
+                      DR = 0.2, R_STEPS = 15, PHI_START = 0, DPHI = 0.5, PHI_STEPS = 4,
+                      Y_START = 0, DY = 0.1, Y_STEPS = 1, T_START = 0, DT = 1, T_STEPS = 1,
+                      CYL_ORIGIN_X = -2.1314, CYL_ORIGIN_Z = 0.5;
+    )";
+    run(common + trackAndRun + fieldDump + cylindricalDump + trackAndRun);
     EXPECT_EQ(dump(1).find("[emfielddump"), std::string::npos);
     const std::string text = section(dump(2), "emfielddump 0");
     EXPECT_NE(text.find("fileName = data/fields.dat"), std::string::npos) << text;
     EXPECT_NE(text.find("start = 0, 0, -0.5, 0"), std::string::npos) << text;
     EXPECT_NE(text.find("steps = 2, 1, 5, 1"), std::string::npos) << text;
+    EXPECT_EQ(text.find("coordinateSystem"), std::string::npos) << text;
+    EXPECT_EQ(text.find("origin"), std::string::npos) << text;
+
+    const std::string cylindrical = section(dump(2), "emfielddump 1");
+    EXPECT_NE(
+            cylindrical.find(
+                    "fileName = data/cyl.dat\ncoordinateSystem = CYLINDRICAL\n"
+                    "origin = -2.1314000000000002, 0, 0.5\nstart = 1.8999999999999999, "
+                    "0, 0, 0\n"),
+            std::string::npos)
+            << cylindrical;
+    EXPECT_NE(cylindrical.find("steps = 15, 4, 1, 1"), std::string::npos) << cylindrical;
 }
 
 TEST_F(RunDescriptionTest, RingIsAClosedLine) {
@@ -265,6 +283,32 @@ TEST_F(RunDescriptionTest, RunTurnsOnARing) {
     EXPECT_EQ(withTurns.track.turns, 2.0);
     EXPECT_FALSE(freezeRun(R"(, METHOD = "PARALLEL", FIELDSOLVER = FS1)").track.turns);
     run("ENDTRACK;");
+}
+
+TEST_F(RunDescriptionTest, TrimCoilIsAModel) {
+    run(common + R"(
+        TC1: TRIMCOIL, RMIN = 4.35, RMAX = 4.47, BMAX = 1.4E-3, SLPTC = 600;
+        SM0: CYCLOTRONSECTOR, FMAPFN = "bfield.dat", TRIMCOIL = {"TC1"}, X = -2.1314, Z = 0;
+        LC: LINE = (SM0);
+        TRACK, LINE = LC, BEAM = B1, MAXSTEPS = 5, DT = 1e-12, ZSTOP = 1;
+        RUN, METHOD = "PARALLEL", FIELDSOLVER = FS1;
+        ENDTRACK;
+    )");
+    const auto models = opalx::run::describeLine(*BeamSequence::find("LC")).models;
+    ASSERT_EQ(models.size(), 1u);
+    EXPECT_EQ(models[0].keyword, "TRIMCOIL");
+    EXPECT_EQ(models[0].name, "TC1");
+
+    const std::string text  = dump(1);
+    const std::string model = section(text, "model TC1");
+    EXPECT_NE(model.find("keyword = TRIMCOIL"), std::string::npos) << model;
+    EXPECT_NE(
+            model.find("attr TYPE (string, default) = \"PSI-BFIELD-MIRRORED\""), std::string::npos)
+            << model;
+    EXPECT_NE(model.find("attr SLPTC (real, set) = 600"), std::string::npos) << model;
+    const std::string sector = section(text, "element 1 SM0");
+    EXPECT_NE(sector.find("attr TRIMCOIL (string array, set) = [\"TC1\"]"), std::string::npos)
+            << sector;
 }
 
 int main(int argc, char** argv) {

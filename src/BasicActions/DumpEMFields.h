@@ -26,7 +26,10 @@
 
 /**
  * @brief The DUMPEMFIELDS command: a request to write the external fields of the tracked line
- *        on a 4D Cartesian grid in space and time.
+ *        on a 4D grid in space and time, Cartesian (x, y, z, t) or cylindrical (r, phi, y, t).
+ *
+ * The cylindrical grid is centred on CYL_ORIGIN_X/Y/Z; y is vertical and phi is measured in the
+ * x-z plane from +x towards +z.
  *
  * execute() checks the grid and registers the request. freeze() copies the registered requests
  * into the description of each later RUN, and the tracker writes them with writeEMFieldDumps()
@@ -50,6 +53,15 @@ public:
         T_START,
         DT,
         T_STEPS,
+        R_START,
+        DR,
+        R_STEPS,
+        PHI_START,
+        DPHI,
+        PHI_STEPS,
+        CYL_ORIGIN_X,
+        CYL_ORIGIN_Y,
+        CYL_ORIGIN_Z,
         SIZE
     };
 
@@ -59,7 +71,8 @@ public:
 
     /**
      * @brief Register the request with the attribute values it has now.
-     * @throws OpalException if X_STEPS, Y_STEPS, Z_STEPS or T_STEPS is not a positive integer.
+     * @throws OpalException if one of the step counts of the chosen grid (X_STEPS, Y_STEPS,
+     *         Z_STEPS, T_STEPS or R_STEPS, PHI_STEPS, Y_STEPS, T_STEPS) is not a positive integer.
      */
     void execute() override;
 
@@ -74,6 +87,9 @@ public:
 
 private:
     opalx::run::EMFieldDumpDescription describe() const;
+
+    bool isCylindrical() const;
+
     static void checkInt(double value, const std::string& name, double tolerance = 1e-9);
 
     static std::vector<opalx::run::EMFieldDumpDescription> requests_m;

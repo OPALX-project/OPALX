@@ -18,6 +18,7 @@
 //
 #include "../TemporaryDirectory.h"
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -45,14 +46,18 @@ namespace {
      */
     class MockComponent : public ElementBase {
     public:
-        MockComponent() : ElementBase("MockComponent") { getGeometry() = Geometry::makeNull(); }
+        /// @param yMax Upper end of the box in y; the box is -0.01 <= x, z <= 1, -1 <= y <= yMax.
+        explicit MockComponent(double yMax = 0.) : ElementBase("MockComponent"), yMax_m(yMax) {
+            getGeometry() = Geometry::makeNull();
+        }
         ~MockComponent() override = default;
         void apply(const std::shared_ptr<ParticleContainer_t>& /*pc*/, const StepTime& /*time*/)
                 override {}
         void applyOnHost(
                 const Vector_t<double, 3>& r, double /*t*/, Vector_t<double, 3>& E,
                 Vector_t<double, 3>& B) override {
-            if (r(0) < 0. || r(0) > 1. || r(1) < -1. || r(1) > 0. || r(2) < 0. || r(2) > 1.) {
+            if (r(0) < -0.01 || r(0) > 1. || r(1) < -1. || r(1) > yMax_m || r(2) < -0.01
+                || r(2) > 1.) {
                 return;  // out of bounds: no field
             }
             B(0) = r(0);
@@ -67,6 +72,10 @@ namespace {
             zBegin = 0.0;
             zEnd   = 1.0;
         }
+
+    private:
+        /// Upper end of the box in y.
+        double yMax_m;
     };
 
     void setOneAttribute(DumpEMFields* dump, const std::string& name, const double value) {
@@ -90,6 +99,33 @@ namespace {
         setOneAttribute(dump, "DT", dt);
         setOneAttribute(dump, "T_STEPS", nt);
         Attributes::setString(*dump->findAttribute("FILE_NAME"), filename);
+    }
+
+    void setOriginCyl(DumpEMFields* dump, const double xc, const double yc, const double zc) {
+        setOneAttribute(dump, "CYL_ORIGIN_X", xc);
+        setOneAttribute(dump, "CYL_ORIGIN_Y", yc);
+        setOneAttribute(dump, "CYL_ORIGIN_Z", zc);
+    }
+
+    void setAttributesCyl(
+            DumpEMFields* dump, const double r0, const double dr, const double nr,
+            const double phi0, const double dphi, const double nphi, const double y0,
+            const double dy, const double ny, const double t0, const double dt, const double nt,
+            const std::string& filename) {
+        setOneAttribute(dump, "R_START", r0);
+        setOneAttribute(dump, "DR", dr);
+        setOneAttribute(dump, "R_STEPS", nr);
+        setOneAttribute(dump, "PHI_START", phi0);
+        setOneAttribute(dump, "DPHI", dphi);
+        setOneAttribute(dump, "PHI_STEPS", nphi);
+        setOneAttribute(dump, "Y_START", y0);
+        setOneAttribute(dump, "DY", dy);
+        setOneAttribute(dump, "Y_STEPS", ny);
+        setOneAttribute(dump, "T_START", t0);
+        setOneAttribute(dump, "DT", dt);
+        setOneAttribute(dump, "T_STEPS", nt);
+        Attributes::setString(*dump->findAttribute("FILE_NAME"), filename);
+        Attributes::setPredefinedString(*dump->findAttribute("COORDINATE_SYSTEM"), "cYLindriCAL");
     }
 
     TEST(TestDumpEMFields, ConstructorDestructor) {
@@ -234,6 +270,133 @@ namespace {
             EXPECT_NEAR(line[9] * Units::MVpm2Vpm, -line[6], tol);
         }
         clear_files({fname1, fname2, fname3, fname4});
+        DumpEMFields::clearDumps();
+    }
+
+    TEST(TestDumpEMFields, cylindricalStepsTest) {
+        gmsg = new Inform(nullptr, -1);
+        auto dumpObject =
+                opalx::test::makeKeywordObject<DumpEMFields>("DUMPEMFIELDS", "DUMPEMFIELDS");
+        DumpEMFields& dump = *dumpObject;
+        // X_STEPS and Z_STEPS are not set: only the counts of the cylindrical grid are checked.
+        setAttributesCyl(&dump, 0.1, 0.1, 3., 0., 0.1, 4., 0., 0.1, 1., 0., 1., 1., "/dev/null");
+        EXPECT_NO_THROW(dump.execute());
+        setAttributesCyl(&dump, 0.1, 0.1, 0., 0., 0.1, 4., 0., 0.1, 1., 0., 1., 1., "/dev/null");
+        execute_throws(&dump, "should throw due to nsteps r < 1");
+        setAttributesCyl(&dump, 0.1, 0.1, 2.5, 0., 0.1, 4., 0., 0.1, 1., 0., 1., 1., "/dev/null");
+        execute_throws(&dump, "should throw due to nsteps r not integer");
+        setAttributesCyl(&dump, 0.1, 0.1, 3., 0., 0.1, 0., 0., 0.1, 1., 0., 1., 1., "/dev/null");
+        execute_throws(&dump, "should throw due to nsteps phi < 1");
+        setAttributesCyl(&dump, 0.1, 0.1, 3., 0., 0.1, 1.5, 0., 0.1, 1., 0., 1., 1., "/dev/null");
+        execute_throws(&dump, "should throw due to nsteps phi not integer");
+        ASSERT_EQ(DumpEMFields::requests().size(), 1u);
+        EXPECT_TRUE(DumpEMFields::requests()[0].cylindrical);
+        DumpEMFields::clearDumps();
+    }
+
+    TEST(TestDumpEMFields, writeFieldsCylTest) {
+        opalx::test::TemporaryDirectory directory("opalx-dump-fields");
+        gmsg                       = new Inform(nullptr, -1);
+        const std::string fnameCyl = (directory.path() / "testCyl").string();
+        auto dumpObject =
+                opalx::test::makeKeywordObject<DumpEMFields>("DUMPEMFIELDS", "DUMPEMFIELDS");
+        DumpEMFields& dump = *dumpObject;
+        setAttributesCyl(
+                &dump, 0.1, 0.1, 3., 90. * Units::deg2rad, 45. * Units::deg2rad, 16, 0.2, 0.3, 2.,
+                1., 1., 2., fnameCyl);
+        dump.execute();
+        // The box of the mock reaches up to y = 1, so it has field at phi = 0, 45 and 90 deg.
+        ElementSet elements;
+        elements.insert(std::make_shared<MockComponent>(1.));
+        EXPECT_NO_THROW(writeEMFieldDumps(DumpEMFields::requests(), elements));
+        std::ifstream fin(fnameCyl);
+        ASSERT_TRUE(fin.good());
+        int n_lines;
+        fin >> n_lines;
+        EXPECT_EQ(n_lines, 192);
+        std::string test_line;
+        for (size_t i = 0; i < 12; ++i) {
+            std::getline(fin, test_line);
+        }
+        std::vector line(10, 0.);
+        int withField = 0;
+        for (int line_index = 0; line_index < 192; ++line_index) {
+            constexpr double tol = 1e-9;
+            for (size_t i = 0; i < 10; ++i) {
+                fin >> line[i];
+            }
+            ASSERT_TRUE(fin.good()) << line_index;
+            if (line_index == 0) {
+                EXPECT_NEAR(line[0], 0.1, tol);
+                EXPECT_NEAR(line[1], 90, tol);
+                EXPECT_NEAR(line[2], 0.2, tol);
+                EXPECT_NEAR(line[3], 1., tol);
+            }
+            if (std::fmod(line[1], 360.) < 91.) {
+                ++withField;
+                EXPECT_NEAR(line[4], line[0], tol) << line_index;
+                EXPECT_NEAR(line[5], 0., tol) << line_index;
+                EXPECT_NEAR(line[6], line[2], tol) << line_index;
+            } else {
+                EXPECT_NEAR(line[4], 0., tol) << line_index;
+                EXPECT_NEAR(line[5], 0., tol) << line_index;
+                EXPECT_NEAR(line[6], 0., tol) << line_index;
+            }
+            EXPECT_NEAR(line[7] * Units::MVpm2Vpm, -line[4], tol);
+            EXPECT_NEAR(line[8] * Units::MVpm2Vpm, -line[5], tol);
+            EXPECT_NEAR(line[9] * Units::MVpm2Vpm, -line[6], tol);
+        }
+        // 6 of the 16 angles, 3 radii, 2 heights, 2 times.
+        EXPECT_EQ(withField, 72);
+        DumpEMFields::clearDumps();
+    }
+
+    TEST(TestDumpEMFields, writeFieldsCylOriginTest) {
+        opalx::test::TemporaryDirectory directory("opalx-dump-fields");
+        gmsg                        = new Inform(nullptr, -1);
+        const std::string fnameCyl1 = (directory.path() / "testCyl1").string();
+        const std::string fnameCyl2 = (directory.path() / "testCyl2").string();
+        auto dump1Object =
+                opalx::test::makeKeywordObject<DumpEMFields>("DUMPEMFIELDS", "DUMPEMFIELDS");
+        setAttributesCyl(
+                dump1Object.get(), 0.1, 0., 1., 45. * Units::deg2rad, 0., 1, -0.1, 0., 1., 1., 0.,
+                1., fnameCyl1);
+        dump1Object->execute();
+        auto dump2Object =
+                opalx::test::makeKeywordObject<DumpEMFields>("DUMPEMFIELDS", "DUMPEMFIELDS");
+        setAttributesCyl(
+                dump2Object.get(), 0.1, 0., 1., 45. * Units::deg2rad, 0., 1, -0.1, 0., 1., 1., 0.,
+                1., fnameCyl2);
+        setOriginCyl(dump2Object.get(), 0.01, 0.02, 0.03);
+        dump2Object->execute();
+        ElementSet elements;
+        elements.insert(std::make_shared<MockComponent>());
+        EXPECT_NO_THROW(writeEMFieldDumps(DumpEMFields::requests(), elements));
+
+        const auto readLine = [](const std::string& fname) {
+            std::ifstream fin(fname);
+            EXPECT_TRUE(fin.good());
+            int n_lines = 0;
+            fin >> n_lines;
+            EXPECT_EQ(n_lines, 1);
+            std::string test_line;
+            for (size_t i = 0; i < 12; ++i) {
+                std::getline(fin, test_line);
+            }
+            std::vector line(10, 0.);
+            for (size_t i = 0; i < 10; ++i) {
+                fin >> line[i];
+            }
+            return line;
+        };
+        const std::vector<double> line1 = readLine(fnameCyl1), line2 = readLine(fnameCyl2);
+        // Same grid node, so the same coordinates; the shifted origin moves the lab point.
+        for (size_t i = 0; i < 4; ++i) {
+            EXPECT_EQ(line1[i], line2[i]) << i;
+        }
+        for (size_t i = 4; i < 10; ++i) {
+            EXPECT_NE(line1[i], line2[i]) << i;
+        }
         DumpEMFields::clearDumps();
     }
 

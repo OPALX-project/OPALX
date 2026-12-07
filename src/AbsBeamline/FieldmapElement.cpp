@@ -29,33 +29,13 @@
 
 extern Inform* gmsg;
 
-namespace {
-    /// Map types this element accepts: the ones that are static in time, whether they carry
-    /// a magnetic field, an electric field, or both. Dynamic (RF) maps are excluded: their
-    /// readers ignore the scale arguments of applyField(), and their phase lives on the
-    /// element rather than in the map, so RFCAVITY and TRAVELINGWAVE remain the elements
-    /// for those.
-    bool isStatic(MapType type) {
-        switch (type) {
-            case T1DMagnetoStatic:
-            case TAstraMagnetoStatic:
-            case T2DMagnetoStatic:
-            case T2DMagnetoStatic_cspline:
-            case TG4BL2DMagnetoStatic:
-            case TG4BL3DGrid:
-                return true;
-            default:
-                return false;
-        }
-    }
-}  // namespace
-
 /* ============================== Constructors ============================== */
 FieldmapElement::FieldmapElement() : FieldmapElement("") {}
 
 FieldmapElement::FieldmapElement(const FieldmapElement& right)
     : ElementBase(right),
       filename_m(right.filename_m),
+      format_m(right.format_m),
       fieldmap_m(right.fieldmap_m),
       bscale_m(right.bscale_m),
       escale_m(right.escale_m),
@@ -82,6 +62,10 @@ FieldmapElement::FieldmapElement(const std::string& name)
       hasTransverseExtent_m(false),
       halfWidthX_m(0.0),
       halfWidthY_m(0.0) {}
+
+FieldmapElement::FieldmapElement(const std::string& name, MapType format) : FieldmapElement(name) {
+    format_m = format;
+}
 
 FieldmapElement::~FieldmapElement() {}
 
@@ -127,7 +111,7 @@ void FieldmapElement::initialise(PartBunch_t* bunch) {
                 "\"" + getName() + "\" has no field map. FMAPFN is required.");
     }
 
-    fieldmap_m = Fieldmap::getFieldmap(filename_m, false, isZReversed_m);
+    fieldmap_m = Fieldmap::getFieldmap(filename_m, false, isZReversed_m, format_m);
 
     if (fieldmap_m == nullptr) {
         throw GeneralOpalException(
@@ -135,7 +119,9 @@ void FieldmapElement::initialise(PartBunch_t* bunch) {
                 "\"" + getName() + "\": could not load the field map \"" + filename_m + "\".");
     }
 
-    if (!isStatic(fieldmap_m->getType())) {
+    // Dynamic (RF) maps ignore the scale arguments of applyField(), and their phase lives on
+    // the element rather than in the map.
+    if (!fieldmap_m->isStatic()) {
         throw GeneralOpalException(
                 "FieldmapElement::initialise",
                 "\"" + getName() + "\": \"" + filename_m
@@ -152,23 +138,20 @@ void FieldmapElement::initialise(PartBunch_t* bunch) {
     // The local frame is the map's frame, so the body starts where the map's z range starts.
     getGeometry().setStartZ(startField_m);
 
-    // Of the maps this element accepts, only the ASTRA 1D one throws here: a one-dimensional
-    // map has no transverse extent at all, because its off-axis field is an expansion about
-    // the axis rather than a tabulated box.
+    // The same range getRegions() uses, so a subclass that narrows it is logged as it acts.
+    // An ASTRA 1D map has none: its off-axis field is an expansion about the axis rather than
+    // a tabulated box.
     hasTransverseExtent_m = false;
-    try {
-        double xIni = 0.0, xFinal = 0.0, yIni = 0.0, yFinal = 0.0, zIni = 0.0, zFinal = 0.0;
-        fieldmap_m->getFieldDimensions(xIni, xFinal, yIni, yFinal, zIni, zFinal);
-        halfWidthX_m          = 0.5 * std::abs(xFinal - xIni);
-        halfWidthY_m          = 0.5 * std::abs(yFinal - yIni);
+    halfWidthX_m          = 0.0;
+    halfWidthY_m          = 0.0;
+    if (const auto range = getFieldMapRange()) {
+        halfWidthX_m          = range->halfX;
+        halfWidthY_m          = range->halfY;
         hasTransverseExtent_m = halfWidthX_m > 0.0 && halfWidthY_m > 0.0;
-        mapXBegin_m           = std::min(xIni, xFinal);
-        mapXEnd_m             = std::max(xIni, xFinal);
-        mapYBegin_m           = std::min(yIni, yFinal);
-        mapYEnd_m             = std::max(yIni, yFinal);
-    } catch (...) {
-        halfWidthX_m = 0.0;
-        halfWidthY_m = 0.0;
+        mapXBegin_m           = range->centreX - range->halfX;
+        mapXEnd_m             = range->centreX + range->halfX;
+        mapYBegin_m           = range->centreY - range->halfY;
+        mapYEnd_m             = range->centreY + range->halfY;
     }
 
     msg << level2 << getName() << " using file ";

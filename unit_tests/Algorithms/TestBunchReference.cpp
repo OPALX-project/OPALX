@@ -8,7 +8,9 @@
 
 #include "../BunchBeam.h"
 #include "../KeywordObjects.h"
+#include "../PSISectorMap.h"
 #include "../TemporaryDirectory.h"
+#include "AbsBeamline/CyclotronSector.h"
 #include "AbsBeamline/Drift.h"
 #include "AbsBeamline/Multipole.h"
 #include "AbsBeamline/RFCavity.h"
@@ -18,6 +20,7 @@
 #include "Distribution/EmittingSamplers.h"
 #include "Distribution/SamplingBase.hpp"
 #include "Elements/OpalBeamline.h"
+#include "Fields/Fieldmap.h"
 #include "Moments/BeamMoments.h"
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
@@ -151,15 +154,15 @@ namespace {
         }
 
         /**
-         * Put a 1 T field along y into the beamline and start every reference at the origin,
-         * along z, at the BEAM momentum. The references then circle with a radius of about
-         * 0.33 m. @return The period of the orbit (s).
+         * Put @p elements, which make a field of 1 T along y, into the beamline and start every
+         * reference at the origin, along z, at the BEAM momentum. The references then circle
+         * with a radius of about 0.33 m around x = -0.33 m. @return The period of the orbit (s).
          */
-        double startCircularOrbits() {
+        double startCircularOrbits(
+                const std::vector<std::shared_ptr<ElementBase>>& elements = {
+                        std::make_shared<UniformMagneticField>(1.0)}) {
             const double field = 1.0;
-            beamline_m.addElement(std::make_shared<UniformMagneticField>(field), *bunch_m);
-            beamline_m.placeElements();
-            beamline_m.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
+            placeInBeamline(elements);
             for (const auto& pc : bunch_m->getParticleContainers()) {
                 const PartData& reference = *pc->getReference();
                 pc->setRefPartR(Vector(0.0));
@@ -622,6 +625,65 @@ namespace {
             EXPECT_NEAR(numberAfter(log, "launch plane after "), circumference, 1e-4);
             EXPECT_NEAR(numberAfter(log, " m in "), 12 + 501, 1);
         }
+    }
+
+    // Eight sectors of a map of 1 T, all centred on the orbit centre and sector k turned by
+    // THETA = -k*pi/4, act like one uniform field: no gap, no double field, right sign and
+    // rotation. The reference starts on the seam of the first and the last sector.
+    TEST_F(BunchReferenceTest, EightSectorsOfAConstantMapActLikeAUniformField) {
+        // Radii 0.2 m to 0.5 m in steps of 1 cm, 45 deg in steps of 5 deg, F = 10 kG.
+        opalx::test::TemporaryDirectory directory("opalx-bunch-reference-sectors");
+        const std::string file = (directory.path() / "constant.dat").string();
+        opalx::test::writePSISectorMap(file, 31, 9, 200, 10, 0, 5, [](int, int) {
+            return 10.0;
+        });
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double radius       = reference.getP() / (Physics::c * reference.getQ());  // B = 1 T
+        const Vector centre({-radius, 0.0, 0.0});
+        std::vector<std::shared_ptr<ElementBase>> sectors;
+        for (int k = 0; k < 8; ++k) {
+            auto sector = std::make_shared<CyclotronSector>("SECTOR" + std::to_string(k));
+            sector->setFieldMapFN(file);
+            const double theta = -k * Physics::pi / 4;
+            const Quaternion rotation(std::cos(0.5 * theta), 0, std::sin(0.5 * theta), 0);
+            sector->setCSTrafoGlobal2Local(CoordinateSystemTrafo(centre, rotation.conjugate()));
+            sector->fixPosition();
+            sectors.push_back(sector);
+        }
+        const double period         = startCircularOrbits(sectors);
+        const unsigned stepsPerTurn = 500;
+        const double dt             = period / stepsPerTurn;
+        const double stepLength     = reference.getBeta() * Physics::c * dt;
+        const auto boris            = scheme("BORIS");
+
+        // As in ClosedLinePassEndsWhereTheReferenceReturns.
+        BunchReference pass(*bunch_m, beamline_m, *boris, {}, 0, true);
+        pass.setLaunchPlanes();
+        const std::string log = logOf([&] {
+            pass.referencePass(schedule(dt, 1.0e6, 2000), dt);
+        });
+        EXPECT_NEAR(numberAfter(log, "launch plane after "), Physics::two_pi * radius, stepLength)
+                << log;
+        EXPECT_LT(numberAfter(log, " s, "), 1e-6) << log;
+        EXPECT_LT(std::abs(numberAfter(log, " point, at ")), 1e-9) << log;
+
+        // Two turns, with the steps and the tolerance of LastStepOfTheTurnsEndsOnTheLaunchPlane.
+        const auto pc                  = bunch_m->getParticleContainer(0);
+        const unsigned long long turns = 2;
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0, true);
+        references.setLaunchPlanes();
+        bunch_m->setT(0.0);
+        for (unsigned step = 0; pc->getTurns() < turns && step < 3 * stepsPerTurn; ++step) {
+            bunch_m->setTimeStep(references.stepToLaunchPlane(dt, turns));
+            bunch_m->incrementT();
+            references.advance();
+        }
+        EXPECT_EQ(pc->getTurns(), turns);
+        const double omegaDt = Physics::two_pi / stepsPerTurn;
+        EXPECT_NEAR(
+                bunch_m->getT(), turns * period * omegaDt / (2.0 * std::atan(0.5 * omegaDt)),
+                1e-3 * turns * period * omegaDt * omegaDt / 12);
+        Fieldmap::clearDictionary();
     }
 
     TEST_F(BunchReferenceTest, AutophaseSetsTheCavityPhaseOnce) {

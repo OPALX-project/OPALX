@@ -19,10 +19,9 @@
 #define OPALX_FieldmapElement_HH
 
 #include "AbsBeamline/ElementBase.h"
+#include "Fields/Fieldmap.h"
 
 #include <string>
-
-class Fieldmap;
 
 /**
  * @class FieldmapElement
@@ -150,6 +149,17 @@ public:
     /// @brief True if the loaded map declares a transverse extent.
     bool hasTransverseExtent() const;
 
+protected:
+    /**
+     * @brief For a subclass whose map file has no header that names its format.
+     * @param name The element name.
+     * @param format The map type passed to Fieldmap::getFieldmap().
+     */
+    FieldmapElement(const std::string& name, MapType format);
+
+    /// @brief The loaded map; null before initialise() and after goOffline().
+    const Fieldmap* getFieldmap() const { return fieldmap_m; }
+
 private:
     void operator=(const FieldmapElement&) = delete;
 
@@ -157,6 +167,9 @@ private:
 
     /// Name of the field map file.
     std::string filename_m;
+
+    /// Format of the map file; UNKNOWN reads it from the file's header.
+    MapType format_m = UNKNOWN;
 
     /// The loaded map. Null until initialise(), and again after goOffline().
     Fieldmap* fieldmap_m;
@@ -179,10 +192,10 @@ private:
     /// True if the map answered the transverse-extent query (2D and 3D maps do, 1D do not).
     bool hasTransverseExtent_m;
 
-    /// Half-width of the map's box in x [m], valid only when hasTransverseExtent_m.
+    /// Half-width of getFieldMapRange() in x [m], valid only when hasTransverseExtent_m.
     double halfWidthX_m;
 
-    /// Half-width of the map's box in y [m], valid only when hasTransverseExtent_m.
+    /// Half-width of getFieldMapRange() in y [m], valid only when hasTransverseExtent_m.
     double halfWidthY_m;
 
     /// Transverse bounds of the map's box [m], which need not be centred on the axis. Valid

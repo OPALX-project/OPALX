@@ -95,6 +95,9 @@ public:
         return r(2) >= zbegin_m && r(2) < zend_m && sqrt(r(0) * r(0) + r(1) * r(1)) < rend_m;
     }
 
+    /// @brief True: the field does not change with time.
+    bool isStatic() const override { return true; }
+
     /**
      * @brief Computes the magnetic field B at the position R by interpolating
      * from the fieldmap specified by Bz, Br, hr, hz, zbegin, num_gridpr, and

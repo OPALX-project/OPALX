@@ -32,6 +32,7 @@
 #include "Fields/FM3DDynamic.h"
 #include "Fields/G4BL2DMagnetoStatic.h"
 #include "Fields/G4BL3DGrid.h"
+#include "Fields/PSI2DMagnetoStatic.h"
 
 #include "Utilities/GeneralOpalException.h"
 
@@ -79,17 +80,21 @@ namespace {
  * @brief Factory method to obtain a Fieldmap instance.
  *
  * Checks the FieldmapDictionary cache to see if the file is already loaded.
- * If not, it calls readHeader() to determine the map type, instantiates the
- * corresponding subclass, and adds it to the dictionary.
+ * If not, it takes the map type from @p format, or from readHeader() when
+ * @p format is UNKNOWN, instantiates the corresponding subclass, and adds it to
+ * the dictionary.
  *
  * @param Filename Absolute path to the fieldmap file.
  * @param fast Not implemented. Previously attempted to load a "fast" version.
  * @param zReverse Load the map mirrored in z with the longitudinal component
  * negated. Only G4beamline cylinder maps support this; the other readers throw
  * when it is set.
+ * @param format The map type, or UNKNOWN to read it from the header. Kept in the
+ * dictionary: asking for a loaded file with a different format throws.
  * @return Fieldmap* Pointer to the managed fieldmap instance.
  */
-Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool /*fast*/, bool zReverse) {
+Fieldmap* Fieldmap::getFieldmap(
+        std::string Filename, bool /*fast*/, bool zReverse, MapType format) {
     std::map<std::string, FieldmapDescription>::iterator position =
             FieldmapDictionary.find(Filename);
     /// Found matching entry?
@@ -103,6 +108,13 @@ Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool /*fast*/, bool zRever
                             + "\" is already loaded with the opposite ZREVERSE setting. The same "
                               "file cannot be used in both orientations in one run");
         }
+        if ((*position).second.Format != format) {
+            throw GeneralOpalException(
+                    "Fieldmap::getFieldmap()",
+                    "Fieldmap \"" + Filename
+                            + "\" is already loaded with a different format. The same file "
+                              "cannot be read in two formats in one run");
+        }
         (*position).second.RefCounter++;
         /// Return fieldmap pointer
         return (*position).second.Map;
@@ -110,7 +122,14 @@ Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool /*fast*/, bool zRever
         MapType type;
         std::pair<std::map<std::string, FieldmapDescription>::iterator, bool> position;
         /// Determine fieldmap type
-        type = readHeader(Filename);
+        if (format == UNKNOWN) {
+            type = readHeader(Filename);
+        } else if (!fs::exists(Filename)) {
+            throw GeneralOpalException(
+                    "Fieldmap::getFieldmap()", "File '" + Filename + "' doesn't exist");
+        } else {
+            type = format;
+        }
 
         if (zReverse && type != TG4BL2DMagnetoStatic) {
             throw GeneralOpalException(
@@ -129,42 +148,51 @@ Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool /*fast*/, bool zRever
             case T2DMagnetoStatic:
                 position = FieldmapDictionary.insert(
                         std::make_pair(
-                                Filename,
-                                FieldmapDescription(
-                                        T2DMagnetoStatic, new FM2DMagnetoStatic(Filename))));
+                                Filename, FieldmapDescription(
+                                                  T2DMagnetoStatic, new FM2DMagnetoStatic(Filename),
+                                                  format)));
                 return (*position.first).second.Map;
                 break;
 
             case TG4BL2DMagnetoStatic:
                 position = FieldmapDictionary.insert(
                         std::make_pair(
-                                Filename, FieldmapDescription(
-                                                  TG4BL2DMagnetoStatic,
-                                                  new G4BL2DMagnetoStatic(Filename, zReverse))));
+                                Filename,
+                                FieldmapDescription(
+                                        TG4BL2DMagnetoStatic,
+                                        new G4BL2DMagnetoStatic(Filename, zReverse), format)));
                 return (*position.first).second.Map;
                 break;
 
             case TG4BL3DGrid:
                 position = FieldmapDictionary.insert(
                         std::make_pair(
-                                Filename,
-                                FieldmapDescription(TG4BL3DGrid, new G4BL3DGrid(Filename))));
+                                Filename, FieldmapDescription(
+                                                  TG4BL3DGrid, new G4BL3DGrid(Filename), format)));
                 return (*position.first).second.Map;
                 break;
+
+            case TPSI2DMagnetoStatic:
+                position = FieldmapDictionary.insert(
+                        std::make_pair(
+                                Filename, FieldmapDescription(
+                                                  TPSI2DMagnetoStatic,
+                                                  new PSI2DMagnetoStatic(Filename), format)));
+                return (*position.first).second.Map;
 
             case T2DDynamic:
                 position = FieldmapDictionary.insert(
                         std::make_pair(
-                                Filename,
-                                FieldmapDescription(T2DDynamic, new FM2DDynamic(Filename))));
+                                Filename, FieldmapDescription(
+                                                  T2DDynamic, new FM2DDynamic(Filename), format)));
                 return (*position.first).second.Map;
                 break;
 
             case T3DDynamic:
                 position = FieldmapDictionary.insert(
                         std::make_pair(
-                                Filename,
-                                FieldmapDescription(T3DDynamic, new FM3DDynamic(Filename))));
+                                Filename, FieldmapDescription(
+                                                  T3DDynamic, new FM3DDynamic(Filename), format)));
                 return (*position.first).second.Map;
 
             case TAstraDynamic:
@@ -176,7 +204,8 @@ Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool /*fast*/, bool zRever
                 position = FieldmapDictionary.insert(
                         std::make_pair(
                                 Filename,
-                                FieldmapDescription(TAstraDynamic, new Astra1DDynamic(Filename))));
+                                FieldmapDescription(
+                                        TAstraDynamic, new Astra1DDynamic(Filename), format)));
                 // }
                 return (*position.first).second.Map;
                 break;
@@ -191,9 +220,9 @@ Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool /*fast*/, bool zRever
                 // } else {
                 position = FieldmapDictionary.insert(
                         std::make_pair(
-                                Filename,
-                                FieldmapDescription(
-                                        TAstraMagnetoStatic, new Astra1DMagnetoStatic(Filename))));
+                                Filename, FieldmapDescription(
+                                                  TAstraMagnetoStatic,
+                                                  new Astra1DMagnetoStatic(Filename), format)));
                 // }
                 return (*position.first).second.Map;
                 break;
