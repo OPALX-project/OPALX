@@ -66,7 +66,8 @@ enum class ElementType : unsigned short {
     CONSTANTEFIELDCAVITY,
     CONSTANTFOCUSING,
     CYCLOTRONSECTOR,
-    SINGLEGAP
+    SINGLEGAP,
+    SCALINGFFAMAGNET
 };
 
 /// Oriented box: centre, orthonormal axes and half-extents along those axes [m].
@@ -550,6 +551,25 @@ protected:
     static std::vector<SupportBox> getArcSupportBoxes(
             double curvature, double bodyLength, double sBegin, double sEnd, double halfX,
             double halfY);
+
+    /**
+     * @brief Oriented boxes that together contain a band around a circle.
+     *
+     * The circle has the signed @p curvature h and passes through the origin with tangent +z,
+     * as in GeometryHelper::toBendArcCoords(). The band is xLow <= x <= xHigh, |y| <= halfY in
+     * those arc coordinates, for arc length s in [sFirst, sLast]; s may be negative or beyond
+     * any body length. The band is cut into segments of at most 0.1 rad (at most 256), one box
+     * per segment.
+     * @param curvature Signed curvature h [1/m], not zero.
+     * @param sFirst Start of the band in arc length [m].
+     * @param sLast End of the band in arc length [m].
+     * @param xLow Lowest radial offset from the circle [m].
+     * @param xHigh Highest radial offset from the circle [m].
+     * @param halfY Vertical half-width [m].
+     * @return The boxes, in order of increasing s; none if sLast <= sFirst.
+     */
+    static std::vector<SupportBox> getAnnularSupportBoxes(
+            double curvature, double sFirst, double sLast, double xLow, double xHigh, double halfY);
 
     /// The axis-aligned box @p box as a SupportBox.
     static SupportBox toSupportBox(const BoundingBox& box);

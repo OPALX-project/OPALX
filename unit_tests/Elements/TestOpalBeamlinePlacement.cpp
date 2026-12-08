@@ -3,15 +3,19 @@
 #include "gtest/gtest.h"
 
 #include "AbsBeamline/Drift.h"
+#include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
 #include "AbsBeamline/MultipoleT.h"
 #include "AbsBeamline/RBend.h"
 #include "AbsBeamline/SBend.h"
+#include "AbsBeamline/ScalingFFAMagnet.h"
 #include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
 #include "BeamlineGeometry/Geometry.h"
+#include "Elements/OpalAsymmetricEnge.h"
 #include "Elements/OpalBeamline.h"
 #include "Elements/OpalRBend.h"
 #include "Elements/OpalSBend.h"
+#include "Elements/OpalScalingFFAMagnet.h"
 #include "Structure/Beam.h"
 #include "Structure/FieldSolverCmd.h"
 #include "Utilities/OpalException.h"
@@ -20,7 +24,9 @@
 #include "ValueDefinitions/RealVariable.h"
 
 #include <cmath>
+#include <string>
 #include <tuple>
+#include <vector>
 #include "../KeywordObjects.h"
 
 extern Inform* gmsg;
@@ -457,4 +463,148 @@ TEST_F(OpalBeamlinePlacementTest, AcceptsUniform6DPoseAcrossMultipleElements) {
     beamline.addElement(d2, *bunch);
 
     EXPECT_NO_THROW(beamline.placeElements());
+}
+
+// Ported from master's SchoolScalingFFACellEntrancePosesAndSignedRadii, pose part only: the school
+// F/D cell has overlapping spiral fringe supports. Each magnet is given by an input pose at the
+// start of its centre length, for both signs of R0; its field at lab points must follow the
+// median-plane scaling law in metres. Master's ELEMEDGE part relied on a placement rule that this
+// branch does not have and is left out.
+TEST_F(OpalBeamlinePlacementTest, ScalingFFAPoseGivesTheSchoolCellField) {
+    const double radius = 4.42, pi = std::acos(-1.);
+    const double starts[]    = {(13.5 + 0.73) * pi / 180, (2.25 - 0.73) * pi / 180};
+    const double lengths[]   = {4.5 * pi / 180 * radius, 2.25 * pi / 180 * radius};
+    const double strengths[] = {-0.6532097983351404, 0.502765236428169};
+    const std::vector<double> coefficients{-1.3, 3.42, -1.20, 0.23};
+    const auto edge = [](double u) {
+        return 1 / (1 + std::exp(-1.3 + u * (3.42 + u * (-1.20 + 0.23 * u))));
+    };
+    for (double sign : {1., -1.})
+        for (double spiral : {pi / 4, 55 * pi / 180}) {
+            ElementList cell;
+            for (unsigned i = 0; i < 2; ++i) {
+                const std::string fringe = "SCHOOL_FRINGE_" + std::to_string(i);
+                auto model               = opalx::test::makeKeywordObject<OpalAsymmetricEnge>(
+                        "ASYMMETRIC_ENGE", fringe);
+                for (const std::string side : {"START_", "END_"}) {
+                    Attributes::setReal(
+                            *model->findAttribute(side + "HALF_LENGTH"), lengths[i] / 2);
+                    Attributes::setReal(*model->findAttribute(side + "FRINGE_LENGTH"), 0.12);
+                    Attributes::setRealArray(
+                            *model->findAttribute(side + "COEFFICIENTS"), coefficients);
+                }
+                opalx::test::registerModel(*model);
+
+                auto input = opalx::test::makeKeywordObject<OpalScalingFFAMagnet>(
+                        "SCALINGFFAMAGNET", "SCHOOL_FFA_" + std::to_string(i));
+                const auto set = [&input](const std::string& name, double value) {
+                    Attributes::setReal(*input->findAttribute(name), value);
+                };
+                set("R0", sign * radius);
+                Attributes::setString(*input->findAttribute("END_FIELD_MODEL"), fringe);
+                set("B0", strengths[i]);
+                set("FIELD_INDEX", 7.717022064259446);
+                set("TAN_DELTA", std::tan(spiral));
+                set("MAX_Y_POWER", 4);
+                set("RADIAL_NEG_EXTENT", 0.8);
+                set("RADIAL_POS_EXTENT", 1.2);
+                set("HEIGHT", 1.0);
+                set("AZIMUTHAL_EXTENT", 2 * pi / 16 * radius);
+                // Master's frame CoordinateSystemTrafo(origin, rotationAroundY(sign * start)) is
+                // the pose with THETA = -sign * start.
+                set("X", sign * radius * (std::cos(starts[i]) - 1));
+                set("Z", radius * std::sin(starts[i]));
+                set("THETA", -sign * starts[i]);
+                cell.push_back(opalx::test::buildFrom(*input));
+            }
+            const CoordinateSystemTrafo labFrame(Vector3(0.3, -0.2, 0.1), rotationAroundY(0.17));
+            PlacementResolver::resolve(cell, labFrame);
+            unsigned i = 0;
+            for (const auto& element : cell) {
+                auto& magnet = dynamic_cast<ScalingFFAMagnet&>(*element);
+                EXPECT_NEAR(magnet.getGeometry().getArcLength(), lengths[i], tol);
+                EXPECT_NEAR(magnet.getPhiStart(), lengths[i] / (2 * radius), tol);
+                for (double r : {radius - 0.1, radius, radius + 0.1})
+                    for (double offset : {-0.03, 0., 0.03}) {
+                        const double phi = starts[i] + lengths[i] / (2 * radius)
+                                           + std::tan(spiral) * std::log(r / radius) + offset;
+                        Vector3 lab(sign * (r * std::cos(phi) - radius), 0, r * std::sin(phi));
+                        const auto local = element->getCSTrafoGlobal2Local().transformTo(
+                                labFrame.transformFrom(lab));
+                        Vector3 b;
+                        magnet.getFieldValue(local, b);
+                        const double s = radius * offset, half = lengths[i] / 2;
+                        const double expected =
+                                strengths[i] * std::pow(r / radius, 7.717022064259446)
+                                * (-1 + edge((-s - half) / 0.12) + edge((s - half) / 0.12));
+                        EXPECT_NEAR(b(1), expected, 2e-12);
+                        EXPECT_NEAR(b(0), 0, tol);
+                        EXPECT_NEAR(b(2), 0, tol);
+                    }
+                // Maxwell's curl relation at the median plane supplies an
+                // independent first-order off-plane check for this profile.
+                const double centrePhi = starts[i] + lengths[i] / (2 * radius);
+                const Vector3 centre(
+                        sign * radius * (std::cos(centrePhi) - 1), 0, radius * std::sin(centrePhi));
+                const auto point = element->getCSTrafoGlobal2Local().transformTo(
+                        labFrame.transformFrom(centre));
+                const double h = 1e-6;
+                Vector3 off    = point, offField;
+                off(1)         = h;
+                magnet.getFieldValue(off, offField);
+                for (unsigned d : {0u, 2u}) {
+                    Vector3 plus = point, minus = point, bp, bm;
+                    plus(d) += h;
+                    minus(d) -= h;
+                    magnet.getFieldValue(plus, bp);
+                    magnet.getFieldValue(minus, bm);
+                    EXPECT_NEAR(offField(d) / h, (bp(1) - bm(1)) / (2 * h), 2e-7);
+                }
+                if (i == 1) {
+                    magnet.setDipoleConstant(0.);
+                    magnet.getFieldValue(off, offField);
+                    expectVectorNear(offField, Vector3(0));
+                }
+                ++i;
+            }
+        }
+    endfieldmodel::EndFieldModelManager::clearEFMManager();
+}
+
+// PlacementResolver frames a bend by its geometry, so a SCALINGFFAMAGNET placed by ELEMEDGE after
+// a drift turns the reference path as an SBEND of the same arc length and radius does: its own
+// entrance frame and the frame of the element after it agree, for both signs of R0.
+TEST_F(OpalBeamlinePlacementTest, ScalingFFAMagnetByElemedgeIsFramedLikeAnSBend) {
+    const double edge = 0.7, arc = 0.4;
+    const CoordinateSystemTrafo labFrame(Vector3(0.3, -0.2, 0.1), rotationAroundY(0.17));
+    const auto place = [&](const std::shared_ptr<ElementBase>& magnet) {
+        auto before = std::make_shared<Drift>("DRIFT_BEFORE");
+        before->getGeometry().setElementLength(0.5);
+        before->setElementPosition(edge - 0.5);
+        auto after = std::make_shared<Drift>("DRIFT_AFTER");
+        after->getGeometry().setElementLength(0.3);
+        after->setElementPosition(edge + arc);
+        ElementList elements{before, magnet, after};
+        PlacementResolver::resolve(elements, labFrame);
+        return std::make_pair(magnet->getCSTrafoGlobal2Local(), after->getCSTrafoGlobal2Local());
+    };
+    for (double r0 : {4.42, -4.42}) {
+        auto input = opalx::test::makePlacedElement<OpalScalingFFAMagnet>(
+                "SCALINGFFAMAGNET", "FFA_BY_ELEMEDGE");
+        Attributes::setReal(*input->findAttribute("L"), arc);
+        Attributes::setReal(*input->findAttribute("R0"), r0);
+        Attributes::setReal(*input->findAttribute("ELEMEDGE"), edge);
+        const auto magnet = opalx::test::buildFrom(*input);
+        ASSERT_TRUE(magnet->getGeometry().isBend());
+        EXPECT_NEAR(magnet->getGeometry().getArcLength(), arc, tol);
+        const auto [magnetFrame, afterMagnet] = place(magnet);
+
+        auto bend           = std::make_shared<SBend>("BEND_REF");
+        bend->getGeometry() = Geometry::makeSBend(arc, 1 / r0);
+        bend->setElementPosition(edge);
+        const auto [bendFrame, afterBend] = place(bend);
+
+        expectTrafoNear(magnetFrame, bendFrame);
+        expectTrafoNear(afterMagnet, afterBend);
+    }
 }

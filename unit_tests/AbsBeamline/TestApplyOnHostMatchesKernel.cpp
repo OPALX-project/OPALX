@@ -12,12 +12,15 @@
 
 #include "AbsBeamline/ConstantEFieldCavity.h"
 #include "AbsBeamline/CyclotronSector.h"
+#include "AbsBeamline/EndFieldModel/Enge.h"
+#include "AbsBeamline/EndFieldModel/Tanh.h"
 #include "AbsBeamline/FieldmapElement.h"
 #include "AbsBeamline/Multipole.h"
 #include "AbsBeamline/MultipoleT.h"
 #include "AbsBeamline/RBend.h"
 #include "AbsBeamline/RFCavity.h"
 #include "AbsBeamline/SBend.h"
+#include "AbsBeamline/ScalingFFAMagnet.h"
 #include "AbsBeamline/Solenoid.h"
 #include "AbsBeamline/TravelingWave.h"
 #include "AbsBeamline/VariableRFCavity.h"
@@ -251,6 +254,34 @@ TEST_F(ApplyOnHostMatchesKernelTest, CyclotronSector) {
     sector.setTrimCoils({TrimCoil{1.1, 1.3, 0.05, 40.0}});
     sector.initialise(nullptr);
     expectSameField(sector);
+}
+
+TEST_F(ApplyOnHostMatchesKernelTest, ScalingFFAMagnetTanhAndEnge) {
+    // Spiral ends. The radial range |R0| +- 25 mm and the vertical extent 10 mm put some sample
+    // points outside the field region across, the z margins put some outside along.
+    const endfieldmodel::Tanh tanh(0.3, 0.05, 20);
+    const endfieldmodel::Enge enge({-1.3, 3.42, -1.2, 0.23}, 0.3, 0.05);
+    for (const endfieldmodel::EndFieldModel* model :
+         {static_cast<const endfieldmodel::EndFieldModel*>(&tanh),
+          static_cast<const endfieldmodel::EndFieldModel*>(&enge)}) {
+        for (const double r0 : {4.42, -4.42}) {
+            ScalingFFAMagnet magnet(
+                    std::string(model == &tanh ? "FFA_TANH" : "FFA_ENGE")
+                    + (r0 > 0 ? "_LEFT" : "_RIGHT"));
+            magnet.setR0(r0);
+            magnet.setRMin(std::abs(r0) - 0.025);
+            magnet.setRMax(std::abs(r0) + 0.025);
+            magnet.setVerticalExtent(0.01);
+            magnet.setAzimuthalExtent(-1.0);  // setupEndField() sets it from the end field
+            magnet.setTanDelta(0.7);
+            magnet.setFieldIndex(7.1);
+            magnet.setDipoleConstant(0.4);
+            magnet.setMaxOrder(6);
+            magnet.setupEndField(*model);
+            magnet.initialise();
+            expectSameField(magnet);
+        }
+    }
 }
 
 TEST_F(ApplyOnHostMatchesKernelTest, RFCavityIdealAndMapWithErrors) {

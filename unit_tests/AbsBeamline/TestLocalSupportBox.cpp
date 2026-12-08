@@ -25,6 +25,7 @@
 #include "AbsBeamline/Monitor.h"
 #include "AbsBeamline/MultipoleT.h"
 #include "AbsBeamline/SBend.h"
+#include "AbsBeamline/ScalingFFAMagnet.h"
 #include "AbsBeamline/VariableRFCavity.h"
 #include "AbstractObjects/OpalData.h"
 #include "Physics/Physics.h"
@@ -367,4 +368,67 @@ TEST_F(LocalSupportBoxTest, StraightElementHasOneAxisAlignedSegmentBox) {
     ASSERT_EQ(boxes.size(), 1u);
     EXPECT_TRUE(boxes.front().contains(Vector({0.49, -0.49, 0.99})));
     EXPECT_FALSE(boxes.front().contains(Vector({0.51, 0.0, 0.5})));
+}
+
+// Proves that the boxes of a ScalingFFAMagnet contain every sampled point of its field region,
+// faces included, for both signs of R0, spiral ends and a region that reaches the ring centre.
+TEST_F(LocalSupportBoxTest, ScalingFFABoxesCoverItsFieldRegion) {
+    constexpr double verticalExtent = 0.07;
+    constexpr int n                 = 21;
+    for (const double r0 : {4.42, -4.42}) {
+        size_t checked = 0;
+        // Sample r, psi and y on grids that include both ends, and count the points in no box.
+        const auto expectCovered = [&](double tanDelta, double azimuthalExtent, double phiStart,
+                                       double rMin, double rMax) {
+            ScalingFFAMagnet magnet("FFA");
+            magnet.setR0(r0);
+            magnet.setTanDelta(tanDelta);
+            magnet.setAzimuthalExtent(azimuthalExtent);
+            magnet.setPhiStart(phiStart);
+            magnet.setRMin(rMin);
+            magnet.setRMax(rMax);
+            magnet.setVerticalExtent(verticalExtent);
+            const std::vector<SupportBox> boxes = magnet.getLocalSupportBoxes(reach);
+            const Vector centre({-r0, 0.0, 0.0});
+            size_t missed = 0;
+            for (int i = 0; i < n; ++i) {
+                const double r = rMin + (rMax - rMin) * i / (n - 1);
+                for (int j = 0; j < n; ++j) {
+                    const double psi = (-1.0 + 2.0 * j / (n - 1)) * azimuthalExtent;
+                    const double phi = psi + phiStart + tanDelta * std::log(r / std::abs(r0));
+                    // Also skips r = 0, where phi is not a number or infinite.
+                    if (!(phi >= -Physics::pi && phi <= Physics::pi)) continue;
+                    const Vector direction(
+                            {std::copysign(1.0, r0) * std::cos(phi), 0.0, std::sin(phi)});
+                    for (const double y : {-verticalExtent, 0.0, verticalExtent}) {
+                        const Vector point = centre + r * direction + Vector({0.0, y, 0.0});
+                        ++checked;
+                        if (std::none_of(boxes.begin(), boxes.end(), [&](const SupportBox& box) {
+                                return box.contains(point);
+                            }))
+                            ++missed;
+                    }
+                }
+            }
+            EXPECT_EQ(missed, 0u) << "R0 " << r0 << " tanDelta " << tanDelta << " azimuthal extent "
+                                  << azimuthalExtent << " phiStart " << phiStart << " rMin " << rMin
+                                  << " rMax " << rMax;
+        };
+        for (const double tanDelta : {0.0, 1.0, -2.5})
+            for (const double azimuthalExtent : {0.05, 0.6, Physics::pi / 2})
+                for (const double phiStart : {0.0, 0.4, -1.2})
+                    for (const auto& [rMin, rMax] : {std::pair{0.3, 5.5}, std::pair{3.4, 5.4}})
+                        expectCovered(tanDelta, azimuthalExtent, phiStart, rMin, rMax);
+        expectCovered(1.0, 0.6, 0.4, 0.0, 5.5);  // rMin <= 0: one box around the disc
+        EXPECT_GE(checked, 1000u) << "R0 " << r0;
+
+        // rMax < rMin: the region is empty.
+        ScalingFFAMagnet empty("FFA_EMPTY");
+        empty.setR0(r0);
+        empty.setRMin(5.4);
+        empty.setRMax(3.4);
+        empty.setAzimuthalExtent(0.6);
+        empty.setVerticalExtent(verticalExtent);
+        EXPECT_TRUE(empty.getLocalSupportBoxes(reach).empty()) << "R0 " << r0;
+    }
 }

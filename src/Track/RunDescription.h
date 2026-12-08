@@ -103,7 +103,8 @@ namespace opalx::run {
         std::array<double, 3> origin{0.0, 0.0, 0.0};          ///< Start position (m). Not written.
         std::array<double, 4> direction{1.0, 0.0, 0.0, 0.0};  ///< Start direction. Not written.
         bool closed = false;  ///< The line is a RING: its end meets its start.
-        /// The models of the input (time dependences, trim coils), by name; elements name them.
+        /// The models of the input (time dependences, trim coils, end field models), by name;
+        /// elements name them.
         std::vector<ObjectDescription> models;
     };
 

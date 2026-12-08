@@ -12,7 +12,9 @@
 #include <string>
 
 #include "AbsBeamline/ElementBase.h"
+#include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
 #include "Algorithms/AbstractTimeDependence.h"
+#include "Elements/OpalAsymmetricEnge.h"
 #include "Elements/OpalBox.h"
 #include "Elements/OpalCavity.h"
 #include "Elements/OpalCollimator.h"
@@ -20,6 +22,7 @@
 #include "Elements/OpalConstantFocusing.h"
 #include "Elements/OpalCyclotronSector.h"
 #include "Elements/OpalDrift.h"
+#include "Elements/OpalEnge.h"
 #include "Elements/OpalFieldmapElement.h"
 #include "Elements/OpalLaser.h"
 #include "Elements/OpalMarker.h"
@@ -31,10 +34,12 @@
 #include "Elements/OpalQuadrupole.h"
 #include "Elements/OpalRBend.h"
 #include "Elements/OpalSBend.h"
+#include "Elements/OpalScalingFFAMagnet.h"
 #include "Elements/OpalSingleGap.h"
 #include "Elements/OpalSinusoidalTimeDependence.h"
 #include "Elements/OpalSolenoid.h"
 #include "Elements/OpalSplineTimeDependence.h"
+#include "Elements/OpalTanh.h"
 #include "Elements/OpalTravelingWave.h"
 #include "Elements/OpalTrimCoil.h"
 #include "Elements/OpalVariableRFCavity.h"
@@ -75,6 +80,8 @@ namespace opalx::run {
                     {"RBEND", {ElementType::RBEND, &OpalRBend::build}},
                     {"RFCAVITY", {ElementType::RFCAVITY, &OpalCavity::build}},
                     {"SBEND", {ElementType::SBEND, &OpalSBend::build}},
+                    {"SCALINGFFAMAGNET",
+                     {ElementType::SCALINGFFAMAGNET, &OpalScalingFFAMagnet::build}},
                     {"SINGLEGAP", {ElementType::SINGLEGAP, &OpalSingleGap::build}},
                     {"SOLENOID", {ElementType::SOLENOID, &OpalSolenoid::build}},
                     {"TRAVELINGWAVE", {ElementType::TRAVELINGWAVE, &OpalTravelingWave::build}},
@@ -124,12 +131,16 @@ namespace opalx::run {
 
         using RegisterModel = void (*)(const ObjectValues&);
 
-        /// The keywords of the models (time dependences, trim coils), with their registerModel().
+        /// The keywords of the models (time dependences, trim coils, end field models), with
+        /// their registerModel().
         const std::map<std::string, RegisterModel>& modelKeywords() {
             static const std::map<std::string, RegisterModel> table = {
+                    {"ASYMMETRIC_ENGE", &OpalAsymmetricEnge::registerModel},
+                    {"ENGE", &OpalEnge::registerModel},
                     {"POLYNOMIAL_TIME_DEPENDENCE", &OpalPolynomialTimeDependence::registerModel},
                     {"SINUSOIDAL_TIME_DEPENDENCE", &OpalSinusoidalTimeDependence::registerModel},
                     {"SPLINE_TIME_DEPENDENCE", &OpalSplineTimeDependence::registerModel},
+                    {"TANH", &OpalTanh::registerModel},
                     {"TRIMCOIL", &OpalTrimCoil::registerModel},
             };
             return table;
@@ -164,6 +175,7 @@ namespace opalx::run {
         };
         AbstractTimeDependence::clearTimeDependences();
         OpalTrimCoil::clearCoils();
+        endfieldmodel::EndFieldModelManager::clearEFMManager();
         for (const ObjectDescription& model : line.models) {
             try {
                 registerModels({model});

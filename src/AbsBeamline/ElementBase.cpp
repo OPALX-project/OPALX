@@ -46,7 +46,8 @@ const std::map<ElementType, std::string> ElementBase::elementTypeToString_s = {
         {ElementType::CONSTANTEFIELDCAVITY, "ConstantEFieldCavity"},
         {ElementType::CONSTANTFOCUSING, "ConstantFocusing"},
         {ElementType::CYCLOTRONSECTOR, "CyclotronSector"},
-        {ElementType::SINGLEGAP, "SingleGap"}};
+        {ElementType::SINGLEGAP, "SingleGap"},
+        {ElementType::SCALINGFFAMAGNET, "ScalingFFAMagnet"}};
 
 ElementBase::ElementBase() : ElementBase("") {}
 
@@ -281,39 +282,58 @@ std::vector<SupportBox> ElementBase::getArcSupportBoxes(
                 Vector_t<double, 3>({0.0, 0.0, 1.0}), -sBegin);
     }
 
-    const double first = std::clamp(sBegin, 0.0, bodyLength);
-    const double last  = std::clamp(sEnd, 0.0, bodyLength);
-    if (last > first) {
-        // A point of the band is C + a (cos(delta) n_m + sin(delta) t_m) with a = 1/h + x,
-        // |x| <= halfX, and |delta| <= half the segment angle around its middle direction n_m.
-        constexpr double maximumSegmentAngle = 0.1;
-        const int segments                   = std::clamp(
-                static_cast<int>(
-                        std::ceil(std::abs(curvature) * (last - first) / maximumSegmentAngle)),
-                1, 256);
-        const double aLow  = 1.0 / curvature - halfX;
-        const double aHigh = 1.0 / curvature + halfX;
-        for (int i = 0; i < segments; ++i) {
-            const double s0       = first + (last - first) * i / segments;
-            const double s1       = first + (last - first) * (i + 1) / segments;
-            const double middle   = 0.5 * (s0 + s1);
-            const double halfTurn = 0.5 * std::abs(curvature * (s1 - s0));
-            const double c        = std::cos(halfTurn);
-            const double along[4] = {aLow * c, aLow, aHigh * c, aHigh};
-            const double low      = *std::min_element(along, along + 4);
-            const double high     = *std::max_element(along, along + 4);
-            const double across   = std::max(std::abs(aLow), std::abs(aHigh)) * std::sin(halfTurn);
-            boxes.push_back(
-                    {centreOfCurvature + 0.5 * (low + high) * normalAt(middle),
-                     {normalAt(middle), vertical, tangentAt(middle)},
-                     Vector_t<double, 3>({0.5 * (high - low), halfY, across})});
-        }
-    }
+    const std::vector<SupportBox> body = getAnnularSupportBoxes(
+            curvature, std::clamp(sBegin, 0.0, bodyLength), std::clamp(sEnd, 0.0, bodyLength),
+            -halfX, halfX, halfY);
+    boxes.insert(boxes.end(), body.begin(), body.end());
 
     if (sEnd > bodyLength) {
         addStraight(
                 centreOfCurvature + normalAt(bodyLength) / curvature, normalAt(bodyLength),
                 tangentAt(bodyLength), sEnd - bodyLength);
+    }
+    return boxes;
+}
+
+std::vector<SupportBox> ElementBase::getAnnularSupportBoxes(
+        const double curvature, const double sFirst, const double sLast, const double xLow,
+        const double xHigh, const double halfY) {
+    std::vector<SupportBox> boxes;
+    if (!(sLast > sFirst)) return boxes;
+
+    const Vector_t<double, 3> vertical({0.0, 1.0, 0.0});
+    const auto normalAt = [curvature](const double s) {
+        return Vector_t<double, 3>({std::cos(curvature * s), 0.0, std::sin(curvature * s)});
+    };
+    const auto tangentAt = [curvature](const double s) {
+        return Vector_t<double, 3>({-std::sin(curvature * s), 0.0, std::cos(curvature * s)});
+    };
+    // The circle is p(s) = C + n(s) / h around the centre of curvature C = (-1/h, 0, 0).
+    const Vector_t<double, 3> centreOfCurvature({-1.0 / curvature, 0.0, 0.0});
+
+    // A point of the band is C + a (cos(delta) n_m + sin(delta) t_m) with a = 1/h + x,
+    // xLow <= x <= xHigh, and |delta| <= half the segment angle around its middle direction n_m.
+    constexpr double maximumSegmentAngle = 0.1;
+    const int segments                   = std::clamp(
+            static_cast<int>(
+                    std::ceil(std::abs(curvature) * (sLast - sFirst) / maximumSegmentAngle)),
+            1, 256);
+    const double aLow  = 1.0 / curvature + xLow;
+    const double aHigh = 1.0 / curvature + xHigh;
+    for (int i = 0; i < segments; ++i) {
+        const double s0       = sFirst + (sLast - sFirst) * i / segments;
+        const double s1       = sFirst + (sLast - sFirst) * (i + 1) / segments;
+        const double middle   = 0.5 * (s0 + s1);
+        const double halfTurn = 0.5 * std::abs(curvature * (s1 - s0));
+        const double c        = std::cos(halfTurn);
+        const double along[4] = {aLow * c, aLow, aHigh * c, aHigh};
+        const double low      = *std::min_element(along, along + 4);
+        const double high     = *std::max_element(along, along + 4);
+        const double across   = std::max(std::abs(aLow), std::abs(aHigh)) * std::sin(halfTurn);
+        boxes.push_back(
+                {centreOfCurvature + 0.5 * (low + high) * normalAt(middle),
+                 {normalAt(middle), vertical, tangentAt(middle)},
+                 Vector_t<double, 3>({0.5 * (high - low), halfY, across})});
     }
     return boxes;
 }

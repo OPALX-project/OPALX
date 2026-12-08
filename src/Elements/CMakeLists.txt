@@ -1,5 +1,6 @@
 # Input side: the element and time-dependence commands.
 set (_INPUT_SRCS
+    OpalAsymmetricEnge.cpp
     OpalCavity.cpp
     OpalBox.cpp
     OpalCollimator.cpp
@@ -9,6 +10,7 @@ set (_INPUT_SRCS
     OpalTravelingWave.cpp
     OpalBend.cpp
     OpalDrift.cpp
+    OpalEnge.cpp
     OpalFieldmapElement.cpp
     OpalElement.cpp
     OpalLaser.cpp
@@ -20,11 +22,13 @@ set (_INPUT_SRCS
     OpalQuadrupole.cpp
     OpalRBend.cpp
     OpalSBend.cpp
+    OpalScalingFFAMagnet.cpp
     OpalSingleGap.cpp
     OpalSolenoid.cpp
     OpalPolynomialTimeDependence.cpp
     OpalSplineTimeDependence.cpp
     OpalSinusoidalTimeDependence.cpp
+    OpalTanh.cpp
     OpalTrimCoil.cpp
     OpalVariableRFCavity.cpp
 )
@@ -38,6 +42,7 @@ set (_RUN_SRCS
 set (HDRS
     OpalBeamline.h
     PlacementResolver.h
+    OpalAsymmetricEnge.h
     OpalBend.h
     OpalCavity.h
     OpalBox.h
@@ -46,6 +51,7 @@ set (HDRS
     OpalConstantFocusing.h
     OpalCyclotronSector.h
     OpalDrift.h
+    OpalEnge.h
     OpalFieldmapElement.h
     OpalElement.h
     OpalMonitor.h
@@ -56,6 +62,7 @@ set (HDRS
     OpalQuadrupole.h
     OpalRBend.h
     OpalSBend.h
+    OpalScalingFFAMagnet.h
     OpalSingleGap.h
     OpalSolenoid.h
     OpalTravelingWave.h
@@ -63,6 +70,7 @@ set (HDRS
     OpalPolynomialTimeDependence.h
     OpalSplineTimeDependence.h
     OpalSinusoidalTimeDependence.h
+    OpalTanh.h
     OpalTrimCoil.h
     OpalVariableRFCavity.h
 )

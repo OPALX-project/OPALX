@@ -1,6 +1,7 @@
 # AbsBeamline/CMakeLists.txt
 
 # Include subdirectories
+add_subdirectory(EndFieldModel)
 
 # List local source and header files
 set(_SRCS
@@ -24,6 +25,7 @@ set(_SRCS
     Solenoid.cpp
     TravelingWave.cpp
     RBend.cpp
+    ScalingFFAMagnet.cpp
     SingleGap.cpp
     VariableRFCavity.cpp
     SBend.cpp
@@ -50,6 +52,7 @@ set(_HDRS
     Solenoid.h
     RBend.h
     SBend.h
+    ScalingFFAMagnet.h
     SingleGap.h
     VariableRFCavity.h
     MultipoleTConfig.h

@@ -64,6 +64,7 @@
 #include "ValueDefinitions/StringConstant.h"
 
 // Element commands.
+#include "Elements/OpalAsymmetricEnge.h"
 #include "Elements/OpalBox.h"
 #include "Elements/OpalCavity.h"
 #include "Elements/OpalCollimator.h"
@@ -71,6 +72,7 @@
 #include "Elements/OpalConstantFocusing.h"
 #include "Elements/OpalCyclotronSector.h"
 #include "Elements/OpalDrift.h"
+#include "Elements/OpalEnge.h"
 #include "Elements/OpalFieldmapElement.h"
 #include "Elements/OpalLaser.h"
 #include "Elements/OpalMarker.h"
@@ -82,10 +84,12 @@
 #include "Elements/OpalQuadrupole.h"
 #include "Elements/OpalRBend.h"
 #include "Elements/OpalSBend.h"
+#include "Elements/OpalScalingFFAMagnet.h"
 #include "Elements/OpalSingleGap.h"
 #include "Elements/OpalSinusoidalTimeDependence.h"
 #include "Elements/OpalSolenoid.h"
 #include "Elements/OpalSplineTimeDependence.h"
+#include "Elements/OpalTanh.h"
 #include "Elements/OpalTravelingWave.h"
 #include "Elements/OpalTrimCoil.h"
 #include "Elements/OpalVariableRFCavity.h"
@@ -163,6 +167,7 @@ namespace {
         opal->addKeyword<OpalQuadrupole>();
         opal->addKeyword<OpalRBend>();
         opal->addKeyword<OpalSBend>();
+        opal->addKeyword<OpalScalingFFAMagnet>();
         opal->addKeyword<OpalSingleGap>();
         opal->addKeyword<OpalFieldmapElement>();
         opal->addKeyword<OpalSolenoid>();
@@ -172,6 +177,9 @@ namespace {
         opal->addKeyword<OpalSinusoidalTimeDependence>();
         opal->addKeyword<OpalSplineTimeDependence>();
         opal->addKeyword<OpalTrimCoil>();
+        opal->addKeyword<OpalEnge>();
+        opal->addKeyword<OpalTanh>();
+        opal->addKeyword<OpalAsymmetricEnge>();
         opal->addKeyword<OpalMultipoleT>();
         opal->addKeyword<OpalVariableRFCavity>();
     }

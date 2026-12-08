@@ -25,6 +25,7 @@ extern "C" {
 #include "H5hut.h"
 }
 
+#include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
 #include "AbstractObjects/OpalData.h"
 #include "Fields/Fieldmap.h"
 #include "OpalConfigure/Configure.h"
@@ -517,6 +518,8 @@ int main(int argc, char* argv[]) {
 
         ippl::Comm->barrier();
         Fieldmap::clearDictionary();
+        // The stored end field models hold Kokkos views; free them before ippl::finalize().
+        endfieldmodel::EndFieldModelManager::clearEFMManager();
         // \todo we should not need this OpalData::deleteInstance();
 
         delete gmsg;

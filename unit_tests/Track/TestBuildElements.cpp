@@ -12,7 +12,10 @@
 #include <vector>
 
 #include "AbsBeamline/ElementBase.h"
+#include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
+#include "AbsBeamline/EndFieldModel/Tanh.h"
 #include "AbsBeamline/Multipole.h"
+#include "AbsBeamline/ScalingFFAMagnet.h"
 #include "AbstractObjects/Element.h"
 #include "AbstractObjects/OpalData.h"
 #include "Algorithms/AbstractTimeDependence.h"
@@ -161,6 +164,40 @@ TEST_F(BuildElementsTest, TrimCoilsOfAnEarlierRunAreGone) {
     EXPECT_TRUE(errors.empty());
     EXPECT_TRUE(OpalTrimCoil::getCoil("CURRENT"));
     EXPECT_FALSE(OpalTrimCoil::getCoil("EARLIER"));
+}
+
+// An ENGE definition and a SCALINGFFAMAGNET that names it build a ScalingFFAMagnet with that end
+// field. The end field models of an earlier RUN are gone.
+TEST_F(BuildElementsTest, EngeAndScalingFFAMagnetBuildAScalingFFAMagnet) {
+    endfieldmodel::EndFieldModelManager::getEFMManager()->setEndFieldModel(
+            "EARLIER", std::make_shared<endfieldmodel::Tanh>(0.2, 0.02, 4));
+    std::unique_ptr<Object> enge(OpalData::getInstance()->makeObject("ENGE", "FRINGE"));
+    Attributes::setReal(*enge->findAttribute("LENGTH"), 0.4);
+    Attributes::setReal(*enge->findAttribute("FRINGE_LENGTH"), 0.05);
+    Attributes::setRealArray(*enge->findAttribute("COEFFICIENTS"), {0.0, 4.0});
+    std::unique_ptr<Object> magnet(OpalData::getInstance()->makeObject("SCALINGFFAMAGNET", "FFA"));
+    Attributes::setReal(*magnet->findAttribute("R0"), 4.0);
+    Attributes::setReal(*magnet->findAttribute("B0"), 0.5);
+    Attributes::setString(*magnet->findAttribute("END_FIELD_MODEL"), "FRINGE");
+    Attributes::setReal(*magnet->findAttribute("ELEMEDGE"), 0.3);
+    LineDescription line;
+    line.models = {describeObject(*enge)};
+    line.elements.emplace_back();
+    line.elements[0].object = describeObject(*magnet);
+
+    std::vector<std::string> errors;
+    const auto built = buildElements(line, kP0, errors);
+    EXPECT_TRUE(errors.empty());
+    ASSERT_EQ(built.size(), 1u);
+    EXPECT_EQ(built[0]->getType(), ElementType::SCALINGFFAMAGNET);
+    const auto* got = dynamic_cast<const ScalingFFAMagnet*>(built[0].get());
+    ASSERT_NE(got, nullptr);
+    EXPECT_EQ(got->getName(), "FFA");
+    EXPECT_NEAR(got->getEndField()->getCentreLength() * 4.0, 0.4, 1e-15);
+    EXPECT_THROW(
+            endfieldmodel::EndFieldModelManager::getEFMManager()->getEndFieldModel("EARLIER"),
+            OpalException);
+    endfieldmodel::EndFieldModelManager::clearEFMManager();
 }
 
 int main(int argc, char** argv) {
