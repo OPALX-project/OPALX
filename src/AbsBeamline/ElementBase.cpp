@@ -1,3 +1,4 @@
+//
 // Copyright (c) 200x - 2021, Paul Scherrer Institut, Villigen PSI, Switzerland
 // All rights reserved
 //
@@ -25,6 +26,11 @@
 
 extern Inform* gmsg;
 
+namespace {
+    /// An APERTURE half-width of this size or more counts as no aperture (the default is 1e6 m).
+    constexpr double unboundedAperture = 1e5;
+}  // namespace
+
 const std::vector<double> ElementBase::defaultAperture_m = std::vector<double>({1e6, 1e6});
 
 const std::map<ElementType, std::string> ElementBase::elementTypeToString_s = {
@@ -49,6 +55,21 @@ const std::map<ElementType, std::string> ElementBase::elementTypeToString_s = {
         {ElementType::SINGLEGAP, "SingleGap"},
         {ElementType::SCALINGFFAMAGNET, "ScalingFFAMagnet"}};
 
+ElementBase::ElementBase(const std::string& name)
+    : csTrafoGlobal2Local_m(),
+      misalignment_m(),
+      rotationZAxis_m(0.0),
+      RefPartBunch_m(nullptr),
+      online_m(false),
+      elementID(name),
+      geometry_m(),
+      positionIsFixed(false),
+      elementPosition_m(0.0),
+      elemedgeSet_m(false),
+      outputfn_m("") {
+    setAperture(ApertureType::ELLIPTICAL, defaultAperture_m);
+}
+
 ElementBase::ElementBase() : ElementBase("") {}
 
 ElementBase::ElementBase(const ElementBase& right)
@@ -68,74 +89,19 @@ ElementBase::ElementBase(const ElementBase& right)
       deleteOnTransverseExit_m(right.deleteOnTransverseExit_m),
       reach_m(right.reach_m) {}
 
-ElementBase::ElementBase(const std::string& name)
-    : csTrafoGlobal2Local_m(),
-      misalignment_m(),
-      rotationZAxis_m(0.0),
-      RefPartBunch_m(nullptr),
-      online_m(false),
-      elementID(name),
-      geometry_m(),
-      positionIsFixed(false),
-      elementPosition_m(0.0),
-      elemedgeSet_m(false),
-      outputfn_m("") {
-    setAperture(ApertureType::ELLIPTICAL, defaultAperture_m);
-}
-
 ElementBase::~ElementBase() {}
 
 const std::string& ElementBase::getName() const { return elementID; }
 
 void ElementBase::setName(const std::string& name) { elementID = name; }
 
-void ElementBase::setOutputFN(const std::string fn) { outputfn_m = fn; }
-
-std::string ElementBase::getOutputFN() const { return outputFileName(getName(), outputfn_m); }
-
-std::string ElementBase::outputFileName(const std::string& name, const std::string& outputFN) {
-    if (outputFN.empty()) {
-        return name;
-    } else {
-        std::filesystem::path filePath(outputFN);
-        return filePath.replace_extension().native();
-    }
-}
+ElementType ElementBase::getType() const { return ElementType::ANY; }
 
 std::string ElementBase::getTypeString(ElementType type) { return elementTypeToString_s.at(type); }
-
-BoundingBox ElementBase::getBoundingBoxInLabCoords() const {
-    CoordinateSystemTrafo toBegin = getGeometry().getEdgeToBegin() * csTrafoGlobal2Local_m;
-    CoordinateSystemTrafo toEnd   = getGeometry().getEdgeToEnd() * csTrafoGlobal2Local_m;
-
-    const double& x = aperture_m.second[0];
-    const double& y = aperture_m.second[1];
-
-    std::vector<Vector_t<double, 3>> corners(8);
-    for (int i = -1; i < 2; i += 2) {
-        for (int j = -1; j < 2; j += 2) {
-            unsigned int idx = (i + 1) / 2 + (j + 1);
-            corners[idx]     = toBegin.transformFrom(Vector_t<double, 3>({i * x, j * y, 0.0}));
-            corners[idx + 4] = toEnd.transformFrom(Vector_t<double, 3>({i * x, j * y, 0.0}));
-        }
-    }
-
-    return BoundingBox::getBoundingBox(corners);
-}
-
-namespace {
-    /// An APERTURE half-width of this size or more counts as no aperture (the default is 1e6 m).
-    constexpr double unboundedAperture = 1e5;
-}  // namespace
 
 std::optional<ApertureShape> ElementBase::getFieldRange() const { return std::nullopt; }
 
 std::optional<ApertureShape> ElementBase::getFieldMapRange() const { return std::nullopt; }
-
-bool ElementBase::hasApertureSet() const {
-    return std::abs(aperture_m.second[0]) < unboundedAperture
-           || std::abs(aperture_m.second[1]) < unboundedAperture;
-}
 
 ElementRegions ElementBase::getRegions() const {
     const Geometry& geometry = getGeometry();
@@ -169,8 +135,8 @@ ElementRegions ElementBase::getRegions() const {
         regions.reachX   = std::abs(mapRange->centreX) + mapRange->halfX;
         regions.reachY   = std::abs(mapRange->centreY) + mapRange->halfY;
     } else if (const auto range = getFieldRange()) {
-        regions.aperture         = *range;
-        regions.deletesParticles = true;
+        // The field stops at this range; only an APERTURE deletes particles.
+        regions.aperture = *range;
     } else {
         // No aperture: the field acts over the whole reach and nothing is deleted.
         regions.aperture.type  = ApertureType::RECTANGULAR;
@@ -187,23 +153,31 @@ void ElementBase::checkRegions() const {
 
     const auto& a = regions.aperture;
     std::ostringstream message;
-    message << "Element '" << getName() << "': "
-            << (hasApertureSet() ? "its APERTURE"
-                                 : "the transverse range of its field (HAPERT/VAPERT or "
-                                   "WIDTH/HEIGHT), which is its aperture without an APERTURE,")
-            << " reaches |x| = " << std::abs(a.centreX) + a.halfX
+    message << "Element '" << getName()
+            << "': its APERTURE reaches |x| = " << std::abs(a.centreX) + a.halfX
             << " m, |y| = " << std::abs(a.centreY) + a.halfY << " m, beyond its reach of "
             << regions.reachX << " m. Set REACH on the element or raise OPTION "
             << "ELEMENTMAPPINGREACH.";
     throw GeneralOpalException("ElementBase::checkRegions", message.str());
 }
 
-std::pair<double, double> ElementBase::getSupportHalfWidths(const double reach) const {
-    const auto halfWidth = [reach](const double aperture) {
-        return std::abs(aperture) >= unboundedAperture ? reach
-                                                       : std::max(std::abs(aperture), reach);
-    };
-    return {halfWidth(aperture_m.second[0]), halfWidth(aperture_m.second[1])};
+BoundingBox ElementBase::getBoundingBoxInLabCoords() const {
+    CoordinateSystemTrafo toBegin = getGeometry().getEdgeToBegin() * csTrafoGlobal2Local_m;
+    CoordinateSystemTrafo toEnd   = getGeometry().getEdgeToEnd() * csTrafoGlobal2Local_m;
+
+    const double& x = aperture_m.second[0];
+    const double& y = aperture_m.second[1];
+
+    std::vector<Vector_t<double, 3>> corners(8);
+    for (int i = -1; i < 2; i += 2) {
+        for (int j = -1; j < 2; j += 2) {
+            unsigned int idx = (i + 1) / 2 + (j + 1);
+            corners[idx]     = toBegin.transformFrom(Vector_t<double, 3>({i * x, j * y, 0.0}));
+            corners[idx + 4] = toEnd.transformFrom(Vector_t<double, 3>({i * x, j * y, 0.0}));
+        }
+    }
+
+    return BoundingBox::getBoundingBox(corners);
 }
 
 BoundingBox ElementBase::getLocalSupportBox(const double reach) const {
@@ -241,16 +215,134 @@ std::vector<SupportBox> ElementBase::getLocalSupportBoxes(const double reach) co
     return {toSupportBox(getLocalSupportBox(reach))};
 }
 
-SupportBox ElementBase::toSupportBox(const BoundingBox& box) {
-    const auto [lower, upper] = box.getCorners();
-    SupportBox result;
-    result.centre = 0.5 * (lower + upper);
-    result.half   = 0.5 * (upper - lower);
-    for (unsigned i = 0; i < 3; ++i) {
-        result.axes[i]    = Vector_t<double, 3>(0.0);
-        result.axes[i](i) = 1.0;
+void ElementBase::apply(
+        const std::shared_ptr<ParticleContainer_t>& /*pc*/, const StepTime& /*time*/) {}
+
+void ElementBase::applyOnHost(
+        const Vector_t<double, 3>& /*R*/, double /*t*/, Vector_t<double, 3>& /*E*/,
+        Vector_t<double, 3>& /*B*/) {}
+
+size_t ElementBase::markOutsideAperture(
+        const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal) {
+    if (!pc || !getFlagDeleteOnTransverseExit()) {
+        return 0;
     }
-    return result;
+    const size_t nLocal = pc->getLocalNum();
+    if (nLocal == 0) {
+        return 0;
+    }
+
+    // Inside the body window and the reach, outside the aperture: the particle is in material.
+    const ElementRegions regions = getRegions();
+    auto Rview                   = pc->R.getView();
+    auto invalid                 = pc->InvalidMask.getView();
+
+    size_t localMarked = 0;
+    Kokkos::parallel_reduce(
+            "ElementBase::markOutsideAperture", nLocal,
+            KOKKOS_LAMBDA(const size_t i, size_t& count) {
+                const bool hit         = regions.inLossRegion(toLocal.pointTo(Rview(i)));
+                const bool newlyMarked = hit && !invalid(i);
+                invalid(i)             = invalid(i) || hit;
+                count += newlyMarked ? 1 : 0;
+            },
+            localMarked);
+    Kokkos::fence();
+
+    return localMarked;
+}
+
+size_t ElementBase::applyPlanes(
+        const std::shared_ptr<ParticleContainer_t>& /*pc*/, const RigidTransform& /*toLocal*/,
+        const StraightPath& /*path*/) {
+    return 0;
+}
+
+bool ElementBase::applyPlanesOnHost(
+        const PartData& /*particle*/, const track_reference::Segment& /*segment*/,
+        track_reference::State& /*end*/, bool /*record*/) {
+    return false;
+}
+
+void ElementBase::goOffline() { online_m = false; }
+
+void ElementBase::setOutputFN(const std::string fn) { outputfn_m = fn; }
+
+std::string ElementBase::getOutputFN() const { return outputFileName(getName(), outputfn_m); }
+
+std::string ElementBase::outputFileName(const std::string& name, const std::string& outputFN) {
+    if (outputFN.empty()) {
+        return name;
+    } else {
+        std::filesystem::path filePath(outputFN);
+        return filePath.replace_extension().native();
+    }
+}
+
+std::pair<double, double> ElementBase::getSupportHalfWidths(const double reach) const {
+    const auto halfWidth = [reach](const double aperture) {
+        return std::abs(aperture) >= unboundedAperture ? reach
+                                                       : std::max(std::abs(aperture), reach);
+    };
+    return {halfWidth(aperture_m.second[0]), halfWidth(aperture_m.second[1])};
+}
+
+bool ElementBase::hasApertureSet() const {
+    return std::abs(aperture_m.second[0]) < unboundedAperture
+           || std::abs(aperture_m.second[1]) < unboundedAperture;
+}
+
+BoundingBox ElementBase::getArcSupportBox(
+        const double curvature, const double bodyLength, const double sBegin, const double sEnd,
+        const double halfX, const double halfY) {
+    BoundingBox box;
+    const auto addSection = [&](const Vector_t<double, 3>& centre,
+                                const Vector_t<double, 3>& normal) {
+        for (const double x : {-halfX, halfX}) {
+            for (const double y : {-halfY, halfY}) {
+                box.enlargeToContainPosition(centre + x * normal + Vector_t<double, 3>({0, y, 0}));
+            }
+        }
+    };
+    const auto centreAt = [curvature](const double s) {
+        const double phi = curvature * s;
+        return Vector_t<double, 3>(
+                {(std::cos(phi) - 1.0) / curvature, 0.0, std::sin(phi) / curvature});
+    };
+    const auto normalAt = [curvature](const double s) {
+        const double phi = curvature * s;
+        return Vector_t<double, 3>({std::cos(phi), 0.0, std::sin(phi)});
+    };
+
+    // Upstream of the entrance the chart is the identity; the section at s = 0 closes it.
+    if (sBegin < 0.0) {
+        addSection(Vector_t<double, 3>({0.0, 0.0, sBegin}), Vector_t<double, 3>({1.0, 0.0, 0.0}));
+    }
+
+    // Sample the curved body finely enough that the band bulges by less than a micrometre per
+    // metre of radius between samples, then add that bulge as a margin.
+    const double first     = std::clamp(sBegin, 0.0, bodyLength);
+    const double last      = std::clamp(sEnd, 0.0, bodyLength);
+    const double turn      = std::abs(curvature * (last - first));
+    const int samples      = std::max(2, static_cast<int>(std::ceil(turn / 1e-3)) + 1);
+    const double stepAngle = turn / (samples - 1);
+    for (int i = 0; i < samples; ++i) {
+        const double s = first + (last - first) * i / (samples - 1);
+        addSection(centreAt(s), normalAt(s));
+    }
+
+    // Downstream of the exit the chart continues along the exit tangent.
+    if (sEnd > bodyLength) {
+        const double phi = curvature * bodyLength;
+        const Vector_t<double, 3> tangent({-std::sin(phi), 0.0, std::cos(phi)});
+        addSection(centreAt(bodyLength) + (sEnd - bodyLength) * tangent, normalAt(bodyLength));
+    }
+
+    const double bulge  = (1.0 / std::abs(curvature) + halfX) * (1.0 - std::cos(0.5 * stepAngle));
+    auto [lower, upper] = box.getCorners();
+    lower -= Vector_t<double, 3>({bulge, 0.0, bulge});
+    upper += Vector_t<double, 3>({bulge, 0.0, bulge});
+    return BoundingBox::getBoundingBox({lower, upper});
 }
 
 std::vector<SupportBox> ElementBase::getArcSupportBoxes(
@@ -338,67 +430,17 @@ std::vector<SupportBox> ElementBase::getAnnularSupportBoxes(
     return boxes;
 }
 
-BoundingBox ElementBase::getArcSupportBox(
-        const double curvature, const double bodyLength, const double sBegin, const double sEnd,
-        const double halfX, const double halfY) {
-    BoundingBox box;
-    const auto addSection = [&](const Vector_t<double, 3>& centre,
-                                const Vector_t<double, 3>& normal) {
-        for (const double x : {-halfX, halfX}) {
-            for (const double y : {-halfY, halfY}) {
-                box.enlargeToContainPosition(centre + x * normal + Vector_t<double, 3>({0, y, 0}));
-            }
-        }
-    };
-    const auto centreAt = [curvature](const double s) {
-        const double phi = curvature * s;
-        return Vector_t<double, 3>(
-                {(std::cos(phi) - 1.0) / curvature, 0.0, std::sin(phi) / curvature});
-    };
-    const auto normalAt = [curvature](const double s) {
-        const double phi = curvature * s;
-        return Vector_t<double, 3>({std::cos(phi), 0.0, std::sin(phi)});
-    };
-
-    // Upstream of the entrance the chart is the identity; the section at s = 0 closes it.
-    if (sBegin < 0.0) {
-        addSection(Vector_t<double, 3>({0.0, 0.0, sBegin}), Vector_t<double, 3>({1.0, 0.0, 0.0}));
+SupportBox ElementBase::toSupportBox(const BoundingBox& box) {
+    const auto [lower, upper] = box.getCorners();
+    SupportBox result;
+    result.centre = 0.5 * (lower + upper);
+    result.half   = 0.5 * (upper - lower);
+    for (unsigned i = 0; i < 3; ++i) {
+        result.axes[i]    = Vector_t<double, 3>(0.0);
+        result.axes[i](i) = 1.0;
     }
-
-    // Sample the curved body finely enough that the band bulges by less than a micrometre per
-    // metre of radius between samples, then add that bulge as a margin.
-    const double first     = std::clamp(sBegin, 0.0, bodyLength);
-    const double last      = std::clamp(sEnd, 0.0, bodyLength);
-    const double turn      = std::abs(curvature * (last - first));
-    const int samples      = std::max(2, static_cast<int>(std::ceil(turn / 1e-3)) + 1);
-    const double stepAngle = turn / (samples - 1);
-    for (int i = 0; i < samples; ++i) {
-        const double s = first + (last - first) * i / (samples - 1);
-        addSection(centreAt(s), normalAt(s));
-    }
-
-    // Downstream of the exit the chart continues along the exit tangent.
-    if (sEnd > bodyLength) {
-        const double phi = curvature * bodyLength;
-        const Vector_t<double, 3> tangent({-std::sin(phi), 0.0, std::cos(phi)});
-        addSection(centreAt(bodyLength) + (sEnd - bodyLength) * tangent, normalAt(bodyLength));
-    }
-
-    const double bulge  = (1.0 / std::abs(curvature) + halfX) * (1.0 - std::cos(0.5 * stepAngle));
-    auto [lower, upper] = box.getCorners();
-    lower -= Vector_t<double, 3>({bulge, 0.0, bulge});
-    upper += Vector_t<double, 3>({bulge, 0.0, bulge});
-    return BoundingBox::getBoundingBox({lower, upper});
+    return result;
 }
-
-/* ============================== Field / physics interface ================== */
-
-ElementType ElementBase::getType() const { return ElementType::ANY; }
-
-void ElementBase::goOffline() { online_m = false; }
-
-void ElementBase::apply(
-        const std::shared_ptr<ParticleContainer_t>& /*pc*/, const StepTime& /*time*/) {}
 
 void ElementBase::takeDesignParticle(const PartBunch_t* bunch) {
     if (bunch == nullptr) return;
@@ -407,51 +449,3 @@ void ElementBase::takeDesignParticle(const PartBunch_t* bunch) {
     designMass_m = pc->getReference()->getM();
     if (std::abs(pc->getReference()->getQ()) > 1.0e-15) designCharge_m = pc->getReference()->getQ();
 }
-
-void ElementBase::applyOnHost(
-        const Vector_t<double, 3>& /*R*/, double /*t*/, Vector_t<double, 3>& /*E*/,
-        Vector_t<double, 3>& /*B*/) {}
-
-size_t ElementBase::markOutsideAperture(
-        const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal) {
-    if (!pc || !getFlagDeleteOnTransverseExit()) {
-        return 0;
-    }
-    const size_t nLocal = pc->getLocalNum();
-    if (nLocal == 0) {
-        return 0;
-    }
-
-    // Inside the body window and the reach, outside the aperture: the particle is in material.
-    const ElementRegions regions = getRegions();
-    auto Rview                   = pc->R.getView();
-    auto invalid                 = pc->InvalidMask.getView();
-
-    size_t localMarked = 0;
-    Kokkos::parallel_reduce(
-            "ElementBase::markOutsideAperture", nLocal,
-            KOKKOS_LAMBDA(const size_t i, size_t& count) {
-                const bool hit         = regions.inLossRegion(toLocal.pointTo(Rview(i)));
-                const bool newlyMarked = hit && !invalid(i);
-                invalid(i)             = invalid(i) || hit;
-                count += newlyMarked ? 1 : 0;
-            },
-            localMarked);
-    Kokkos::fence();
-
-    return localMarked;
-}
-
-size_t ElementBase::applyPlanes(
-        const std::shared_ptr<ParticleContainer_t>& /*pc*/, const RigidTransform& /*toLocal*/,
-        const StraightPath& /*path*/) {
-    return 0;
-}
-
-bool ElementBase::applyPlanesOnHost(
-        const PartData& /*particle*/, const track_reference::Segment& /*segment*/,
-        track_reference::State& /*end*/, bool /*record*/) {
-    return false;
-}
-
-/* ========================================================================== */

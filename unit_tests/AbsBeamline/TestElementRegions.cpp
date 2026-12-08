@@ -133,13 +133,16 @@ namespace {
         EXPECT_FALSE(regions.inLossRegion(onArc(0.9, 0.0)));
     }
 
-    TEST_F(ElementRegionsTest, OffCentreFieldRangeIsTheDefaultAperture) {
+    TEST_F(ElementRegionsTest, FieldRangeWithoutApertureLimitsTheFieldAndDeletesNothing) {
         const OffCentreRangeDrift drift(0.1, 0.05);
         const ElementRegions regions = drift.getRegions();
         EXPECT_TRUE(regions.inFieldRegion(Vector({0.12, 0.0, 0.5})));
         EXPECT_FALSE(regions.inFieldRegion(Vector({0.0, 0.0, 0.5})));
-        EXPECT_TRUE(regions.inLossRegion(Vector({0.0, 0.0, 0.5})));
+        EXPECT_FALSE(regions.inLossRegion(Vector({0.0, 0.0, 0.5})));
         EXPECT_NO_THROW(drift.checkRegions());
+        // The range reaches |x| = 0.4 + 0.2 = 0.6 m, beyond the 0.5 m reach: no error, since it
+        // deletes nothing.
+        EXPECT_NO_THROW(OffCentreRangeDrift(0.4, 0.2).checkRegions());
     }
 
     TEST_F(ElementRegionsTest, FieldMapWithoutApertureIsItsMapAndDeletesNothing) {
@@ -166,14 +169,5 @@ namespace {
         EXPECT_THROW(quad.checkRegions(), GeneralOpalException);
         quad.setReach(1.0);
         EXPECT_NO_THROW(quad.checkRegions());
-    }
-
-    TEST_F(ElementRegionsTest, FieldRangeWiderThanTheReachIsAnError) {
-        // The range reaches |x| = 0.4 + 0.2 = 0.6 m, beyond the 0.5 m reach.
-        OffCentreRangeDrift drift(0.4, 0.2);
-        EXPECT_THROW(drift.checkRegions(), GeneralOpalException);
-        // An APERTURE inside the reach replaces the range as the aperture.
-        drift.setAperture(ApertureType::ELLIPTICAL, {0.3, 0.3});
-        EXPECT_NO_THROW(drift.checkRegions());
     }
 }  // namespace

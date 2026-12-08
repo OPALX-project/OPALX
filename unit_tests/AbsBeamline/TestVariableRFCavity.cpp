@@ -264,7 +264,9 @@ TEST_F(TestVariableRFCavity, TestApplyBoundingBox) {
     cav1.setLength(2.);
     cav1.setHeight(3.);
     cav1.setWidth(4.);
-    cav1.setReach(10.);  // the outside samples sit 2 m off axis, inside the element
+    // The outside samples sit 2 m off axis, inside the reach. Without APERTURE WIDTH and HEIGHT
+    // only limit the field, so no sample is deleted.
+    cav1.setReach(10.);
     Vector_t<double, 3> R({0., 0., 1.});
     Vector_t<double, 3> B({0., 0., 0.});
     Vector_t<double, 3> E({0., 0., 0.});
@@ -286,19 +288,19 @@ TEST_F(TestVariableRFCavity, TestApplyBoundingBox) {
     R[2] = 1.;
     R[1] = -1.5 - 1e-9;
     cav1.applyOnHost(R, t, E, B);
-    EXPECT_TRUE(cav1.getRegions().inLossRegion(R));
+    EXPECT_FALSE(cav1.getRegions().inLossRegion(R));
     R[1] = +1.5 + 1e-9;
     cav1.applyOnHost(R, t, E, B);
-    EXPECT_TRUE(cav1.getRegions().inLossRegion(R));
+    EXPECT_FALSE(cav1.getRegions().inLossRegion(R));
     R[1] = 0.;
     cav1.applyOnHost(R, t, E, B);
     EXPECT_FALSE(cav1.getRegions().inLossRegion(R));
     R[0] = -2. - 1e-9;
     cav1.applyOnHost(R, t, E, B);
-    EXPECT_TRUE(cav1.getRegions().inLossRegion(R));
+    EXPECT_FALSE(cav1.getRegions().inLossRegion(R));
     R[0] = +2. + 1e-9;
     cav1.applyOnHost(R, t, E, B);
-    EXPECT_TRUE(cav1.getRegions().inLossRegion(R));
+    EXPECT_FALSE(cav1.getRegions().inLossRegion(R));
     R[0] = 0.;
     cav1.applyOnHost(R, t, E, B);
     EXPECT_FALSE(cav1.getRegions().inLossRegion(R));
@@ -490,27 +492,25 @@ TEST_F(TestVariableRFCavity, DeviceAndHostHaveIdenticalRectangularSupport) {
     setLength(0.5);
     setWidth(0.25);
     setHeight(0.75);
+    // Without APERTURE WIDTH and HEIGHT only limit the field: no sample is deleted.
     struct Sample {
         Vector_t<double, 3> r;
-        bool field, material;
+        bool field;
     };
     const std::vector<Sample> samples{
-            {{0., 0., 0.}, true, false},
-            {{0., 0., std::nextafter(0., -1.)}, false, false},
-            {{0., 0., std::nextafter(0.5, 0.)}, true, false},
-            {{0., 0., 0.5}, false, false},
-            // On the WIDTH/HEIGHT edge: the field test is inclusive, the loss test of
-            // ElementBase::markOutsideAperture() exclusive, so the edge has both.
-            {{0.125, 0.375, 0.25}, true, true},
-            {{-0.125, -0.375, 0.25}, true, true},
-            {{std::nextafter(0.125, 1.), 0., 0.25}, false, true},
-            {{std::nextafter(-0.125, -1.), 0., 0.25}, false, true},
-            {{0., std::nextafter(0.375, 1.), 0.25}, false, true},
-            {{0., std::nextafter(-0.375, -1.), 0.25}, false, true},
-            // Another arm of a ring can have the same local z but be metres away: outside the
-            // reach, so not material (the loss test of ElementBase::markOutsideAperture()).
-            {{8., 0., 0.25}, false, false},
-            {{8., 0., 0.5}, false, false}};
+            {{0., 0., 0.}, true},
+            {{0., 0., std::nextafter(0., -1.)}, false},
+            {{0., 0., std::nextafter(0.5, 0.)}, true},
+            {{0., 0., 0.5}, false},
+            // On the WIDTH/HEIGHT edge the field test is inclusive.
+            {{0.125, 0.375, 0.25}, true},
+            {{-0.125, -0.375, 0.25}, true},
+            {{std::nextafter(0.125, 1.), 0., 0.25}, false},
+            {{std::nextafter(-0.125, -1.), 0., 0.25}, false},
+            {{0., std::nextafter(0.375, 1.), 0.25}, false},
+            {{0., std::nextafter(-0.375, -1.), 0.25}, false},
+            {{8., 0., 0.25}, false},
+            {{8., 0., 0.5}, false}};
     const auto bunch = makeBunch(samples.size());
     const auto pc    = bunch->getParticleContainer();
     auto r           = Kokkos::create_mirror_view(pc->R.getView());
@@ -536,7 +536,7 @@ TEST_F(TestVariableRFCavity, DeviceAndHostHaveIdenticalRectangularSupport) {
         EXPECT_EQ(isInside(samples[i].r), samples[i].field);
         auto hostE = initialE, hostB = initialB;
         applyOnHost(samples[i].r, 0., hostE, hostB);
-        EXPECT_EQ(getRegions().inLossRegion(samples[i].r), samples[i].material);
+        EXPECT_FALSE(getRegions().inLossRegion(samples[i].r));
         const Vector_t<double, 3> expectedE{2., -3., samples[i].field ? 1000004. : 4.};
         for (unsigned d = 0; d < 3; ++d) {
             EXPECT_DOUBLE_EQ(e(i)[d], expectedE[d]);

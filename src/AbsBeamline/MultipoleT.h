@@ -194,12 +194,13 @@ public:
     /// HAPERT/VAPERT when ROTATION and EANGLE are zero; otherwise none.
     std::optional<ApertureShape> getFieldRange() const override;
 
-    /// Joins the isInside() region with the kernel's own gate: |x| <= HAPERT/2 and
+    /// Joins the isInside() region with the transverse limit of the field: |x| <= HAPERT/2 and
     /// |y| <= VAPERT/2 in the frame turned by ROTATION and EANGLE (MultipoleTBase::rotateFrame).
     BoundingBox getLocalSupportBox(double reach) const override;
 
     /// Chord-aligned arc segments when curved without ROTATION or EANGLE, with each width the
-    /// larger of the isInside() band and the kernel gate; otherwise the single bounding box.
+    /// larger of the isInside() band and the HAPERT/VAPERT limit of the field; otherwise the
+    /// single bounding box.
     std::vector<SupportBox> getLocalSupportBoxes(double reach) const override;
     void setScalingName(const std::string& name);
     std::string getScalingName() const { return scalingName_m; }
