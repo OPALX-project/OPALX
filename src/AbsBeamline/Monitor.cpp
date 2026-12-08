@@ -27,6 +27,8 @@ Monitor::Monitor(const Monitor& right)
       filename_m(right.filename_m),
       type_m(right.type_m),
       numPassages_m(0),
+      rangeMin_m(right.rangeMin_m),
+      rangeMax_m(right.rangeMax_m),
       asciiDump_m(right.asciiDump_m),
       computePercentiles_m(right.computePercentiles_m) {}
 
@@ -47,13 +49,16 @@ size_t Monitor::applyPlanes(
     const auto Rview  = pc->R.getView();
     const auto Pview  = pc->P.getView();
     const auto dtview = pc->dt.getView();
+    const double min  = rangeMin_m;
+    const double max  = rangeMax_m;
     size_t passed     = 0;
     Kokkos::parallel_reduce(
             "Monitor::applyPlanes", nLoc,
             KOKKOS_LAMBDA(const size_t i, size_t& count) {
                 Vector_t<double, 3> r0, p0;
                 path.start(i, Rview(i), Pview(i), dtview(i), r0, p0);
-                count += passedFraction(toLocal.pointTo(r0), toLocal.pointTo(Rview(i))) >= 0.0;
+                count += passedInRange(toLocal.pointTo(r0), toLocal.pointTo(Rview(i)), min, max)
+                         >= 0.0;
             },
             passed);
     if (passed == 0) {
@@ -85,6 +90,7 @@ size_t Monitor::applyPlanes(
 
     const bool qmAreAttributes =
             (pc->getQMStorageMode() == ParticleContainer_t::QMStorageMode::Attributes);
+    const long long turn = static_cast<long long>(pc->getTurns());
 
     for (size_t i = 0; i < nLoc; ++i) {
         const Vector_t<double, 3> P = hP(i);
@@ -97,7 +103,7 @@ size_t Monitor::applyPlanes(
         }
         const Vector_t<double, 3> a = toLocal.pointTo(r0);
         const Vector_t<double, 3> b = toLocal.pointTo(hR(i));
-        const double f              = passedFraction(a, b);
+        const double f              = passedInRange(a, b, min, max);
         if (f < 0.0) {
             continue;
         }
@@ -115,9 +121,10 @@ size_t Monitor::applyPlanes(
             const Vector_t<double, 3> pol(
                     static_cast<double>(hPol(i)[0]), static_cast<double>(hPol(i)[1]),
                     static_cast<double>(hPol(i)[2]));
-            lossDs_m->addParticle(OpalParticle(id, crossingR, crossingP, crossingTime, q, m, pol));
+            lossDs_m->addParticle(
+                    OpalParticle(id, crossingR, crossingP, crossingTime, q, m, pol), turn);
         } else {
-            lossDs_m->addParticle(OpalParticle(id, crossingR, crossingP, crossingTime, q, m));
+            lossDs_m->addParticle(OpalParticle(id, crossingR, crossingP, crossingTime, q, m), turn);
         }
     }
     return 0;
@@ -160,6 +167,7 @@ void Monitor::driftToCorrectPositionAndSave(
 
     const bool qmAreAttributes =
             (pc->getQMStorageMode() == ParticleContainer_t::QMStorageMode::Attributes);
+    const long long turn = static_cast<long long>(pc->getTurns());
 
     for (size_t i = 0; i < nLoc; ++i) {
         const Vector_t<double, 3> globalR = hR(i);
@@ -183,9 +191,9 @@ void Monitor::driftToCorrectPositionAndSave(
             const Vector_t<double, 3> pol(
                     static_cast<double>(hPol(i)[0]), static_cast<double>(hPol(i)[1]),
                     static_cast<double>(hPol(i)[2]));
-            lossDs_m->addParticle(OpalParticle(id, localR, globalP, time, q, m, pol));
+            lossDs_m->addParticle(OpalParticle(id, localR, globalP, time, q, m, pol), turn);
         } else {
-            lossDs_m->addParticle(OpalParticle(id, localR, globalP, time, q, m));
+            lossDs_m->addParticle(OpalParticle(id, localR, globalP, time, q, m), turn);
         }
     }
 }
@@ -198,7 +206,7 @@ bool Monitor::applyPlanesOnHost(
     }
     const std::shared_ptr<ParticleContainer_t> pc = RefPartBunch_m->getParticleContainer();
     const track_reference::State& start           = segment.start;
-    const double f                                = passedFraction(start.position, end.position);
+    const double f = passedInRange(start.position, end.position, rangeMin_m, rangeMax_m);
     if (!pc || f < 0.0) {
         return false;
     }
@@ -213,14 +221,14 @@ bool Monitor::applyPlanesOnHost(
     lossDs_m->addReferenceParticle(
             labPoint, labToMonitor.rotateFrom(momentum), time,
             pc->get_sPos() + euclidean_norm(Vector_t<double, 3>(labPoint - pc->getRefPartR())),
-            RefPartBunch_m->getGlobalTrackStep());
+            RefPartBunch_m->getGlobalTrackStep(), static_cast<long long>(pc->getTurns()));
 
     if (type_m == CollectionType::TEMPORAL) {
         driftToCorrectPositionAndSave(point, momentum, time);
 
-        auto stats = lossDs_m->computeStatistics(1);
+        auto stats = lossDs_m->computeStatistics();
         if (!stats.empty()) {
-            lossDs_m->save(1, numPassages_m > 0);
+            lossDs_m->save(numPassages_m > 0);
         }
     }
 
@@ -261,13 +269,26 @@ void Monitor::goOffline() {
     }
 
     if (type_m != CollectionType::TEMPORAL) {
-        lossDs_m->save(numPassages_m, false);
+        lossDs_m->save(false);
     }
 }
 
 void Monitor::getFieldExtent(double& zBegin, double& zEnd) const {
     zBegin = -halfLength_s;
     zEnd   = halfLength_s;
+}
+
+std::optional<ApertureShape> Monitor::getFieldMapRange() const {
+    if (!std::isfinite(rangeMin_m) || !std::isfinite(rangeMax_m)) {
+        return std::nullopt;
+    }
+    ApertureShape range;
+    range.type    = ApertureType::RECTANGULAR;
+    range.centreX = 0.5 * (rangeMin_m + rangeMax_m);
+    range.halfX   = 0.5 * (rangeMax_m - rangeMin_m);
+    range.centreY = 0.0;
+    range.halfY   = getReach().value_or(defaultElementReach);
+    return range;
 }
 
 /// \todo Check switch statements over ElementType and add a MONITOR case where needed.

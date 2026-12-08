@@ -483,6 +483,7 @@ LossDataSink::LossDataSink(const LossDataSink& rhs)
       globalTrackStep_m(rhs.globalTrackStep_m),
       refTime_m(rhs.refTime_m),
       spos_m(rhs.spos_m),
+      refTurns_m(rhs.refTurns_m),
       collectionType_m(rhs.collectionType_m),
       computePercentiles_m(rhs.computePercentiles_m) {
     particles_m.clear();
@@ -541,6 +542,7 @@ void LossDataSink::writeHeaderH5() {
     writeFileAttribString("pzUnit", "#beta#gamma");
     writeFileAttribString("qUnit", "C");
     writeFileAttribString("mUnit", "MeV");
+    writeFileAttribString("turnUnit", "1");
 
     writeFileAttribString("timeUnit", "s");
     writeFileAttribString("meanTimeUnit", "s");
@@ -571,28 +573,31 @@ void LossDataSink::writeHeaderASCII() {
         if (hasPolData_m) {
             os_m << ",  polx ( ),  poly ( ),  polz ( )";
         }
+        os_m << ",  turn ( )";
         os_m << std::endl;
     }
 }
 
 void LossDataSink::addReferenceParticle(
         const Vector_t<double, 3>& x, const Vector_t<double, 3>& p, double time, double spos,
-        long long globalTrackStep) {
+        long long globalTrackStep, long long turn) {
     RefPartR_m.push_back(x);
     RefPartP_m.push_back(p);
     globalTrackStep_m.push_back((h5_int64_t)globalTrackStep);
     spos_m.push_back(spos);
     refTime_m.push_back(time);
+    refTurns_m.push_back(static_cast<h5_int64_t>(turn));
 }
 
-void LossDataSink::addParticle(const OpalParticle& particle) {
+void LossDataSink::addParticle(const OpalParticle& particle, const long long turn) {
     particles_m.push_back(particle);
+    turns_m.push_back(static_cast<h5_int64_t>(turn));
     if (particle.hasPol()) {
         hasPolData_m = true;
     }
 }
 
-void LossDataSink::save(unsigned int numSets, bool append) {
+void LossDataSink::save(bool append) {
     if (outputName_m.empty()) return;
     if (hasNoParticlesToDump()) return;
 
@@ -635,10 +640,18 @@ void LossDataSink::save(unsigned int numSets, bool append) {
             getNumSteps();
         }
 
-        splitSets(numSets);
-
-        for (unsigned int i = 0; i < numSets; ++i) {
-            saveH5(i);
+        // Every rank goes through the same turns, from the smallest to the largest over all
+        // ranks; saveH5() skips a turn that no rank has.
+        sortRowsByTurn();
+        h5_int64_t firstTurn =
+                turns_m.empty() ? std::numeric_limits<h5_int64_t>::max() : turns_m.front();
+        h5_int64_t lastTurn =
+                turns_m.empty() ? std::numeric_limits<h5_int64_t>::min() : turns_m.back();
+        MPI_Comm comm = ippl::Comm->getCommunicator();
+        MPI_Allreduce(MPI_IN_PLACE, &firstTurn, 1, MPI_INT64_T, MPI_MIN, comm);
+        MPI_Allreduce(MPI_IN_PLACE, &lastTurn, 1, MPI_INT64_T, MPI_MAX, comm);
+        for (h5_int64_t turn = firstTurn; turn <= lastTurn; ++turn) {
+            saveH5(turn);
         }
         closeFile();
 
@@ -657,12 +670,13 @@ void LossDataSink::save(unsigned int numSets, bool append) {
     ippl::Comm->barrier();
 
     particles_m.clear();
+    turns_m.clear();
     spos_m.clear();
     refTime_m.clear();
     RefPartR_m.clear();
     RefPartP_m.clear();
     globalTrackStep_m.clear();
-    startSet_m.clear();
+    refTurns_m.clear();
 }
 
 // Note: This was changed to calculate the global number of dumped particles
@@ -680,17 +694,15 @@ bool LossDataSink::hasNoParticlesToDump() const {
     return nGlobal == 0;
 }
 
-void LossDataSink::saveH5(unsigned int setIdx) {
-    size_t nLoc     = particles_m.size();
-    size_t startIdx = 0;
-    size_t endIdx   = nLoc;
-    if (setIdx + 1 < startSet_m.size()) {
-        startIdx = startSet_m[setIdx];
-        endIdx   = startSet_m[setIdx + 1];
-        nLoc     = endIdx - startIdx;
-    }
+void LossDataSink::saveH5(h5_int64_t turn) {
+    const auto rows       = std::equal_range(turns_m.begin(), turns_m.end(), turn);
+    const size_t startIdx = rows.first - turns_m.begin();
+    const size_t nLoc     = rows.second - rows.first;
+    // refTurns_m.size() if no reference row has this turn.
+    const size_t refIdx =
+            std::find(refTurns_m.begin(), refTurns_m.end(), turn) - refTurns_m.begin();
 
-    SetStatistics stat = computeSetStatistics(setIdx);
+    SetStatistics stat = computeSetStatistics(startIdx, nLoc, refIdx);
 
     if (stat.nTotal_m == 0) {
         return;
@@ -700,26 +712,26 @@ void LossDataSink::saveH5(unsigned int setIdx) {
     setStep();
     setNumParticles(static_cast<h5_int64_t>(nLoc));
 
-    if (setIdx < spos_m.size()) {
-        writeStepAttribFloat64("SPOS", &(spos_m[setIdx]), 1);
+    if (refIdx < spos_m.size()) {
+        writeStepAttribFloat64("SPOS", &(spos_m[refIdx]), 1);
     }
 
-    if (setIdx < refTime_m.size()) {
-        writeStepAttribFloat64("TIME", &(refTime_m[setIdx]), 1);
+    if (refIdx < refTime_m.size()) {
+        writeStepAttribFloat64("TIME", &(refTime_m[refIdx]), 1);
     }
 
-    if (setIdx < RefPartR_m.size()) {
-        Vector_t<double, 3> refPartR = RefPartR_m[setIdx];
+    if (refIdx < RefPartR_m.size()) {
+        Vector_t<double, 3> refPartR = RefPartR_m[refIdx];
         writeStepAttribFloat64("RefPartR", &refPartR[0], 3);
     }
 
-    if (setIdx < RefPartP_m.size()) {
-        Vector_t<double, 3> refPartP = RefPartP_m[setIdx];
+    if (refIdx < RefPartP_m.size()) {
+        Vector_t<double, 3> refPartP = RefPartP_m[refIdx];
         writeStepAttribFloat64("RefPartP", &refPartP[0], 3);
     }
 
-    if (setIdx < globalTrackStep_m.size()) {
-        writeStepAttribInt64("GlobalTrackStep", &(globalTrackStep_m[setIdx]), 1);
+    if (refIdx < globalTrackStep_m.size()) {
+        writeStepAttribInt64("GlobalTrackStep", &(globalTrackStep_m[refIdx]), 1);
     }
 
     Vector_t<double, 3> tmpVector;
@@ -864,6 +876,9 @@ void LossDataSink::saveH5(unsigned int setIdx) {
         writeDataFloat64("polz", f64buffer);
     }
 
+    std::copy(turns_m.begin() + startIdx, turns_m.begin() + startIdx + nLoc, i64buffer);
+    writeDataInt64("turn", i64buffer);
+
     ++H5call_m;
 }
 
@@ -878,7 +893,7 @@ void LossDataSink::saveASCII() {
     const int size = ippl::Comm->size();
 
     const std::size_t nLoc        = particles_m.size();
-    const std::size_t nIntColumns = 1;  // id
+    const std::size_t nIntColumns = 2;  // id, turn
     // Per-particle double column count: x, y, z, px, py, pz, time (+ polx, poly, polz)
     const std::size_t nDblColumns = hasPolData_m ? 10 : 7;
 
@@ -914,6 +929,7 @@ void LossDataSink::saveASCII() {
             const OpalParticle& particle = particles_m[i];
 
             data[nIntColumns * i + 0] = static_cast<long long>(particle.getId());
+            data[nIntColumns * i + 1] = static_cast<long long>(turns_m[i]);
         }
 
         return data;
@@ -936,6 +952,7 @@ void LossDataSink::saveASCII() {
                 os_m << "   " << doubleData[nDblColumns * i + 8];
                 os_m << "   " << doubleData[nDblColumns * i + 9];
             }
+            os_m << "   " << integerData[nIntColumns * i + 1];
             os_m << std::endl;
         }
     };
@@ -990,101 +1007,29 @@ void LossDataSink::saveASCII() {
     ippl::Comm->barrier();
 }
 
-/**
- * In Opal-T monitors can be traversed several times. We know how
- * many times the bunch passes because we register the passage of
- * the reference particle. This code tries to determine to which
- * bunch (same bunch but different times) a particle belongs. For
- * this we could use algorithms from data science such as k-means
- * or dbscan. But they are an overkill for this application because
- * the bunches are well separated.
- *
- * In a first step we a assign to each bunch the same number of
- * particles and compute the mean time of passage and with it a time
- * range. Of course this is only an approximation. So we reassign
- * the particles to the bunches using the time ranges compute a
- * better approximation. Two iterations should be sufficient for
- * Opal-T where the temporal separation is large.
- *
- * @param numSets number of passes of the reference particle
- *
- */
-void LossDataSink::splitSets(unsigned int numSets) {
-    startSet_m.clear();
-
-    if (numSets <= 1 || particles_m.empty()) {
+void LossDataSink::sortRowsByTurn() {
+    if (std::is_sorted(turns_m.begin(), turns_m.end())) {
         return;
     }
+    std::vector<size_t> order(turns_m.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [this](size_t a, size_t b) {
+        return turns_m[a] < turns_m[b];
+    });
 
-    const size_t nLoc   = particles_m.size();
-    size_t avgNumPerSet = nLoc / numSets;
-
-    std::vector<size_t> numPartsInSet(numSets, avgNumPerSet);
-    for (unsigned int j = 0; j < (nLoc - numSets * avgNumPerSet); ++j) {
-        ++numPartsInSet[j];
+    std::vector<OpalParticle> particles;
+    std::vector<h5_int64_t> turns;
+    particles.reserve(order.size());
+    turns.reserve(order.size());
+    for (const size_t i : order) {
+        particles.push_back(particles_m[i]);
+        turns.push_back(turns_m[i]);
     }
-
-    startSet_m.resize(numSets + 1, 0);
-
-    std::vector<double> data(2 * numSets, 0.0);
-    double* meanT        = data.data();
-    double* numParticles = data.data() + numSets;
-
-    std::vector<double> timeRange(numSets, 0.0);
-
-    for (unsigned int iteration = 0; iteration < 2; ++iteration) {
-        std::fill(data.begin(), data.end(), 0.0);
-        std::fill(timeRange.begin(), timeRange.end(), 0.0);
-
-        double maxT = particles_m[0].getTime();
-
-        size_t partIdx = 0;
-        for (unsigned int j = 0; j < numSets; ++j) {
-            const size_t numThisSet = numPartsInSet[j];
-
-            for (size_t k = 0; k < numThisSet && partIdx < nLoc; ++k, ++partIdx) {
-                meanT[j] += particles_m[partIdx].getTime();
-                maxT = std::max(maxT, particles_m[partIdx].getTime());
-            }
-
-            numParticles[j] = static_cast<double>(numThisSet);
-        }
-
-        ippl::Comm->allreduce(data.data(), 2 * numSets, std::plus<double>());
-
-        for (unsigned int j = 0; j < numSets; ++j) {
-            if (numParticles[j] > 0.0) {
-                meanT[j] /= numParticles[j];
-            }
-        }
-
-        for (unsigned int j = 0; j < numSets - 1; ++j) {
-            timeRange[j] = 0.5 * (meanT[j] + meanT[j + 1]);
-        }
-        timeRange[numSets - 1] = maxT;
-
-        std::fill(numPartsInSet.begin(), numPartsInSet.end(), 0);
-
-        size_t setNum   = 0;
-        size_t idxPrior = 0;
-
-        for (size_t idx = 0; idx < nLoc && setNum + 1 < numSets; ++idx) {
-            if (particles_m[idx].getTime() > timeRange[setNum]) {
-                numPartsInSet[setNum] = idx - idxPrior;
-                idxPrior              = idx;
-                ++setNum;
-            }
-        }
-
-        numPartsInSet[numSets - 1] = nLoc - idxPrior;
-    }
-
-    for (unsigned int i = 0; i < numSets; ++i) {
-        startSet_m[i + 1] = startSet_m[i] + numPartsInSet[i];
-    }
+    particles_m.swap(particles);
+    turns_m.swap(turns);
 }
 
-SetStatistics LossDataSink::computeSetStatistics(unsigned int setIdx) {
+SetStatistics LossDataSink::computeSetStatistics(size_t startIdx, size_t nLoc, size_t refIdx) {
     SetStatistics stat;
     double part[6];
 
@@ -1112,14 +1057,6 @@ SetStatistics LossDataSink::computeSetStatistics(unsigned int setIdx) {
     Util::KahanAccumulation* localCentroid  = data + 1;
     Util::KahanAccumulation* localMoments   = data + 7;
     Util::KahanAccumulation* localOthers    = data + 43;
-
-    size_t startIdx = 0;
-    size_t nLoc     = particles_m.size();
-
-    if (setIdx + 1 < startSet_m.size()) {
-        startIdx = startSet_m[setIdx];
-        nLoc     = startSet_m[setIdx + 1] - startSet_m[setIdx];
-    }
 
     data[0].sum = static_cast<double>(nLoc);
 
@@ -1186,20 +1123,20 @@ SetStatistics LossDataSink::computeSetStatistics(unsigned int setIdx) {
 
     stat.outputName_m = outputName_m;
 
-    if (setIdx < spos_m.size()) {
-        stat.spos_m = spos_m[setIdx];
+    if (refIdx < spos_m.size()) {
+        stat.spos_m = spos_m[refIdx];
     }
 
-    if (setIdx < refTime_m.size()) {
-        stat.refTime_m = refTime_m[setIdx];
+    if (refIdx < refTime_m.size()) {
+        stat.refTime_m = refTime_m[refIdx];
     }
 
-    if (setIdx < RefPartR_m.size()) {
-        stat.RefPartR_m = RefPartR_m[setIdx];
+    if (refIdx < RefPartR_m.size()) {
+        stat.RefPartR_m = RefPartR_m[refIdx];
     }
 
-    if (setIdx < RefPartP_m.size()) {
-        stat.RefPartP_m = RefPartP_m[setIdx];
+    if (refIdx < RefPartP_m.size()) {
+        stat.RefPartP_m = RefPartP_m[refIdx];
     }
 
     stat.nTotal_m = static_cast<unsigned long>(std::round(plainData[0]));

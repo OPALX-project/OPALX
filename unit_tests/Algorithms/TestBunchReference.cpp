@@ -42,6 +42,8 @@
 #include "Utilities/Util.h"
 #include "Utility/Inform.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <functional>
@@ -369,6 +371,36 @@ namespace {
             const auto at = text.find(label);
             if (at == std::string::npos) return std::numeric_limits<double>::quiet_NaN();
             return std::stod(text.substr(at + label.size()));
+        }
+
+        /// The rows of one step of a monitor's H5 file.
+        struct MonitorStep {
+            /// The ids of the rows, sorted.
+            std::vector<h5_int64_t> ids;
+            /// The turn of each row, in the order of the file.
+            std::vector<h5_int64_t> turns;
+            /// Whether the step has the attributes of a reference row (SPOS).
+            bool hasReference = false;
+        };
+
+        /// @brief The steps of the monitor's H5 file @p fileName.
+        static std::vector<MonitorStep> readMonitorSteps(const std::string& fileName) {
+            const h5_file_t file = H5OpenFile(fileName.c_str(), H5_O_RDONLY, H5_PROP_DEFAULT);
+            std::vector<MonitorStep> steps(std::max<h5_int64_t>(0, H5GetNumSteps(file)));
+            for (size_t step = 0; step < steps.size(); ++step) {
+                H5SetStep(file, static_cast<h5_int64_t>(step));
+                MonitorStep& out = steps[step];
+                out.ids.resize(std::max<h5_ssize_t>(0, H5PartGetNumParticles(file)));
+                out.turns.resize(out.ids.size());
+                if (!out.ids.empty()) {
+                    H5PartReadDataInt64(file, "id", out.ids.data());
+                    H5PartReadDataInt64(file, "turn", out.turns.data());
+                }
+                std::sort(out.ids.begin(), out.ids.end());
+                out.hasReference = H5HasStepAttrib(file, "SPOS") > 0;
+            }
+            H5CloseFile(file);
+            return steps;
         }
 
         /// The segment from @p start at @p startTime to @p endTime (s), without fields.
@@ -865,6 +897,9 @@ namespace {
     // facing along the orbit. The three particles of the first beam ride on the orbit 0, 0.01
     // and 0.02 rad behind the reference. In three turns of the steps of ParallelTracker the
     // reference and each particle pass the monitor three times: at 1 rad, 1 + 2 pi and 1 + 4 pi.
+    // The launch planes go through the start, so the rows of each particle carry the turns 0, 1
+    // and 2. Proves that the monitor's H5 file then has three steps, one per turn, each with the
+    // rows of that turn and the reference row.
     TEST_F(BunchReferenceTest, CircularOrbitPassesTheMonitorOncePerTurn) {
         const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
         const double radius       = reference.getP() / (Physics::c * reference.getQ());  // B = 1 T
@@ -882,6 +917,9 @@ namespace {
         const double dt =
                 startCircularOrbits({std::make_shared<UniformMagneticField>(1.0), monitor})
                 / stepsPerTurn;
+        opalx::test::TemporaryDirectory directory("opalx-bunch-reference-monitor");
+        const std::string fileName = (directory.path() / "M.h5").string();
+        monitor->setOutputFN(fileName);
         for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
             SCOPED_TRACE(name);
             SetUp();  // a fresh bunch
@@ -903,6 +941,7 @@ namespace {
             Kokkos::deep_copy(pc->P.getView(), P);
             const auto integrator = scheme(name);
             BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0, true);
+            references.setLaunchPlanes();
 
             // The steps of ParallelTracker: advanceParticles(), advanceReference().
             bunch_m->setT(0.0);
@@ -916,12 +955,141 @@ namespace {
 
             EXPECT_EQ(monitor->lossDs_m->RefPartR_m.size(), 3u);
             EXPECT_EQ(monitor->numPassages_m, 3u);
-            std::map<int64_t, int> rows;
-            for (const OpalParticle& row : monitor->lossDs_m->particles_m)
-                ++rows[row.getId()];
-            EXPECT_EQ(rows.size(), pc->getLocalNum());
-            for (const auto& [id, count] : rows)
-                EXPECT_EQ(count, 3) << id;
+            const LossDataSink& sink = *monitor->lossDs_m;
+            std::map<int64_t, std::vector<h5_int64_t>> turns;
+            for (size_t i = 0; i < sink.particles_m.size(); ++i)
+                turns[sink.particles_m[i].getId()].push_back(sink.turns_m[i]);
+            EXPECT_EQ(turns.size(), pc->getLocalNum());
+            std::vector<h5_int64_t> allIds;
+            for (const auto& [id, rowTurns] : turns) {
+                EXPECT_EQ(rowTurns, (std::vector<h5_int64_t>{0, 1, 2})) << id;
+                allIds.push_back(id);
+            }
+
+            monitor->goOffline();
+            const std::vector<MonitorStep> steps = readMonitorSteps(fileName);
+            ASSERT_EQ(steps.size(), 3u);
+            for (size_t turn = 0; turn < steps.size(); ++turn) {
+                SCOPED_TRACE(turn);
+                EXPECT_EQ(steps[turn].ids, allIds);
+                EXPECT_EQ(
+                        steps[turn].turns,
+                        std::vector<h5_int64_t>(allIds.size(), static_cast<h5_int64_t>(turn)));
+                EXPECT_TRUE(steps[turn].hasReference);
+            }
+        }
+    }
+
+    // Proves that a monitor with a range on a ring records, in each turn 0, 1 and 2, exactly the
+    // particles that pass inside the range, and writes one H5 step per turn, also when the
+    // reference never passes inside the range. The particles circle 2 cm inside, on and 2 cm
+    // outside the reference orbit, around its centre, 0, 0.01 and 0.02 rad behind the reference.
+    // Two monitors sit where the one of CircularOrbitPassesTheMonitorOncePerTurn does, with x
+    // pointing away from the centre. With the range -1 cm <= x <= 3 cm the first records the
+    // reference and the last two particles. With 1 cm <= x <= 3 cm the second records only the
+    // last particle and never the reference, so its steps have no reference attributes.
+    TEST_F(BunchReferenceTest, CircularOrbitPassesAMonitorWithARangeOncePerTurn) {
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double radius       = reference.getP() / (Physics::c * reference.getQ());  // B = 1 T
+        const double betaGamma    = reference.getP() / reference.getM();
+        const std::vector<double> offsets = {-0.02, 0.0, 0.02};
+        // The point at the angle a on the orbit of radius @p r around the reference's centre,
+        // and the direction there.
+        const auto onOrbit = [&](const double r, const double a) {
+            return std::array<Vector, 2>{
+                    Vector({r * std::cos(a) - radius, 0.0, r * std::sin(a)}),
+                    Vector({-std::sin(a), 0.0, std::cos(a)})};
+        };
+        const auto [point, direction] = onOrbit(radius, 1.0);
+        const CoordinateSystemTrafo placement(
+                point, getQuaternion(direction, Vector({0.0, 0.0, 1.0})));
+        const std::array<double, 2> rangeMin                   = {-0.01, 0.01};
+        const std::array<std::shared_ptr<Monitor>, 2> monitors = {
+                makeMonitor(placement), makeMonitor(placement)};
+        for (size_t k = 0; k < monitors.size(); ++k)
+            monitors[k]->setRange(rangeMin[k], 0.03);
+        const unsigned stepsPerTurn = 500;
+        const double dt =
+                startCircularOrbits(
+                        {std::make_shared<UniformMagneticField>(1.0), monitors[0], monitors[1]})
+                / stepsPerTurn;
+        opalx::test::TemporaryDirectory directory("opalx-bunch-reference-range");
+        std::array<std::string, 2> fileNames;
+        for (size_t k = 0; k < monitors.size(); ++k) {
+            fileNames[k] = (directory.path() / ("M" + std::to_string(k) + ".h5")).string();
+            monitors[k]->setOutputFN(fileNames[k]);
+        }
+        for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+            SCOPED_TRACE(name);
+            SetUp();  // a fresh bunch
+            for (const auto& monitor : monitors) {
+                monitor->initialise(bunch_m.get());
+                monitor->numPassages_m = 0;
+            }
+            for (const auto& container : bunch_m->getParticleContainers()) {
+                container->setRefPartR(Vector(0.0));
+                container->setRefPartP(Vector({0.0, 0.0, betaGamma}));
+            }
+            auto pc = bunch_m->getParticleContainer(0);
+            auto R  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+            auto P  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
+            auto ID = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->ID.getView());
+            std::map<int64_t, double> offsetOf;
+            for (size_t i = 0; i < pc->getLocalNum(); ++i) {
+                const double r                        = radius + offsets[i];
+                const auto [x, d]                     = onOrbit(r, -0.01 * i);
+                R(i)                                  = x;
+                P(i)                                  = betaGamma * r / radius * d;
+                offsetOf[static_cast<int64_t>(ID(i))] = offsets[i];
+            }
+            Kokkos::deep_copy(pc->R.getView(), R);
+            Kokkos::deep_copy(pc->P.getView(), P);
+            const auto integrator = scheme(name);
+            BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0, true);
+            references.setLaunchPlanes();
+
+            // The steps of ParallelTracker: advanceParticles(), advanceReference().
+            bunch_m->setT(0.0);
+            bunch_m->setTimeStep(dt);
+            for (unsigned step = 0; step < 3 * stepsPerTurn; ++step) {
+                integrator->advance();
+                bunch_m->setTimeStep(dt);
+                bunch_m->incrementT();
+                references.advance();
+            }
+
+            for (size_t k = 0; k < monitors.size(); ++k) {
+                SCOPED_TRACE(rangeMin[k]);
+                const bool referenceInside = rangeMin[k] <= 0.0;
+                EXPECT_EQ(monitors[k]->numPassages_m, referenceInside ? 3u : 0u);
+                std::map<int64_t, std::vector<h5_int64_t>> expected, turns;
+                std::vector<h5_int64_t> expectedIds;
+                for (const auto& [id, offset] : offsetOf) {
+                    if (offset < rangeMin[k]) continue;
+                    expected[id] = {0, 1, 2};
+                    expectedIds.push_back(id);
+                }
+                const LossDataSink& sink = *monitors[k]->lossDs_m;
+                for (size_t i = 0; i < sink.particles_m.size(); ++i) {
+                    const OpalParticle& row = sink.particles_m[i];
+                    turns[row.getId()].push_back(sink.turns_m[i]);
+                    EXPECT_NEAR(row.getX(), offsetOf[row.getId()], 1e-4);
+                }
+                EXPECT_EQ(turns, expected);
+
+                monitors[k]->goOffline();
+                const std::vector<MonitorStep> steps = readMonitorSteps(fileNames[k]);
+                ASSERT_EQ(steps.size(), 3u);
+                for (size_t turn = 0; turn < steps.size(); ++turn) {
+                    SCOPED_TRACE(turn);
+                    EXPECT_EQ(steps[turn].ids, expectedIds);
+                    EXPECT_EQ(
+                            steps[turn].turns,
+                            std::vector<h5_int64_t>(
+                                    expectedIds.size(), static_cast<h5_int64_t>(turn)));
+                    EXPECT_EQ(steps[turn].hasReference, referenceInside);
+                }
+            }
         }
     }
 

@@ -27,6 +27,7 @@
 #include "Elements/OpalMultipole.h"
 #include "Elements/OpalMultipoleT.h"
 #include "Elements/OpalPolynomialTimeDependence.h"
+#include "Elements/OpalProbe.h"
 #include "Elements/OpalQuadrupole.h"
 #include "Elements/OpalRBend.h"
 #include "Elements/OpalSBend.h"
@@ -69,6 +70,7 @@ namespace opalx::run {
                     {"MONITOR", {ElementType::MONITOR, &OpalMonitor::build}},
                     {"MULTIPOLE", {ElementType::MULTIPOLE, &OpalMultipole::build}},
                     {"MULTIPOLET", {ElementType::MULTIPOLET, &OpalMultipoleT::build}},
+                    {"PROBE", {ElementType::MONITOR, &OpalProbe::build}},
                     {"QUADRUPOLE", {ElementType::MULTIPOLE, &OpalQuadrupole::build}},
                     {"RBEND", {ElementType::RBEND, &OpalRBend::build}},
                     {"RFCAVITY", {ElementType::RFCAVITY, &OpalCavity::build}},

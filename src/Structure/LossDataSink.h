@@ -113,18 +113,39 @@ public:
 
     bool inH5Mode() const { return h5hut_mode_m; }
 
-    /// @param append Append to an existing output file; false replaces it.
-    void save(unsigned int numSets, bool append);
+    /**
+     * @brief Write the rows and the reference rows, then clear them.
+     *
+     * In H5 mode each turn number that has rows on any rank becomes one H5 step, in rising order;
+     * inside a step the rows keep the order in which they were added. A step gets the attributes
+     * SPOS, TIME, RefPartR, RefPartP and GlobalTrackStep of the first reference row with its turn
+     * number, and none of them if there is no such row. The ASCII file gets the rows in the order
+     * in which they were added.
+     * @param append Append to an existing output file; false replaces it.
+     */
+    void save(bool append);
 
+    /**
+     * @brief Keep a reference row.
+     * @param turn The turn count of the reference particle's container; save() gives the row to
+     *        the H5 step of the rows with the same turn.
+     */
     void addReferenceParticle(
             const Vector_t<double, 3>& x, const Vector_t<double, 3>& p, double time, double spos,
-            long long globalTrackStep);
+            long long globalTrackStep, long long turn);
 
-    void addParticle(const OpalParticle&);
+    /**
+     * @brief Keep a row of @p particle.
+     * @param turn How often the reference particle of the particle's container had passed its
+     *        launch plane when the particle passed; 0 on an open line.
+     */
+    void addParticle(const OpalParticle& particle, long long turn = 0);
 
     size_t size() const;
 
-    std::set<SetStatistics> computeStatistics(unsigned int numSets);
+    /// @brief The statistics of all rows as one set, with the first reference row; empty if no
+    ///        rank has a row.
+    std::set<SetStatistics> computeStatistics();
 
 private:
     void writeFileAttribString(const char* attribute, const char* value);
@@ -157,7 +178,13 @@ private:
     void writeHeaderH5();
 
     void saveASCII();
-    void saveH5(unsigned int setIdx);
+
+    /**
+     * @brief Write the rows of turn @p turn as one H5 step, with the first reference row of that
+     *        turn. Collective; writes nothing if no rank has a row of that turn. The rows must be
+     *        sorted by turn (sortRowsByTurn()).
+     */
+    void saveH5(h5_int64_t turn);
 
     void closeASCII() {
         if (ippl::Comm->rank() == 0) {
@@ -167,8 +194,15 @@ private:
 
     bool hasNoParticlesToDump() const;
 
-    void splitSets(unsigned int numSets);
-    SetStatistics computeSetStatistics(unsigned int setIdx);
+    /// @brief Sort the rows by turn; rows of the same turn keep their order. Moves particles_m
+    ///        and turns_m together.
+    void sortRowsByTurn();
+
+    /**
+     * @brief The statistics over all ranks of the @p nLoc local rows from @p startIdx on, with
+     *        the reference row @p refIdx; none if @p refIdx is not a reference row.
+     */
+    SetStatistics computeSetStatistics(size_t startIdx, size_t nLoc, size_t refIdx);
 
     // filename without extension
     std::string fileName_m;
@@ -189,6 +223,9 @@ private:
 
     std::vector<OpalParticle> particles_m;
 
+    /// The turn of each row of particles_m, at the same index (addParticle()).
+    std::vector<h5_int64_t> turns_m;
+
     /// True once any particle added through addParticle() carried a polarization
     /// vector. Controls whether polx/poly/polz columns appear in the lossfile.
     bool hasPolData_m = false;
@@ -198,8 +235,8 @@ private:
     std::vector<h5_int64_t> globalTrackStep_m;
     std::vector<double> refTime_m;
     std::vector<double> spos_m;
-
-    std::vector<unsigned long> startSet_m;
+    /// The turn of each reference row, at the same index (addReferenceParticle()).
+    std::vector<h5_int64_t> refTurns_m;
 
     CollectionType collectionType_m = CollectionType::SPATIAL;
     bool computePercentiles_m       = false;
@@ -207,16 +244,12 @@ private:
 
 inline size_t LossDataSink::size() const { return particles_m.size(); }
 
-inline std::set<SetStatistics> LossDataSink::computeStatistics(unsigned int numStatistics) {
+inline std::set<SetStatistics> LossDataSink::computeStatistics() {
     std::set<SetStatistics> stats;
 
-    splitSets(numStatistics);
-
-    for (unsigned int i = 0; i < numStatistics; ++i) {
-        auto setStats = computeSetStatistics(i);
-        if (setStats.nTotal_m > 0) {
-            stats.insert(setStats);
-        }
+    auto setStats = computeSetStatistics(0, particles_m.size(), 0);
+    if (setStats.nTotal_m > 0) {
+        stats.insert(setStats);
     }
 
     return stats;

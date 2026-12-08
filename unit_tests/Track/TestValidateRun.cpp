@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Physics/Physics.h"
+#include "Track/BuildElements.h"
 #include "Track/ValidateRun.h"
 #include "changes.h"
 
@@ -133,6 +134,19 @@ TEST(ValidateRun, MonitorsNeedLossOutputAndTheirOwnFileNames) {
     EXPECT_TRUE(contains(validate(run), "Duplicate file name for output, 'M1', detected"));
     run.options.enableHDF5 = false;
     EXPECT_TRUE(contains(validate(run), "You must select an OPTION to save Loss data files"));
+}
+
+// Proves that the two MONITOR rules hold for a PROBE, which gets the element type of a MONITOR
+// from its keyword: a loss output must be on, and its file name must differ from a monitor's.
+TEST(ValidateRun, ProbesFollowTheMonitorRules) {
+    RunDescription run = validRun();
+    run.line.elements.push_back(element("M1", "Monitor", "MONITOR"));
+    run.line.elements.push_back(element("P1", elementTypeOf("PROBE"), "PROBE"));
+    EXPECT_TRUE(contains(validate(run), "You must select an OPTION to save Loss data files"));
+    run.options.enableHDF5 = true;
+    EXPECT_TRUE(validate(run).empty());
+    run.line.elements.back().object.attributes.push_back(entry("OUTFN", std::string("M1")));
+    EXPECT_TRUE(contains(validate(run), "Duplicate file name for output, 'M1', detected"));
 }
 
 TEST(ValidateRun, OlderVersionListsLaterChanges) {

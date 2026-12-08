@@ -87,7 +87,7 @@ namespace opalx::run {
                     + "\" is not supported; OPALX has no boundary geometries. Use NONE.");
         }
 
-        // Every MONITOR of the line writes its own loss file, as HDF5 or as ASCII.
+        // Every MONITOR and PROBE of the line writes its own loss file, as HDF5 or as ASCII.
         std::map<std::string, int> monitorFiles;
         for (const ElementDescription& element : run.line.elements) {
             if (element.elementType != ElementBase::getTypeString(ElementType::MONITOR)) continue;

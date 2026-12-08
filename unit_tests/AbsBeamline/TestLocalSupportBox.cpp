@@ -279,6 +279,23 @@ TEST_F(LocalSupportBoxTest, MonitorCoversItsPlaneAndItsBody) {
     EXPECT_DOUBLE_EQ(upper[2], 0.1);
 }
 
+// Proves that a monitor with a range is found in the box x from RMIN to RMAX, y within its reach
+// and z over its field extent, even 3 m from its origin, and that it deletes nothing there.
+TEST_F(LocalSupportBoxTest, MonitorWithARangeCoversTheRange) {
+    Monitor monitor("P");
+    monitor.setRange(1.9, 4.5);
+    monitor.setReach(0.2);
+
+    const auto [lower, upper] = monitor.getLocalSupportBox(reach).getCorners();
+    EXPECT_DOUBLE_EQ(lower[0], 1.9);
+    EXPECT_DOUBLE_EQ(upper[0], 4.5);
+    EXPECT_DOUBLE_EQ(lower[1], -0.2);
+    EXPECT_DOUBLE_EQ(upper[1], 0.2);
+    EXPECT_DOUBLE_EQ(lower[2], -0.005);
+    EXPECT_DOUBLE_EQ(upper[2], 0.005);
+    EXPECT_FALSE(monitor.getRegions().deletesParticles);
+}
+
 TEST_F(LocalSupportBoxTest, VariableRFCavityUsesHalfWidthAndHeight) {
     VariableRFCavity cavity("V");
     cavity.getGeometry().setElementLength(1.0);

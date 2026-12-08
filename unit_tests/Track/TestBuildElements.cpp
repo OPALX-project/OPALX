@@ -102,6 +102,19 @@ TEST_F(BuildElementsTest, UnknownKeywordOrFailedAttributeThrows) {
     EXPECT_THROW(buildElement(failed, kP0), OpalException);
 }
 
+// Proves that the PROBE keyword builds an element of type MONITOR, the type a RUN records for it.
+TEST_F(BuildElementsTest, ProbeBuildsAMonitor) {
+    std::unique_ptr<Object> input(OpalData::getInstance()->makeObject("PROBE", "P1"));
+    Attributes::setReal(*input->findAttribute("RMIN"), 1.9);
+    Attributes::setReal(*input->findAttribute("RMAX"), 4.5);
+    Attributes::setReal(*input->findAttribute("ELEMEDGE"), 0.3);
+    ElementDescription element;
+    element.object = describeObject(*input);
+
+    EXPECT_EQ(buildElement(element, kP0)->getType(), ElementType::MONITOR);
+    EXPECT_EQ(elementTypeOf("PROBE"), ElementBase::getTypeString(ElementType::MONITOR));
+}
+
 TEST_F(BuildElementsTest, BuildElementsReportsEveryBadElement) {
     LineDescription line;
     line.elements                   = {quadrupole("Q5"), quadrupole("Q6"), quadrupole("Q7")};

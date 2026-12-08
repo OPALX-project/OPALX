@@ -78,6 +78,7 @@
 #include "Elements/OpalMultipole.h"
 #include "Elements/OpalMultipoleT.h"
 #include "Elements/OpalPolynomialTimeDependence.h"
+#include "Elements/OpalProbe.h"
 #include "Elements/OpalQuadrupole.h"
 #include "Elements/OpalRBend.h"
 #include "Elements/OpalSBend.h"
@@ -155,6 +156,7 @@ namespace {
         opal->addKeyword<OpalDrift>();
         opal->addKeyword<OpalLaser>();
         opal->addKeyword<OpalMonitor>();
+        opal->addKeyword<OpalProbe>();
         opal->addKeyword<OpalMarker>();
         OpalMarker::defineBuiltins();
         opal->addKeyword<OpalMultipole>();

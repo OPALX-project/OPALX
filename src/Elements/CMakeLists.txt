@@ -16,6 +16,7 @@ set (_INPUT_SRCS
     OpalMarker.cpp
     OpalMultipole.cpp
     OpalMultipoleT.cpp
+    OpalProbe.cpp
     OpalQuadrupole.cpp
     OpalRBend.cpp
     OpalSBend.cpp
@@ -51,6 +52,7 @@ set (HDRS
     OpalMarker.h
     OpalMultipole.h
     OpalMultipoleT.h
+    OpalProbe.h
     OpalQuadrupole.h
     OpalRBend.h
     OpalSBend.h

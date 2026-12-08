@@ -24,12 +24,18 @@
  *    - each particle's own dt
  *    - a TYPE TEMPORAL monitor records no single particles
  *    - one record per particle that passed
+ *    - each record carries the turn count of its container
+ *    - with a range: only passages inside it and on its ends; count and rows agree
  *
  * 3. applyPlanesOnHost()
  *    - the reference row in the lab: point on the plane, momentum, time, path length, step
  *    - the same point, momentum and time as applyPlanes() for the same segment
  *    - nothing without the record flag, nothing for a segment that does not pass the plane
- *    - TYPE TEMPORAL: the bunch at the time the reference passed
+ *    - nothing for a passage outside the range
+ *    - TYPE TEMPORAL: the bunch at the time the reference passed, with the turn count, which
+ *      the reference row carries too
+ *
+ * 4. goOffline() writes the records when the reference never passed.
  */
 
 #include <gtest/gtest.h>
@@ -44,6 +50,7 @@
 
 #include "../BunchBeam.h"
 #include "../KeywordObjects.h"
+#include "../TemporaryDirectory.h"
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
 #include "Steppers/TrackReferenceStep.h"
@@ -594,6 +601,130 @@ TEST_F(MonitorTest, CountsAndRecordsAgree) {
     EXPECT_EQ(recorded, expected);
 }
 
+// Proves that a monitor with the range -0.1 m <= x <= 0.2 m records the particles that pass inside
+// it and on both ends, at any y, and not those outside; one without a range records all of them.
+// The particles move along z only, so each passes the plane at the x where it ends.
+TEST_F(MonitorTest, RangeRecordsInsideAndOnBothEnds) {
+    const Vec p(0.0, 0.0, 0.1);
+    const double z              = 0.5 * driftZ(p, 0.5 * dt);
+    const std::vector<double> x = {-0.2, -0.1, 0.05, 0.2, 0.3, -0.1000001, 0.2000001};
+    State ends;
+    for (const double xi : x)
+        ends.push_back({Vec(xi, 3.0, z), p});
+    const auto pc      = makeContainer(ends);
+    const auto plain   = makeMonitor();
+    const auto limited = makeMonitor();
+    limited->setRange(-0.1, 0.2);
+
+    plain->applyPlanes(pc, RigidTransform{}, halfDrift_m);
+    limited->applyPlanes(pc, RigidTransform{}, halfDrift_m);
+
+    EXPECT_EQ(records(*plain).size(), x.size());
+    std::vector<double> recorded;
+    for (const auto& record : records(*limited))
+        recorded.push_back(record.getX());
+    EXPECT_EQ(recorded, (std::vector<double>{-0.1, 0.05, 0.2}));
+}
+
+// Proves that the device count and the host rows of a monitor with a range agree: the same
+// particles as in CountsAndRecordsAgree, recorded once each if they passed at -0.5 mm <= x <=
+// 0.8 mm, found here on the host.
+TEST_F(MonitorTest, RangeCountsAndRecordsAgree) {
+    const size_t n = 300;
+    State ends(n);
+    for (size_t i = 0; i < n; ++i) {
+        const double k = static_cast<double>(i);
+        ends[i]        = {
+                Vec(1e-3 * std::cos(3 * k), 0.0, 1e-3 * std::sin(1.3 * k)),
+                Vec(0.01 * std::sin(k), 0.01 * std::cos(k), 0.1 * std::sin(0.7 * k))};
+    }
+    const auto pc      = makeContainer(ends);
+    const auto monitor = makeMonitor();
+    monitor->setRange(-5e-4, 8e-4);
+
+    monitor->applyPlanes(pc, RigidTransform{}, halfDrift_m);
+
+    std::map<int64_t, int> expected, recorded;
+    size_t passed = 0;
+    for (size_t i = 0; i < n; ++i) {
+        Vec r0, p0;
+        halfDrift_m.start(i, ends[i][0], ends[i][1], dt, r0, p0);
+        const Vec& b = ends[i][0];
+        if (!(r0(2) < 0.0 && b(2) >= 0.0)) continue;
+        ++passed;
+        const double x = r0(0) + -r0(2) / (b(2) - r0(2)) * (b(0) - r0(0));
+        if (x >= -5e-4 && x <= 8e-4) expected[ids(*pc)[i]] = 1;
+    }
+    for (const auto& record : records(*monitor))
+        ++recorded[record.getId()];
+    EXPECT_GT(expected.size(), passed / 4);
+    EXPECT_LT(expected.size(), passed);
+    EXPECT_EQ(recorded, expected);
+}
+
+// Proves that a reference passage outside the range is neither recorded nor counted, and one
+// inside it is.
+TEST_F(MonitorTest, ReferenceOutsideTheRangeIsNotRecorded) {
+    const auto bunch   = makeBunch({});
+    const auto monitor = makeMonitor(CollectionType::SPATIAL, bunch.get());
+    monitor->setRange(-0.1, 0.2);
+    const Vec p(0.0, 0.0, 0.1);
+
+    Reference outside{Vec(0.3, 0.0, 0.006), p};
+    monitor->applyPlanesOnHost(
+            particle_m, segment({Vec(0.3, 0.0, -0.004), p}, endTime - dt, endTime), outside, true);
+    EXPECT_TRUE(monitor->lossDs_m->RefPartR_m.empty());
+    EXPECT_EQ(monitor->numPassages_m, 0u);
+
+    Reference inside{Vec(0.1, 0.0, 0.006), p};
+    monitor->applyPlanesOnHost(
+            particle_m, segment({Vec(0.1, 0.0, -0.004), p}, endTime - dt, endTime), inside, true);
+    ASSERT_EQ(monitor->lossDs_m->RefPartR_m.size(), 1u);
+    EXPECT_DOUBLE_EQ(monitor->lossDs_m->RefPartR_m[0](0), 0.1);
+    EXPECT_EQ(monitor->numPassages_m, 1u);
+}
+
+// Proves that each record carries the turn count of its container when the particle passes: 0 on
+// the first passage, 2 on the second, after two incrementTurns().
+TEST_F(MonitorTest, RecordsCarryTheTurnCountOfTheirContainer) {
+    const Vec p(0.0, 0.0, 0.1);
+    const State ends   = {{Vec(0.0, 0.0, 0.5 * driftZ(p, 0.5 * dt)), p}};
+    const auto pc      = makeContainer(ends);
+    const auto monitor = makeMonitor();
+
+    monitor->applyPlanes(pc, RigidTransform{}, halfDrift_m);
+    pc->incrementTurns();
+    pc->incrementTurns();
+    monitor->applyPlanes(pc, RigidTransform{}, halfDrift_m);
+
+    EXPECT_EQ(monitor->lossDs_m->turns_m, (std::vector<h5_int64_t>{0, 2}));
+}
+
+// Proves that goOffline() writes the records of particles that passed while the reference never
+// passed the monitor: one H5 step with both records.
+TEST_F(MonitorTest, GoOfflineWritesRecordsWithoutAReferencePassage) {
+    const Vec p(0.0, 0.0, 0.1);
+    const State ends = {
+            {Vec(0.0, 0.0, 0.5 * driftZ(p, 0.5 * dt)), p},
+            {Vec(1e-3, 0.0, 0.2 * driftZ(p, 0.5 * dt)), p}};
+    opalx::test::TemporaryDirectory directory("opalx-monitor-offline");
+    const std::string fileName = (directory.path() / "monitor.h5").string();
+    TestMonitor monitor;
+    monitor.setOutputFN(fileName);
+    monitor.initialise(nullptr);
+
+    monitor.applyPlanes(makeContainer(ends), RigidTransform{}, halfDrift_m);
+    ASSERT_EQ(monitor.numPassages_m, 0u);
+    monitor.goOffline();
+
+    const h5_file_t file = H5OpenFile(fileName.c_str(), H5_O_RDONLY, H5_PROP_DEFAULT);
+    ASSERT_NE(file, static_cast<h5_file_t>(H5_ERR));
+    EXPECT_EQ(H5GetNumSteps(file), 1);
+    H5SetStep(file, 0);
+    EXPECT_EQ(H5PartGetNumParticles(file), static_cast<h5_ssize_t>(ends.size()));
+    H5CloseFile(file);
+}
+
 // ---------------------------------------------------------------------------
 // The reference particle (applyPlanesOnHost)
 // ---------------------------------------------------------------------------
@@ -715,8 +846,9 @@ TEST_F(MonitorTest, ReferenceThatDoesNotPassIsNotRecorded) {
 // The monitor sits at the lab origin and the reference passes its plane there along z, at
 // f = 0.4 of a segment that ends at the bunch time; the frame of the rows is then the lab. The
 // particles are at the end of the step: each row is the particle drifted back with its momentum
-// over the 0.6 dt from the passage to the end of the step, with the time of the passage. A
-// monitor without a name writes no file, so the rows stay in its sink.
+// over the 0.6 dt from the passage to the end of the step, with the time of the passage and the
+// turn count of the beam; the reference row has the same turn count. A monitor without a name
+// writes no file, so the rows stay in its sink.
 TEST_F(MonitorTest, TemporalMonitorSavesTheBunchAtTheReferencePassage) {
     const State ends = {
             {Vec(1e-3, -2e-3, 0.01), Vec(0.02, -0.01, 0.1)},
@@ -724,6 +856,7 @@ TEST_F(MonitorTest, TemporalMonitorSavesTheBunchAtTheReferencePassage) {
             {Vec(0.0, 5e-4, -0.01), Vec(0.0, 0.0, 2.0)}};
     const auto bunch = makeBunch(ends);
     bunch->setT(endTime);
+    bunch->getParticleContainer()->incrementTurns();
     const auto monitor = makeMonitor(CollectionType::TEMPORAL, bunch.get(), "");
     const Vec p(0.0, 0.0, 0.1);
     Reference end{Vec(0.0, 0.0, 0.006), p};
@@ -731,7 +864,7 @@ TEST_F(MonitorTest, TemporalMonitorSavesTheBunchAtTheReferencePassage) {
     monitor->applyPlanesOnHost(
             particle_m, segment({Vec(0.0, 0.0, -0.004), p}, endTime - dt, endTime), end, true);
 
-    EXPECT_EQ(monitor->lossDs_m->RefPartR_m.size(), 1u);
+    EXPECT_EQ(monitor->lossDs_m->refTurns_m, (std::vector<h5_int64_t>{1}));
     EXPECT_EQ(monitor->numPassages_m, 1u);
     const auto& recorded = records(*monitor);
     ASSERT_EQ(recorded.size(), ends.size());
@@ -748,5 +881,6 @@ TEST_F(MonitorTest, TemporalMonitorSavesTheBunchAtTheReferencePassage) {
         EXPECT_NEAR(recorded[i].getZ(), back(2), 1e-15);
         for (unsigned d = 0; d < 3; ++d)
             EXPECT_EQ(recorded[i].getP()(d), momentum(d)) << d;
+        EXPECT_EQ(monitor->lossDs_m->turns_m[i], 1);
     }
 }
