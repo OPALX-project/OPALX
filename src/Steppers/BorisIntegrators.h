@@ -16,6 +16,11 @@
  *
  * Both Boris schemes emit between the half drifts, so a new particle gets the external fields,
  * the kick and the second half drift over its fractional dt; it starts half drifted.
+ *
+ * Both let the elements with planes act on the first half drift after the external fields are
+ * added, just before the kick, and on the second after it. At both, E and B hold the fields at
+ * the particles in the middle of the step, and the particles emitted in the step are present,
+ * on their first half drift from their birth point.
  */
 class BorisMidpoint final : public NumericalIntegrator {
 public:
@@ -23,11 +28,11 @@ public:
 
     void advance() override {
         halfDrift();
-        applyPlanes(0.5, 0.5);
         solveSelfFields();
         emit(EmissionStart::HalfDrifted);
         applySourcePlaneLoss();
         addExternalFields();
+        applyPlanes(0.5, 0.5);
         kick();
         halfDrift();
         applyPlanes(1.0, 0.5);
@@ -45,10 +50,10 @@ public:
     void advance() override {
         solveSelfFields();
         halfDrift();
-        applyPlanes(0.5, 0.5);
         emit(EmissionStart::HalfDrifted);
         applySourcePlaneLoss();
         addExternalFields();
+        applyPlanes(0.5, 0.5);
         kick();
         halfDrift();
         applyPlanes(1.0, 0.5);

@@ -22,6 +22,7 @@
 
 #include "AbstractObjects/BeamSequence.h"
 #include "Attributes/Attributes.h"
+#include "Physics/Units.h"
 #include "Structure/Beam.h"
 #include "Track/RunDescription.h"
 #include "Utilities/OpalException.h"
@@ -50,6 +51,7 @@ namespace {
         ZSTOP,     // Defines a z-location [m], after which the simulation stops when the last
                    // particles passes
         TIMEINTEGRATOR,  // The particle integration scheme (BORIS, BORIS-PRESTEP, RK4).
+        EKINSTOP,        // Kinetic energy [GeV] of the reference that ends the first beam.
         SIZE
     };
 
@@ -101,6 +103,11 @@ TrackCmd::TrackCmd() : Action(SIZE, "TRACK", "The \"TRACK\" command initiates tr
             "fourth-order Runge-Kutta with the external fields at every stage and the self field "
             "solved once per step and held, first order in the self field; no spin transport.",
             {"BORIS", "BORIS-PRESTEP", "RK4"}, "BORIS");
+
+    itsAttr[EKINSTOP] = Attributes::makeReal(
+            "EKINSTOP",
+            "The first beam stops when the kinetic energy of its reference particle is at or "
+            "above this value [GeV].");
 
     registerOwnership(AttributeHandler::COMMAND);
     AttributeHandler::addAttributeOwner("TRACK", AttributeHandler::COMMAND, "RUN");
@@ -221,5 +228,8 @@ void TrackCmd::execute() {
     track.zStart      = getZStart();
     track.t0             = getT0();
     track.timeIntegrator = Attributes::getString(itsAttr[TIMEINTEGRATOR]);
-    openTrackSettings    = std::move(track);
+    if (itsAttr[EKINSTOP]) {
+        track.ekinStop = Attributes::getReal(itsAttr[EKINSTOP]) * Units::GeV2eV;
+    }
+    openTrackSettings = std::move(track);
 }

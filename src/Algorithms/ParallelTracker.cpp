@@ -309,7 +309,7 @@ std::vector<opalx::moments::BeamMoments> ParallelTracker::removeLostParticles(
 
 void ParallelTracker::finishTracking() {
     Inform m("ParallelTracker::finishTracking");
-    beamStops_m.reportUnfinishedTurns(*itsBunch_m);
+    beamStops_m.reportUnfinishedStops(*itsBunch_m);
     itsDataSink_m->writeLastStep(
             *itsBunch_m, referenceFields(), spaceChargeSolver_m->reportedBinCount());
 
@@ -339,8 +339,10 @@ double ParallelTracker::selectDT() const {
 void ParallelTracker::changeDT() {
     Inform m("ParallelTracker::changeDT");
     const std::vector<BeamStop>& stops = beamStops_m.stops();
-    itsBunch_m->setTimeStep(references_m.stepToLaunchPlane(
-            selectDT(), stops.empty() ? std::nullopt : stops[0].turns));
+    const double dt                    = references_m.stepToLaunchPlane(
+            selectDT(), stops.empty() ? std::nullopt : stops[0].turns);
+    itsBunch_m->setTimeStep(references_m.stepToKineticEnergy(
+            dt, stops.empty() || stops[0].done ? std::nullopt : stops[0].ekinStop));
     m << level5 << "Changed particle container time step to " << itsBunch_m->getdT() << "." << endl;
 }
 

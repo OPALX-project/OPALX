@@ -16,9 +16,11 @@
 #include "Utilities/Util.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <regex>
+#include <utility>
 
 namespace {
     /**
@@ -107,36 +109,76 @@ bool OpalBeamline::applyOnHost(
     return applyOnHost(getElements(r), r, t, E, B);
 }
 
-bool OpalBeamline::applyPlanesOnHost(
-        const track_reference::State& start, track_reference::State& end, const double startTime,
-        const double endTime, const bool record) const {
-    const auto hasPlanes = [](const std::shared_ptr<ElementBase>& element) {
+bool OpalBeamline::hasPlanes() const {
+    return std::any_of(elements_m.begin(), elements_m.end(), [](const auto& element) {
         return element->hasPlanes();
-    };
-    if (std::none_of(elements_m.begin(), elements_m.end(), hasPlanes)) return false;
+    });
+}
 
+bool OpalBeamline::applyPlanesOnHost(
+        const PartData& particle, const track_reference::Segment& segment,
+        track_reference::State& end, const bool record) const {
+    if (!hasPlanes()) return false;
+
+    const track_reference::State& start = segment.start;
     const auto [lower, upper] =
             BoundingBox::getBoundingBox({start.position, end.position}).getCorners();
-    ElementSet planeElements;
+    std::vector<std::shared_ptr<ElementBase>> planeElements;
     for (const auto& element : getElementMapping().query(lower, upper, CoordinateSystemTrafo())) {
-        if (hasPlanes(element)) planeElements.insert(element);
+        if (element->hasPlanes()) planeElements.push_back(element);
     }
+    sortByPassing(planeElements, start.position, end.position - start.position);
 
-    bool changed = false;
+    // The start each element gets: start, until an element changes end.
+    track_reference::State segmentStart = start;
+    bool changed                        = false;
     for (const auto& element : planeElements) {
         const CoordinateSystemTrafo toElement = getCSTrafoLab2Element(element);
-        const track_reference::State localStart{
-                toElement.transformTo(start.position), toElement.rotateTo(start.momentum),
-                start.hitMaterial};
+        track_reference::Segment local        = segment;
+        local.start.position                  = toElement.transformTo(segmentStart.position);
+        local.start.momentum                  = toElement.rotateTo(segmentStart.momentum);
+        local.start.hitMaterial               = segmentStart.hitMaterial;
+        local.electricField                   = toElement.rotateTo(segment.electricField);
+        local.magneticField                   = toElement.rotateTo(segment.magneticField);
         track_reference::State localEnd{
                 toElement.transformTo(end.position), toElement.rotateTo(end.momentum),
                 end.hitMaterial};
-        if (!element->applyPlanesOnHost(localStart, localEnd, startTime, endTime, record)) continue;
+        if (!element->applyPlanesOnHost(particle, local, localEnd, record)) {
+            continue;
+        }
         end = {toElement.transformFrom(localEnd.position), toElement.rotateFrom(localEnd.momentum),
                localEnd.hitMaterial};
         changed = true;
+        // The straight line back from the new end, as StraightPath::start() for a drift.
+        const double gamma = std::sqrt(1.0 + dot(end.momentum, end.momentum));
+        segmentStart.position =
+                end.position
+                - (Physics::c * (segment.endTime - segment.startTime) / gamma) * end.momentum;
+        segmentStart.momentum = end.momentum;
     }
     return changed;
+}
+
+void OpalBeamline::sortByPassing(
+        std::vector<std::shared_ptr<ElementBase>>& elements, const Vector_t<double, 3>& point,
+        const Vector_t<double, 3>& direction) {
+    if (elements.size() < 2) return;
+    std::vector<std::pair<double, std::shared_ptr<ElementBase>>> passing;
+    passing.reserve(elements.size());
+    for (const auto& element : elements) {
+        const CoordinateSystemTrafo toElement = getCSTrafoLab2Element(element);
+        const double along                    = toElement.rotateTo(direction)(2);
+        const double lambda = along != 0.0 ? -toElement.transformTo(point)(2) / along
+                                           : std::numeric_limits<double>::infinity();
+        passing.emplace_back(lambda, element);
+    }
+    std::stable_sort(passing.begin(), passing.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first
+               || (a.first == b.first && a.second->getLineIndex() < b.second->getLineIndex());
+    });
+    for (size_t i = 0; i < elements.size(); ++i) {
+        elements[i] = std::move(passing[i].second);
+    }
 }
 
 std::vector<ReferenceField> OpalBeamline::getReferenceFields(const PartBunch_t& bunch) const {
@@ -292,19 +334,30 @@ size_t OpalBeamline::applyElementApertures(PartBunch_t& bunch) {
     return globalMarked;
 }
 
-void OpalBeamline::applyPlanes(
+size_t OpalBeamline::applyPlanes(
         PartBunch_t& bunch, const size_t container, const StraightPath& path) {
-    const auto hasPlanes = [](const std::shared_ptr<ElementBase>& element) {
-        return element->hasPlanes();
-    };
-    if (std::none_of(elements_m.begin(), elements_m.end(), hasPlanes)) return;
+    if (!hasPlanes()) return 0;
 
     const auto pc = bunch.getParticleContainer(container);
+    std::vector<std::shared_ptr<ElementBase>> planeElements;
     for (const auto& element :
          candidateElements(bunch, container, Physics::c * path.duration * bunch.getdT())) {
-        if (!hasPlanes(element)) continue;
-        element->applyPlanes(pc, pc->frame().to(elementFrame(element, *pc)).rigid(), path);
+        if (element->hasPlanes()) planeElements.push_back(element);
     }
+    // The reference of the container or of its root, in the lab. The tracker moves it after the
+    // particles' step, so it is still the one at the start of the step.
+    const auto root = bunch.getParticleContainer(
+            bunch.isFollower(container) ? bunch.getPcRoot(container) : container);
+    if (root && root->getReference()) {
+        sortByPassing(planeElements, root->getRefPartR(), root->getRefPartP());
+    }
+
+    size_t localMarked = 0;
+    for (const auto& element : planeElements) {
+        localMarked +=
+                element->applyPlanes(pc, pc->frame().to(elementFrame(element, *pc)).rigid(), path);
+    }
+    return localMarked;
 }
 
 void OpalBeamline::placeElements() {

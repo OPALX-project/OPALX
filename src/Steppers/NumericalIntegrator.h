@@ -58,9 +58,10 @@ public:
      *
      * The default is the Boris step track_reference::advance(), the single-particle form of both
      * Boris schemes, which differ only in the self field.
-     * @param planes Called after each of the two half drifts of the Boris step, with the state at
-     *        the start and at the end of that half drift. RK4 has no drifts: it calls @p planes
-     *        once after the step, with the states at the start and at the end of the step.
+     * @param planes Called after each of the two half drifts of the Boris step, with the segment
+     *        of path that half drift took (track_reference::Segment) and the state at its end.
+     *        RK4 has no drifts: it calls @p planes once after the step, with the states at the
+     *        start and at the end of the step.
      */
     virtual track_reference::State advanceReference(
             const track_reference::State& start, double dt, double endTime, double mass,
@@ -117,8 +118,11 @@ protected:
     void addExternalFields(double fieldFraction = 0.5);
 
     /**
-     * @brief Let the elements with planes act on the particles of every container.
-     * @param endFraction The segment ends at t + endFraction dt.
+     * @brief Let the elements with planes act on the particles of every container
+     *        (OpalBeamline::applyPlanes()), then delete the particles they marked as lost, as
+     *        applySourcePlaneLoss() does. Collective.
+     * @param endFraction The segment ends at t + endFraction dt: 1/2 for the half drift before
+     *        the kick, 1 after it (StraightPath::remaining, StraightPath::momentumAt).
      * @param duration Length of the segment in units of each particle's own dt.
      * @param starts For a segment that is not a drift: the start positions and momenta of the
      *        particles of each container (StraightPath::startR and startP), indexed like the
@@ -133,7 +137,8 @@ protected:
 private:
     Context context_m;
 
-    /// Created in the step order of BORIS; they do not overlap.
+    /// Created in this order, which is the order of their rows in the timing output; they do not
+    /// overlap.
     IpplTimings::TimerRef pushTimer_m;
     IpplTimings::TimerRef planesTimer_m;
     IpplTimings::TimerRef spaceChargeTimer_m;

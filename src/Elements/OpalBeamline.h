@@ -127,13 +127,18 @@ public:
     /**
      * @brief Let the elements with planes (ElementBase::hasPlanes()) near container
      *        @p container of @p bunch act on its particles, which have just taken the straight
-     *        piece of path @p path (ElementBase::applyPlanes()). Collective.
+     *        segment @p path (ElementBase::applyPlanes()). Collective.
      *
-     * Returns at once if no element of the line has planes. The particles stay where they are;
-     * each element gets the transform into its frame. A piece starts at most c duration dt
-     * from where it ends, so the bunch box is grown by that much on every side.
+     * Returns instantly if no element of the line has planes. 
+     * The bunch box is extended by c * duration * dt to find the planes. 
+     * The elements are called in the order in which the reference particle of the container
+     * passes their planes. 
+     * @return The local number of particles the elements newly marked as lost.
      */
-    void applyPlanes(PartBunch_t& bunch, size_t container, const StraightPath& path);
+    size_t applyPlanes(PartBunch_t& bunch, size_t container, const StraightPath& path);
+
+    /// @brief Whether any element of the line has planes (ElementBase::hasPlanes()).
+    bool hasPlanes() const;
 
     /// @brief The LINE start frame, in which particles are emitted, for the particles of @p pc.
     ParticleFrame beamlineFrame(const ParticleContainer_t& pc) const;
@@ -168,22 +173,26 @@ public:
 
     /**
      * @brief Let the elements with planes (ElementBase::hasPlanes()) act on one particle that
-     *        took the straight piece of path from lab state @p start to lab state @p end.
+     *        took the straight segment @p segment, from its lab start state to the lab
+     *        state @p end.
      *
-     * Returns at once if no element of the line has planes. Otherwise it takes, in line order,
-     * every element with planes whose box in the element grid touches the box around @p start
-     * and @p end, so that a piece longer than an element still finds it. Each gets both
-     * states in its frame, misalignment included (getCSTrafoLab2Element()), and calls
-     * ElementBase::applyPlanesOnHost(); @p end is moved back to the lab only if the element
-     * changed it, so an unchanged @p end keeps every bit.
-     * @param startTime Time at @p start (s).
-     * @param endTime Time at @p end (s).
+     * Returns at once if no element of the line has planes. Otherwise it takes every element
+     * with planes whose box in the element grid touches the box around the start and @p end, so
+     * that a segment longer than an element still finds it, in the order in which the segment
+     * passes their planes (sortByPassing()). Each gets both states and the two fields in its
+     * frame, misalignment included (getCSTrafoLab2Element()), the times and momentumAt as they
+     * are, and calls ElementBase::applyPlanesOnHost(); @p end is moved back to the lab only if
+     * the element changed it, so an unchanged @p end keeps every bit. Once an element changed
+     * @p end, the elements after it get as start the straight line back from the new end over
+     * the duration of the segment with the new momentum, as StraightPath::start() does for a
+     * drift.
+     * @param particle Mass and charge of the particle.
      * @param record Whether the elements may record.
      * @return Whether an element changed @p end.
      */
     bool applyPlanesOnHost(
-            const track_reference::State& start, track_reference::State& end, double startTime,
-            double endTime, bool record) const;
+            const PartData& particle, const track_reference::Segment& segment,
+            track_reference::State& end, bool record) const;
 
     /**
      * @brief The external field at the reference particle of each container of @p bunch, at the
@@ -243,6 +252,20 @@ private:
      */
     std::vector<std::shared_ptr<ElementBase>> candidateElements(
             const PartBunch_t& bunch, size_t ci, double margin = 0.0) const;
+
+    /**
+     * @brief Sort @p elements by the order in which the straight line from lab point @p point
+     *        along lab vector @p direction passes their planes (ElementBase::hasPlanes()).
+     *
+     * With point and direction in the frame of the element (getCSTrafoLab2Element()), the line
+     * passes the plane z = 0 at lambda = -z(point) / z(direction); smaller lambda comes first.
+     * An element whose z(direction) is 0 comes last. Equal lambda keeps the order of the line
+     * (ElementBase::getLineIndex()), then the given order. Fewer than two elements stay as
+     * they are.
+     */
+    static void sortByPassing(
+            std::vector<std::shared_ptr<ElementBase>>& elements, const Vector_t<double, 3>& point,
+            const Vector_t<double, 3>& direction);
 
     /// @brief The frame of @p element, misalignment included, for the particles of @p pc.
     ParticleFrame elementFrame(

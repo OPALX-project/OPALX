@@ -1,7 +1,7 @@
 //
 // Header BeamStop
-//   When a beam stops being tracked: its ZSTOP plane, its TURNS and its UNTILMAXSTEPS flag, and
-//   the stop rules of a run.
+//   When a beam stops being tracked: its ZSTOP plane, its TURNS, its EKINSTOP and its
+//   UNTILMAXSTEPS flag, and the stop rules of a run.
 //
 // Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
 // All rights reserved
@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -39,15 +40,20 @@ class StepSizeConfig;
  * reference particle at path length ZSTOP, normal to the reference momentum there. The primary
  * beam takes its ZSTOP from the last TRACK ZSTOP entry, every other beam from its BEAM ZSTOP.
  * On a RING the primary beam can also have RUN TURNS: it is tracked until its reference particle
- * has passed its launch plane that many times (ParticleContainer::getTurns()). A beam with both
- * stops at whichever comes first. A beam with UNTILMAXSTEPS keeps the run going until MAXSTEPS
- * is used up. A beam with none of these is tracked while the run lasts.
+ * has passed its launch plane that many times (ParticleContainer::getTurns()). The primary beam
+ * can also have TRACK EKINSTOP: it is tracked until the kinetic energy of its reference particle
+ * is at or above it. A beam with more than one of these stops at whichever comes first. A beam
+ * with UNTILMAXSTEPS keeps the run going until MAXSTEPS is used up. A beam with none of these is
+ * tracked while the run lasts.
  */
 struct BeamStop {
     /// RUN TURNS: forward passes of the reference through its launch plane; empty without TURNS.
     std::optional<unsigned long long> turns;
     /// TRACK or BEAM ZSTOP: path length [m] of the stop plane; empty without ZSTOP.
     std::optional<double> zStop;
+    /// TRACK EKINSTOP: kinetic energy [eV] of the reference at which the beam stops; empty
+    /// without EKINSTOP.
+    std::optional<double> ekinStop;
     /// UNTILMAXSTEPS: keep the run going until MAXSTEPS for this beam.
     bool untilMaxSteps = false;
     /// The reference reached zStop; planeOrigin and planeNormal are set.
@@ -109,14 +115,14 @@ namespace beam_stop {
     /**
      * @brief Whether the run ends before MAXSTEPS is used up.
      *
-     * True when at least one beam has a ZSTOP or TURNS, every beam with a ZSTOP or TURNS is
-     * done, and no beam has UNTILMAXSTEPS. Without any ZSTOP or TURNS the run ends by MAXSTEPS.
+     * True when at least one beam has a ZSTOP, TURNS or EKINSTOP, every beam with one of them is
+     * done, and no beam has UNTILMAXSTEPS. Without any of them the run ends by MAXSTEPS.
      */
     inline bool runFinished(const std::vector<BeamStop>& stops) {
         bool anyStopRule = false;
         for (const BeamStop& stop : stops) {
             if (stop.untilMaxSteps) return false;
-            if (stop.zStop || stop.turns) {
+            if (stop.zStop || stop.turns || stop.ekinStop) {
                 anyStopRule = true;
                 if (!stop.done) return false;
             }
@@ -128,7 +134,8 @@ namespace beam_stop {
 
 /**
  * @brief The stop rules of a run: the DT segment switch of the primary reference, the ZSTOP
- *        plane and the TURNS of each beam, the beams that are done and the end of the run.
+ *        plane, the TURNS and the EKINSTOP of each beam, the beams that are done and the end of
+ *        the run.
  *
  * BeamStops holds one BeamStop per particle container in stops_m; buildTracking() makes them from
  * the input. ParallelTracker owns the BeamStops and passes in the bunch and the step-size
@@ -140,7 +147,8 @@ public:
     struct StopRules {
         /// The primary reference reached the sStop of its DT segment.
         bool switchSegment = false;
-        /// Every beam with a ZSTOP or TURNS is done, or a reference particle hit an element.
+        /// Every beam with a ZSTOP, TURNS or EKINSTOP is done, or a reference particle hit an
+        /// element.
         bool runFinished = false;
     };
 
@@ -152,7 +160,8 @@ public:
     /**
      * @brief After a step: the DT segment switch of the primary reference, the ZSTOP planes the
      *        references reached, the beams whose last particle passed their plane or whose
-     *        reference made its TURNS, and whether the run ends, with the messages that say why.
+     *        reference made its TURNS or reached its EKINSTOP, and whether the run ends, with the
+     *        messages that say why.
      *        Collective.
      * @param referenceHit Whether a reference particle hit an element on this rank; reduced over
      *        the ranks here.
@@ -160,18 +169,26 @@ public:
     StopRules applyStopRules(
             PartBunch_t& bunch, const StepSizeConfig& stepSizes, bool referenceHit);
 
-    /// When tracking ends: say how many of its TURNS each beam that is not done has made.
-    void reportUnfinishedTurns(const PartBunch_t& bunch) const;
+    /// When tracking ends: say, for each beam that is not done, how many of its TURNS it made
+    /// and which kinetic energy its reference reached of its EKINSTOP.
+    void reportUnfinishedStops(const PartBunch_t& bunch) const;
 
     /// Per container.
     [[nodiscard]] const std::vector<BeamStop>& stops() const { return stops_m; }
 
 private:
     /**
-     * @brief Mark a beam done once its reference has made its TURNS or every particle has passed
-     *        its stop plane. Collective.
+     * @brief Mark a beam done once its reference has made its TURNS, its reference's kinetic
+     *        energy is at or above its EKINSTOP, or every particle has passed its stop plane.
+     *        Collective.
      */
     void updateBeamStops(PartBunch_t& bunch);
+
+    /**
+     * @brief The kinetic energy [eV] of the reference particle of @p pc.
+     * @param where Named in the error if @p pc has no reference particle data.
+     */
+    static double kineticEnergy(const ParticleContainer_t& pc, const std::string& where);
 
     std::vector<BeamStop> stops_m;
 };

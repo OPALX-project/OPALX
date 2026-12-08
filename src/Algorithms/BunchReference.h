@@ -31,11 +31,13 @@ namespace track_reference {
 
     /**
      * @brief The plane callback of a reference step: lets the elements of @p beamline with
-     *        planes act on each straight piece of path (OpalBeamline::applyPlanesOnHost()).
+     *        planes act on each straight segment (OpalBeamline::applyPlanesOnHost()).
+     * @param particle Mass and charge of the particle, handed to the elements; the callback
+     *        keeps a copy.
      * @param record Let the elements record (committed steps only); what they do to the state
      *        does not depend on it.
      */
-    PlaneEvaluator beamlinePlanes(OpalBeamline& beamline, bool record);
+    PlaneEvaluator beamlinePlanes(OpalBeamline& beamline, const PartData& particle, bool record);
 }  // namespace track_reference
 
 /**
@@ -159,6 +161,27 @@ public:
             double dt, std::optional<unsigned long long> turns) const;
 
     /**
+     * @brief The time step of the next step, shortened so that the step in which the kinetic
+     *        energy of the primary reference reaches @p kineticEnergy ends just after it does.
+     *
+     * Returns @p dt at once without @p kineticEnergy, if @p dt is not > 0, or if the reference
+     * of container 0 does not move in this step. Otherwise it takes a trial step of @p dt
+     * (trialStep()). If the kinetic energy after it is still below @p kineticEnergy, it returns
+     * @p dt. If not, it halves the bracket between a step length after which the energy is
+     * below the value and one after which it is at or above it, until the bracket is shorter than
+     * the time light needs for 1e-12 m, the middle equals one end, or after 64 halvings, and
+     * returns the upper end. An element that changes the momentum at a plane makes the energy
+     * jump there, so the step then ends just behind the plane. Collective: one minimum over the
+     * ranks, so all ranks return the same step.
+     * @param dt The time step the next step would take (s).
+     * @param kineticEnergy The EKINSTOP of the first beam (eV), if it has one.
+     * @return The time step to take (s), at most @p dt.
+     * @throws OpalException If the kinetic energy of the reference is already at or above
+     *         @p kineticEnergy before the step.
+     */
+    [[nodiscard]] double stepToKineticEnergy(double dt, std::optional<double> kineticEnergy) const;
+
+    /**
      * @brief Copy each decay daughter container's root reference particle, frame and path
      *   length into it, without moving particles.
      * @note Used after the reference particles are set up; during tracking the daughter
@@ -192,6 +215,14 @@ private:
     track_reference::State referenceStep(
             const PartData& particle, const track_reference::State& start, double dt,
             double endTime, bool record) const;
+
+    /**
+     * @brief The reference of container 0 after a step of length @p h from the bunch time, with
+     *        the arguments updateReferenceParticles() uses once the time step is @p h and
+     *        PartBunch::incrementT() has added it to the time. The elements do not record.
+     *        Container 0 must exist.
+     */
+    track_reference::State trialStep(double h) const;
 
     /// Move each container's reference-to-lab transform onto its advanced reference particle.
     void updateRefToLabCSTrafo();
@@ -232,9 +263,9 @@ private:
 
     /**
      * @brief Throw if the DT of the segment at the reference's path length does not resolve an
-     *        element of the last step of @p pass, other than a MARKER or MONITOR: the element's
-     *        field extent must be at least ElementBase::getRequiredNumberOfTimeSteps() drifts of
-     *        that DT.
+     *        element of the last step of @p pass: the element's field extent must be at least
+     *        ElementBase::getRequiredNumberOfTimeSteps() drifts of that DT. An element that
+     *        needs 0 steps, such as a MONITOR, always passes.
      */
     static void checkElementLengths(ReferencePass& pass);
 
@@ -257,6 +288,11 @@ private:
 
     /// Log the reference state of each container at track start. Collective.
     void printInitialContainerRefs(Inform& m) const;
+
+    /// How far (m) a shortened last step may end past the launch plane (stepToLaunchPlane()).
+    /// stepToKineticEnergy() stops halving once the bracket is shorter than the time light needs
+    /// to travel it.
+    static constexpr double landingTolerance = 1e-12;
 
     /// The bunch whose containers hold the reference particles. Borrowed.
     PartBunch_t& bunch_m;

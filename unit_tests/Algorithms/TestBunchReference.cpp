@@ -16,10 +16,12 @@
 #include "../KeywordObjects.h"
 #include "../PSISectorMap.h"
 #include "../TemporaryDirectory.h"
+#include "AbsBeamline/ConstantEFieldCavity.h"
 #include "AbsBeamline/CyclotronSector.h"
 #include "AbsBeamline/Drift.h"
 #include "AbsBeamline/Multipole.h"
 #include "AbsBeamline/RFCavity.h"
+#include "AbsBeamline/SingleGap.h"
 #include "Algorithms/BunchReference.h"
 #include "Algorithms/StepSizeConfig.h"
 #include "BeamlineGeometry/Geometry.h"
@@ -37,9 +39,11 @@
 #include "Structure/BoundingBox.h"
 #include "Utilities/LogicalError.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/Util.h"
 #include "Utility/Inform.h"
 
 #include <cmath>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -119,8 +123,8 @@ namespace {
 
     /**
      * A thin element that acts when a particle passes a plane. It keeps the arguments of every
-     * applyPlanesOnHost() call and adds kick to the x momentum of the end state, the same
-     * whether it records or not.
+     * applyPlanesOnHost() call and adds kick to the x momentum and shift to the x position of the
+     * end state, the same whether it records or not.
      */
     class PlaneElement final : public FramelessElement {
     public:
@@ -129,9 +133,14 @@ namespace {
             track_reference::State start, end;
             double startTime, endTime;
             bool record;
+            double mass, charge;  ///< Of the particle handed over (eV and e).
+            Vector electricField, magneticField;
+            double momentumAt;
         };
 
-        explicit PlaneElement(const CoordinateSystemTrafo& placement) : FramelessElement("PLANE") {
+        explicit PlaneElement(
+                const CoordinateSystemTrafo& placement, const std::string& name = "PLANE")
+            : FramelessElement(name) {
             setCSTrafoGlobal2Local(placement);
             fixPosition();
         }
@@ -142,11 +151,16 @@ namespace {
         }
         bool hasPlanes() const override { return planes; }
         bool applyPlanesOnHost(
-                const track_reference::State& start, track_reference::State& end,
-                const double startTime, const double endTime, const bool record) override {
-            calls.push_back({start, end, startTime, endTime, record});
-            if (kick == 0.0) return false;
+                const PartData& particle, const track_reference::Segment& segment,
+                track_reference::State& end, const bool record) override {
+            calls.push_back(
+                    {segment.start, end, segment.startTime, segment.endTime, record,
+                     particle.getM(), particle.getQ(), segment.electricField, segment.magneticField,
+                     segment.momentumAt});
+            if (order) order->push_back(getName());
+            if (kick == 0.0 && shift == 0.0) return false;
             end.momentum(0) += kick;
+            end.position(0) += shift;
             return true;
         }
 
@@ -154,8 +168,12 @@ namespace {
         std::vector<Call> calls;
         /// Added to the x momentum of the end state in each call; 0 leaves it alone.
         double kick = 0.0;
+        /// Added to the x position of the end state in each call (m); 0 leaves it alone.
+        double shift = 0.0;
         /// What hasPlanes() returns.
         bool planes = true;
+        /// If set, each call appends the element's name to it.
+        std::vector<std::string>* order = nullptr;
     };
 
     /// A space-charge algorithm without self field; the references see none anyway.
@@ -260,6 +278,30 @@ namespace {
             }
         }
 
+        /// Start the reference of every beam at lab z = @p z on the axis, along z, at the BEAM
+        /// momentum. @return The kinetic energy of the reference of the first beam (eV).
+        double startOnAxisAt(double z) {
+            for (const auto& pc : bunch_m->getParticleContainers()) {
+                const PartData& reference = *pc->getReference();
+                pc->setRefPartR(Vector({0.0, 0.0, z}));
+                pc->setRefPartP(Vector({0.0, 0.0, reference.getP() / reference.getM()}));
+            }
+            return kineticEnergy();
+        }
+
+        /// The kinetic energy of the reference of the first beam (eV).
+        double kineticEnergy() const {
+            const auto pc = bunch_m->getParticleContainer(0);
+            return Util::getKineticEnergy(pc->getRefPartP(), pc->getReference()->getM());
+        }
+
+        /// Take one step of @p h as ParallelTracker does: time step, time, advance().
+        void stepBy(BunchReference& references, double h) {
+            bunch_m->setTimeStep(h);
+            bunch_m->incrementT();
+            references.advance();
+        }
+
         /// Move the particles of the first beam to lab z = @p z.
         void moveParticlesTo(double z) {
             auto pc = bunch_m->getParticleContainer(0);
@@ -329,8 +371,20 @@ namespace {
             return std::stod(text.substr(at + label.size()));
         }
 
+        /// The segment from @p start at @p startTime to @p endTime (s), without fields.
+        static track_reference::Segment segment(
+                const track_reference::State& start, double startTime, double endTime) {
+            track_reference::Segment out;
+            out.start     = start;
+            out.startTime = startTime;
+            out.endTime   = endTime;
+            return out;
+        }
+
         std::unique_ptr<PartBunch_t> bunch_m;
         OpalBeamline beamline_m;
+        /// The particle handed to OpalBeamline::applyPlanesOnHost(): a proton (eV).
+        const PartData proton_m{1.0, 9.382720813e8, 1e8};
         opalx::spacecharge::SpaceChargeSolver solver_m{std::make_unique<NoSelfField>(), 3};
         EmittingSamplers samplers_m;
     };
@@ -527,8 +581,7 @@ namespace {
             magnetic(1) = 0.8;
             return false;
         };
-        const auto nothing = [](const track_reference::State&, track_reference::State&, double,
-                                double) {};
+        const auto nothing = [](const track_reference::Segment&, track_reference::State&) {};
         for (const std::string name : {"BORIS", "RK4"}) {
             SCOPED_TRACE(name);
             const auto integrator = scheme(name);
@@ -548,18 +601,22 @@ namespace {
             magnetic(1) = 0.8;
             return false;
         };
-        std::vector<PlaneElement::Call> pieces;
+        std::vector<PlaneElement::Call> calls;
         const auto end = scheme("RK4")->advanceReference(
                 start, dt, time, 9.382720813e8, 1, field,
-                [&](const track_reference::State& from, track_reference::State& to,
-                    const double startTime, const double endTime) {
-                    pieces.push_back({from, to, startTime, endTime, false});
+                [&](const track_reference::Segment& segment, track_reference::State& to) {
+                    calls.push_back(
+                            {segment.start, to, segment.startTime, segment.endTime, false, 0.0, 0.0,
+                             segment.electricField, segment.magneticField, segment.momentumAt});
                 });
-        ASSERT_EQ(pieces.size(), 1u);
-        expectSame(pieces[0].start, start);
-        expectSame(pieces[0].end, end);
-        EXPECT_EQ(pieces[0].startTime, time - dt);
-        EXPECT_EQ(pieces[0].endTime, time);
+        ASSERT_EQ(calls.size(), 1u);
+        expectSame(calls[0].start, start);
+        expectSame(calls[0].end, end);
+        EXPECT_EQ(calls[0].startTime, time - dt);
+        EXPECT_EQ(calls[0].endTime, time);
+        expectNear(calls[0].electricField, Vector(0.0), 0.0);
+        expectNear(calls[0].magneticField, Vector(0.0), 0.0);
+        EXPECT_EQ(calls[0].momentumAt, 1.0);
     }
 
     TEST_F(BunchReferenceTest, BeamlinePlanesReachTheElementInItsOwnFrame) {
@@ -570,14 +627,15 @@ namespace {
         placeInBeamline({element});
         const CoordinateSystemTrafo toElement = OpalBeamline::getCSTrafoLab2Element(element);
 
-        // A piece from 2 cm before the plane of the element to 2 cm after it.
+        // A segment from 2 cm before the plane of the element to 2 cm after it.
         const Vector momentum = toElement.rotateFrom(Vector({0.01, 0.0, 0.2}));
         const track_reference::State start{
                 toElement.transformFrom(Vector({1e-3, 2e-3, -0.02})), momentum};
         const track_reference::State end{
                 toElement.transformFrom(Vector({1.5e-3, 2e-3, 0.02})), momentum};
         track_reference::State changed = end;
-        EXPECT_FALSE(beamline_m.applyPlanesOnHost(start, changed, 1e-9, 2e-9, true));
+        EXPECT_FALSE(
+                beamline_m.applyPlanesOnHost(proton_m, segment(start, 1e-9, 2e-9), changed, true));
         ASSERT_EQ(element->calls.size(), 1u);
         const PlaneElement::Call& call = element->calls[0];
         expectSame(
@@ -590,11 +648,45 @@ namespace {
 
         // A change in the element's frame comes back in the lab.
         element->kick = 0.01;
-        EXPECT_TRUE(beamline_m.applyPlanesOnHost(start, changed, 1e-9, 2e-9, false));
+        EXPECT_TRUE(
+                beamline_m.applyPlanesOnHost(proton_m, segment(start, 1e-9, 2e-9), changed, false));
         expectNear(changed.position, end.position, 1e-15);
         expectNear(
                 changed.momentum - end.momentum, toElement.rotateFrom(Vector({0.01, 0.0, 0.0})),
                 1e-15);
+    }
+
+    // Proves that the fields of a reference step reach the element turned into its frame, with
+    // the times and momentumAt as they are.
+    TEST_F(BunchReferenceTest, BeamlinePlanesTurnTheFieldsIntoTheElementFrame) {
+        // Turned by 0.3 rad about y, then misaligned.
+        auto element = std::make_shared<PlaneElement>(CoordinateSystemTrafo(
+                Vector({0.1, 0.0, 0.5}), Quaternion(std::cos(0.15), 0.0, std::sin(0.15), 0.0)));
+        element->setMisalignment(CoordinateSystemTrafo(Vector({3e-3, -1e-3, 0.01}), Quaternion()));
+        placeInBeamline({element});
+        const CoordinateSystemTrafo toElement = OpalBeamline::getCSTrafoLab2Element(element);
+
+        const Vector momentum          = toElement.rotateFrom(Vector({0.01, 0.0, 0.2}));
+        track_reference::Segment given = segment(
+                {toElement.transformFrom(Vector({1e-3, 2e-3, -0.02})), momentum}, 1e-9, 2e-9);
+        given.electricField = Vector({1e6, -2e5, 3e5});
+        given.magneticField = Vector({0.1, 0.2, -0.3});
+        given.momentumAt    = 1.0;
+        track_reference::State end{toElement.transformFrom(Vector({1.5e-3, 2e-3, 0.02})), momentum};
+        beamline_m.applyPlanesOnHost(proton_m, given, end, true);
+
+        ASSERT_EQ(element->calls.size(), 1u);
+        const PlaneElement::Call& call = element->calls[0];
+        const Vector localE            = toElement.rotateTo(given.electricField);
+        const Vector localB            = toElement.rotateTo(given.magneticField);
+        expectNear(call.electricField, localE, 0.0);
+        expectNear(call.magneticField, localB, 0.0);
+        // The turn about y mixes x and z.
+        EXPECT_GT(std::abs(localE(0) - given.electricField(0)), 1e4);
+        EXPECT_GT(std::abs(localB(2) - given.magneticField(2)), 1e-3);
+        EXPECT_EQ(call.startTime, 1e-9);
+        EXPECT_EQ(call.endTime, 2e-9);
+        EXPECT_EQ(call.momentumAt, 1.0);
     }
 
     TEST_F(BunchReferenceTest, LongStepStillFindsThePlaneElement) {
@@ -608,8 +700,100 @@ namespace {
         track_reference::State end{Vector({0.0, 0.0, 1.2}), Vector({0.0, 0.0, 1.0})};
         for (const double z : {0.2, 0.7, 1.2})
             EXPECT_TRUE(beamline_m.getElementMapping().elementsAt(Vector({0.0, 0.0, z})).empty());
-        beamline_m.applyPlanesOnHost(start, end, 0.0, 4e-9, true);
+        beamline_m.applyPlanesOnHost(proton_m, segment(start, 0.0, 4e-9), end, true);
         EXPECT_EQ(element->calls.size(), 1u);
+    }
+
+    // Listed as (A, B) with B passed first: B is called first; A then starts on the straight
+    // line back from the end B changed, or at the given start if B changed nothing.
+    TEST_F(BunchReferenceTest, PlanesOnHostAreCalledInTheOrderTheyArePassed) {
+        auto a = std::make_shared<PlaneElement>(
+                CoordinateSystemTrafo(Vector({0.0, 0.0, 0.6}), Quaternion()), "A");
+        auto b = std::make_shared<PlaneElement>(
+                CoordinateSystemTrafo(Vector({0.0, 0.0, 0.3}), Quaternion()), "B");
+        std::vector<std::string> order;
+        a->order = &order;
+        b->order = &order;
+        placeInBeamline({a, b});
+        const CoordinateSystemTrafo toA = OpalBeamline::getCSTrafoLab2Element(a);
+        const CoordinateSystemTrafo toB = OpalBeamline::getCSTrafoLab2Element(b);
+
+        // 0.8 m at beta gamma = 1.
+        const track_reference::State start{Vector({0.0, 0.0, 0.1}), Vector({0.0, 0.0, 1.0})};
+        const track_reference::State end{Vector({0.0, 0.0, 0.9}), Vector({0.0, 0.0, 1.0})};
+        const double startTime = 1e-9, endTime = startTime + 0.8 * std::sqrt(2.0) / Physics::c;
+        const std::vector<std::string> passed{"B", "A"};
+
+        track_reference::State changed = end;
+        EXPECT_FALSE(beamline_m.applyPlanesOnHost(
+                proton_m, segment(start, startTime, endTime), changed, true));
+        EXPECT_EQ(order, passed);
+        ASSERT_EQ(a->calls.size(), 1u);
+        expectSame(
+                a->calls[0].start, {toA.transformTo(start.position), toA.rotateTo(start.momentum)});
+
+        b->kick  = 0.1;
+        b->shift = 0.01;
+        order.clear();
+        a->calls.clear();
+        b->calls.clear();
+        changed = end;
+        EXPECT_TRUE(beamline_m.applyPlanesOnHost(
+                proton_m, segment(start, startTime, endTime), changed, true));
+        EXPECT_EQ(order, passed);
+        expectNear(changed.position, Vector({0.01, 0.0, 0.9}), 1e-15);
+        expectNear(changed.momentum, Vector({0.1, 0.0, 1.0}), 1e-15);
+        ASSERT_EQ(b->calls.size(), 1u);
+        expectSame(
+                b->calls[0].start, {toB.transformTo(start.position), toB.rotateTo(start.momentum)});
+        const double gamma = std::sqrt(1.0 + dot(changed.momentum, changed.momentum));
+        const Vector back =
+                changed.position - Physics::c * (endTime - startTime) / gamma * changed.momentum;
+        ASSERT_EQ(a->calls.size(), 1u);
+        expectNear(a->calls[0].start.position, toA.transformTo(back), 1e-15);
+        expectNear(a->calls[0].start.momentum, toA.rotateTo(changed.momentum), 0.0);
+        expectNear(a->calls[0].end.position, toA.transformTo(changed.position), 0.0);
+    }
+
+    // A reference step hands its own particle (mass and charge) to the elements with planes.
+    TEST_F(BunchReferenceTest, PlanesGetTheParticleOfTheReferenceStep) {
+        auto element = std::make_shared<PlaneElement>(
+                CoordinateSystemTrafo(Vector({0.0, 0.0, 0.5}), Quaternion()));
+        element->getGeometry().setElementLength(0.01);
+        placeInBeamline({element});
+        const PartData muon(-1.0, 1.056583755e8, 1e8);
+        for (const auto& pc : bunch_m->getParticleContainers()) {
+            pc->setReference(muon);
+            pc->setRefPartR(Vector({0.0, 0.0, 0.2}));
+            pc->setRefPartP(Vector({0.0, 0.0, 1.0}));
+        }
+        const double dt  = 1.0 / (Physics::c * std::sqrt(0.5));  // 1 m at beta gamma = 1
+        const auto boris = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0);
+        bunch_m->setTimeStep(dt);
+        bunch_m->setT(dt);
+        references.advance();
+
+        ASSERT_FALSE(element->calls.empty());
+        for (const PlaneElement::Call& call : element->calls) {
+            EXPECT_EQ(call.mass, muon.getM());
+            EXPECT_EQ(call.charge, muon.getQ());
+        }
+    }
+
+    // A step of about 2.1 cm, twice the 1 cm of a MONITOR, passes the element length check.
+    TEST_F(BunchReferenceTest, PassLengthCheckAcceptsAMonitorShorterThanAStep) {
+        const double dt       = 1.0e-10;
+        const double halfStep = 0.5 * Physics::c * dt / std::sqrt(2.0);  // beta gamma = 1
+        placeInBeamline({makeMonitor(
+                CoordinateSystemTrafo(Vector({0.0, 0.0, halfStep - 0.002}), Quaternion()))});
+        // The first step selects the monitor.
+        ASSERT_FALSE(beamline_m.getElements(Vector({0.0, 0.0, halfStep})).empty());
+        startAtOrigin(Vector({0.0, 0.0, 1.0}));
+        const auto boris = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0);
+
+        EXPECT_NO_THROW(references.referencePass(schedule(dt, 0.2, 10), dt));
     }
 
     TEST_F(BunchReferenceTest, LineWithoutPlaneElementsIsNotSearched) {
@@ -620,12 +804,15 @@ namespace {
         const track_reference::State start{Vector(0.0), Vector({0.0, 0.0, 1.0})};
         const track_reference::State end{Vector({0.0, 0.0, 0.1}), Vector({0.0, 0.0, 1.0})};
         track_reference::State changed = end;
-        EXPECT_FALSE(beamline_m.applyPlanesOnHost(start, changed, 0.0, 1e-9, true));
+        EXPECT_FALSE(
+                beamline_m.applyPlanesOnHost(proton_m, segment(start, 0.0, 1e-9), changed, true));
         EXPECT_TRUE(element->calls.empty());
         expectSame(changed, end);
 
         element->planes = true;
-        EXPECT_THROW(beamline_m.applyPlanesOnHost(start, changed, 0.0, 1e-9, true), LogicalError);
+        EXPECT_THROW(
+                beamline_m.applyPlanesOnHost(proton_m, segment(start, 0.0, 1e-9), changed, true),
+                LogicalError);
     }
 
     TEST_F(BunchReferenceTest, StartSearchPassAndTrialsRecordNothing) {
@@ -766,7 +953,7 @@ namespace {
 
     TEST_F(BunchReferenceTest, TrialStepRepeatsTheCommittedStepWithPlanes) {
         // As LastStepOfTheTurnsEndsOnTheLaunchPlane, for one turn, with an element at the start
-        // that changes the momentum on each piece of path through its plane.
+        // that changes the momentum on each segment through its plane.
         auto element  = std::make_shared<PlaneElement>(CoordinateSystemTrafo());
         element->kick = 1e-4;
         const double dt =
@@ -820,6 +1007,98 @@ namespace {
             EXPECT_GE(ahead, 0.0);
             EXPECT_LE(ahead, 1e-12);
         }
+    }
+
+    // A SINGLEGAP at z = 5 cm adds 1 MeV. A step that ends before the gap is not shortened. The
+    // step that passes it is shortened so that the reference ends past the gap by less than
+    // 1e-12 m, with the energy after the gap; the trial steps record nothing.
+    TEST_F(BunchReferenceTest, StepToKineticEnergyEndsJustBehindAGap) {
+        opalx::test::TemporaryDirectory directory("opalx-bunch-reference-gap");
+        const std::string profile = (directory.path() / "flat.dat").string();
+        std::ofstream(profile) << "2\n0 1 0\n1 1 0\n";
+        const double z = 0.05;
+        const CoordinateSystemTrafo placement(Vector({0.0, 0.0, z}), Quaternion());
+        auto gap = std::make_shared<SingleGap>("G");
+        gap->setProfileFile(profile);
+        gap->setVoltage(1e6);
+        gap->setAngularFrequency(1.0);  // cos(phi) = 1 to 1e-18 within the steps
+        gap->setRange(-0.5, 0.5);
+        gap->setCSTrafoGlobal2Local(placement);
+        gap->fixPosition();
+        auto element = std::make_shared<PlaneElement>(placement);
+        element->getGeometry().setElementLength(0.01);
+        placeInBeamline({gap, element});
+        const double start  = startOnAxisAt(0.04);
+        const double target = start + 0.5e6;
+        const auto boris    = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0);
+        const auto pc = bunch_m->getParticleContainer(0);
+        bunch_m->setT(0.0);
+
+        // About 3 mm, 1 cm before the gap.
+        EXPECT_EQ(references.stepToKineticEnergy(1e-10, target), 1e-10);
+        // About 3 cm, through the gap.
+        const double dt = 1e-9;
+        const double h  = references.stepToKineticEnergy(dt, target);
+        EXPECT_LT(h, dt);
+        EXPECT_EQ(takeRecordFlags(*element), std::set<bool>{false});
+        expectNear(pc->getRefPartR(), Vector({0.0, 0.0, 0.04}), 0.0);
+
+        stepBy(references, h);
+        EXPECT_EQ(takeRecordFlags(*element), std::set<bool>{true});
+        EXPECT_GE(pc->getRefPartR()(2) - z, 0.0);
+        EXPECT_LT(pc->getRefPartR()(2) - z, 1e-12);
+        EXPECT_GE(kineticEnergy(), target);
+        EXPECT_NEAR(kineticEnergy(), start + 1e6, 1e-3);
+    }
+
+    // In a constant electric field the energy grows over the whole step: after the returned step
+    // it is at or above EKINSTOP by no more than the field adds over 1e-12 m. An EKINSTOP the
+    // reference has already reached throws.
+    TEST_F(BunchReferenceTest, StepToKineticEnergyInAConstantField) {
+        const double field = 1e7;  // V/m
+        auto cavity        = std::make_shared<ConstantEFieldCavity>("E");
+        cavity->getGeometry().setElementLength(1.0);
+        cavity->setEz(field);
+        cavity->setAperture(ApertureType::RECTANGULAR, {0.1, 0.1});
+        cavity->setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector(0.0), Quaternion()));
+        cavity->fixPosition();
+        placeInBeamline({cavity});
+        const double start  = startOnAxisAt(0.1);
+        const double target = start + 1e4;  // a step of 1e-10 s adds about 32 keV
+        const auto boris    = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0);
+        bunch_m->setT(0.0);
+
+        EXPECT_THROW((void)references.stepToKineticEnergy(1e-10, start), OpalException);
+        const double h = references.stepToKineticEnergy(1e-10, target);
+        EXPECT_LT(h, 1e-10);
+        stepBy(references, h);
+        EXPECT_GE(kineticEnergy(), target);
+        EXPECT_LE(kineticEnergy() - target, field * 1e-12);
+    }
+
+    // Without EKINSTOP the step is not changed, and an EKINSTOP that is not reached keeps the
+    // last step of the TURNS: as in ParallelTracker::changeDT(), the shorter step is taken.
+    TEST_F(BunchReferenceTest, ShorterOfTheTurnsAndTheEkinStopStepIsTaken) {
+        const double dt  = startCircularOrbits() / 500;
+        const auto pc    = bunch_m->getParticleContainer(0);
+        const auto boris = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0, true);
+        references.setLaunchPlanes();
+        const double unreached = kineticEnergy() + 1e3;
+        bunch_m->setT(0.0);
+        unsigned shortened = 0;
+        for (unsigned step = 0; pc->getTurns() < 1 && step < 1500; ++step) {
+            EXPECT_EQ(references.stepToKineticEnergy(dt, std::nullopt), dt);
+            const double h =
+                    references.stepToKineticEnergy(references.stepToLaunchPlane(dt, 1), unreached);
+            EXPECT_EQ(h, references.stepToLaunchPlane(dt, 1));
+            if (h != dt) ++shortened;
+            stepBy(references, h);
+        }
+        EXPECT_EQ(pc->getTurns(), 1u);
+        EXPECT_EQ(shortened, 1u);
     }
 
     TEST_F(BunchReferenceTest, OpenLineCountsNoTurns) {

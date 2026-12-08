@@ -34,32 +34,32 @@ public:
 
     /**
      * @brief For a TYPE SPATIAL monitor that is online, record every particle of @p pc whose
-     *        piece of @p path passed the plane forward.
+     *        segment of @p path passed the plane forward.
      *
-     * With a and b the start and the end of the piece in the monitor's frame, the particle
+     * With a and b the start and the end of the segment in the monitor's frame, the particle
      * passed if a_z < 0 and b_z >= 0, at the fraction f = -a_z / (b_z - a_z). Recorded, in the
      * monitor's frame: the point a + f (b - a), the momentum p0 + f (p - p0) from the start
      * momentum p0 to the end momentum p (on a drift both are the same), and the time
-     * StraightPath::timeAt() with the particle's own dt.
+     * StraightPath::timeAt() with the particle's own dt. Marks no particle as lost: returns 0.
      */
-    void applyPlanes(
+    size_t applyPlanes(
             const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal,
             const StraightPath& path) override;
 
     /**
-     * @brief If @p record and the monitor is online, record the reference particle if its piece
-     *        of path from @p start to @p end passed the plane forward, with the test of
-     *        applyPlanes(). Never changes @p end; returns false.
+     * @brief If @p record and the monitor is online, record the reference particle if its segment
+     *        of path from the start of @p segment to @p end passed the plane forward, with the
+     *        test of applyPlanes(). Never changes @p end; returns false.
      *
      * The reference row holds, in the lab frame, the point on the plane and the momentum there,
-     * interpolated as in applyPlanes(); the time at the fraction f of the piece; the path length
+     * interpolated as in applyPlanes(); the time at the fraction f of the segment; the path length
      * of the first beam at the start of the step plus the distance from its stored reference
      * position (which the tracker moves on after the reference step) to the point; and the step
      * number. A TYPE TEMPORAL monitor then saves the bunch (driftToCorrectPositionAndSave()).
      */
     bool applyPlanesOnHost(
-            const track_reference::State& start, track_reference::State& end, double startTime,
-            double endTime, bool record) override;
+            const PartData& particle, const track_reference::Segment& segment,
+            track_reference::State& end, bool record) override;
 
     /// Takes ASCIIDUMP and COMPUTEPERCENTILES.
     void setRunValues(
@@ -76,18 +76,11 @@ public:
 
     void setCollectionType(CollectionType type);
 
+    /// @brief 0: a monitor has no field, so any time step resolves it
+    ///        (BunchReference::checkElementLengths()).
     virtual int getRequiredNumberOfTimeSteps() const override;
 
 private:
-    /**
-     * @brief The fraction of the straight piece from @p a to @p b (monitor frame, m) at which it
-     *        passes the plane z = 0 forward, from a_z < 0 to b_z >= 0; -1 if it does not.
-     */
-    KOKKOS_INLINE_FUNCTION static double passedFraction(
-            const Vector_t<double, 3>& a, const Vector_t<double, 3>& b) {
-        return a(2) < 0.0 && b(2) >= 0.0 ? -a(2) / (b(2) - a(2)) : -1.0;
-    }
-
     /**
      * @brief Add a row for each particle of the first beam, in the frame at the point @p refR
      *        with its z axis along @p refP (both in the monitor's frame), at the time @p time
@@ -116,6 +109,6 @@ private:
 
 inline void Monitor::setCollectionType(CollectionType type) { type_m = type; }
 
-inline int Monitor::getRequiredNumberOfTimeSteps() const { return 1; }
+inline int Monitor::getRequiredNumberOfTimeSteps() const { return 0; }
 
 #endif  // OPALX_Monitor_HH

@@ -19,6 +19,7 @@ set (_INPUT_SRCS
     OpalQuadrupole.cpp
     OpalRBend.cpp
     OpalSBend.cpp
+    OpalSingleGap.cpp
     OpalSolenoid.cpp
     OpalPolynomialTimeDependence.cpp
     OpalSplineTimeDependence.cpp
@@ -53,6 +54,7 @@ set (HDRS
     OpalQuadrupole.h
     OpalRBend.h
     OpalSBend.h
+    OpalSingleGap.h
     OpalSolenoid.h
     OpalTravelingWave.h
     OpalLaser.h

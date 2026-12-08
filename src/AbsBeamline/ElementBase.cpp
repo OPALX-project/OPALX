@@ -45,7 +45,8 @@ const std::map<ElementType, std::string> ElementBase::elementTypeToString_s = {
         {ElementType::SOLENOID, "SOLENOID"},
         {ElementType::CONSTANTEFIELDCAVITY, "ConstantEFieldCavity"},
         {ElementType::CONSTANTFOCUSING, "ConstantFocusing"},
-        {ElementType::CYCLOTRONSECTOR, "CyclotronSector"}};
+        {ElementType::CYCLOTRONSECTOR, "CyclotronSector"},
+        {ElementType::SINGLEGAP, "SingleGap"}};
 
 ElementBase::ElementBase() : ElementBase("") {}
 
@@ -421,13 +422,15 @@ size_t ElementBase::markOutsideAperture(
     return localMarked;
 }
 
-void ElementBase::applyPlanes(
+size_t ElementBase::applyPlanes(
         const std::shared_ptr<ParticleContainer_t>& /*pc*/, const RigidTransform& /*toLocal*/,
-        const StraightPath& /*path*/) {}
+        const StraightPath& /*path*/) {
+    return 0;
+}
 
 bool ElementBase::applyPlanesOnHost(
-        const track_reference::State& /*start*/, track_reference::State& /*end*/,
-        double /*startTime*/, double /*endTime*/, bool /*record*/) {
+        const PartData& /*particle*/, const track_reference::Segment& /*segment*/,
+        track_reference::State& /*end*/, bool /*record*/) {
     return false;
 }
 

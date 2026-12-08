@@ -103,8 +103,8 @@ private:
      */
     std::vector<opalx::moments::BeamMoments> removeLostParticles(const DataSink::StepOutputs& due);
 
-    /// @brief The TURNS a beam did not make, the last output, elements off, the solver counters
-    ///        and the final banner.
+    /// @brief The TURNS and EKINSTOP a beam did not reach, the last output, elements off, the
+    ///        solver counters and the final banner.
     void finishTracking();
 
     /// @brief The time step for the DT of the current segment, dtCurrentTrack_m: the smallest
@@ -114,7 +114,8 @@ private:
     /**
      * @brief Set the time step of the bunch and of all its containers to selectDT(), shortened
      *        in the step that completes the TURNS of the first beam
-     *        (BunchReference::stepToLaunchPlane()).
+     *        (BunchReference::stepToLaunchPlane()) and in the step in which its reference reaches
+     *        EKINSTOP (BunchReference::stepToKineticEnergy()).
      */
     void changeDT();
 
@@ -133,7 +134,7 @@ private:
     opalx::spacecharge::SpaceChargeSolver*
             spaceChargeSolver_m;     ///< Borrowed run-lifetime space-charge solver; never null.
     OpalBeamline itsOpalBeamline_m;  ///< Tracked field elements and coordinate transforms.
-    BeamStops beamStops_m;           ///< Per container: ZSTOP plane, TURNS and UNTILMAXSTEPS.
+    BeamStops beamStops_m;  ///< Per container: ZSTOP plane, TURNS, EKINSTOP, UNTILMAXSTEPS.
     EmittingSamplers emittingSamplers_m;  ///< Per container, the samplers that emit.
 
     StepSizeConfig stepSizes_m;  ///< Step-size segments: s-stop, dt and steps per segment.

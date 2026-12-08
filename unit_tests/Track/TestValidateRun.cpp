@@ -164,6 +164,24 @@ TEST(ValidateRun, Rk4RefusesPolarizedBeams) {
     EXPECT_TRUE(validate(run).empty());
 }
 
+// A line with a SINGLEGAP is refused with RK4, which has no drifts for the gap, and accepted with
+// BORIS.
+TEST(ValidateRun, Rk4RefusesSingleGap) {
+    RunDescription run = validRun();
+    run.line.elements.push_back(element("G1", "SingleGap", "SINGLEGAP"));
+    EXPECT_TRUE(validate(run).empty());
+
+    run.track.timeIntegrator = "RK4";
+    const auto errors        = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "SINGLEGAP \"G1\" cannot be tracked with TRACK TIMEINTEGRATOR = \"RK4\": RK4 has no "
+            "drifts in which the gap could act. Use TIMEINTEGRATOR = \"BORIS\".");
+    run.track.timeIntegrator = "BORIS";
+    EXPECT_TRUE(validate(run).empty());
+}
+
 TEST(ValidateRun, DecayDaughterBeams) {
     RunDescription run           = validRun();
     BeamDescription mu           = run.beams[0];
@@ -209,4 +227,35 @@ TEST(ValidateRun, TurnsAndUntilMaxStepsOnTheFirstBeam) {
     EXPECT_EQ(
             errors[0],
             "Beam \"B1\" has both TURNS (from RUN) and UNTILMAXSTEPS; give only one of them.");
+}
+
+// EKINSTOP must be an energy above 0 and is refused with UNTILMAXSTEPS on the first beam; it is
+// allowed on an open line, on a RING and together with ZSTOP and TURNS.
+TEST(ValidateRun, EkinStopIsAnEnergyAboveZero) {
+    RunDescription run   = validRun();
+    run.track.zStopGiven = true;
+    run.track.ekinStop   = 1e8;
+    EXPECT_TRUE(validate(run).empty());
+    run.line.closed = true;
+    run.track.turns = 2;
+    EXPECT_TRUE(validate(run).empty());
+
+    for (const double energy : {0.0, -1e6, std::nan(""), HUGE_VAL}) {
+        run.track.ekinStop = energy;
+        const auto errors  = validate(run);
+        ASSERT_EQ(errors.size(), 1u) << energy << ": " << joinErrors(errors);
+        EXPECT_TRUE(contains(errors, " GeV is not a number above 0.")) << errors[0];
+    }
+    run.track.ekinStop = -1e6;
+    EXPECT_EQ(validate(run)[0], "EKINSTOP = -0.001 GeV is not a number above 0.");
+
+    run.track.ekinStop   = 1e8;
+    run.track.zStopGiven = false;
+    run.track.turns.reset();
+    run.beams[0].untilMaxSteps = true;
+    const auto errors          = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "Beam \"B1\" has both EKINSTOP (from TRACK) and UNTILMAXSTEPS; give only one of them.");
 }

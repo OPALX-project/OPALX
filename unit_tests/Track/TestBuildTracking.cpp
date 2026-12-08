@@ -194,6 +194,25 @@ TEST_F(BuildTrackingTest, TimeIntegratorComesFromTheTrack) {
     EXPECT_EQ(setup.timeIntegrator, "BORIS-PRESTEP");
 }
 
+// TRACK EKINSTOP reaches the stop of the first beam, in eV, next to its ZSTOP.
+TEST_F(BuildTrackingTest, EkinStopReachesTheFirstBeam) {
+    parse(definitions);
+    opalx::run::TrackDescription track           = defaultTrack();
+    track.ekinStop                               = 2.5e8;
+    const opalx::run::RunDescription description = describeRun(track);
+    ASSERT_TRUE(opalx::run::validate(description).empty());
+
+    std::vector<std::string> errors;
+    std::vector<std::shared_ptr<ElementBase>> elements =
+            opalx::run::buildElements(description.line, description.context.p0, errors);
+    ASSERT_TRUE(errors.empty());
+    opalx::run::RunObjects objects;
+    TrackingSetup setup = opalx::run::buildTracking(description, std::move(elements), objects);
+    ASSERT_EQ(setup.beamStops.size(), 1u);
+    EXPECT_EQ(setup.beamStops[0].ekinStop, 2.5e8);
+    EXPECT_EQ(setup.beamStops[0].zStop, 1.0);
+}
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     ippl::initialize(argc, argv);

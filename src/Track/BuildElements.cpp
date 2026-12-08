@@ -30,6 +30,7 @@
 #include "Elements/OpalQuadrupole.h"
 #include "Elements/OpalRBend.h"
 #include "Elements/OpalSBend.h"
+#include "Elements/OpalSingleGap.h"
 #include "Elements/OpalSinusoidalTimeDependence.h"
 #include "Elements/OpalSolenoid.h"
 #include "Elements/OpalSplineTimeDependence.h"
@@ -72,6 +73,7 @@ namespace opalx::run {
                     {"RBEND", {ElementType::RBEND, &OpalRBend::build}},
                     {"RFCAVITY", {ElementType::RFCAVITY, &OpalCavity::build}},
                     {"SBEND", {ElementType::SBEND, &OpalSBend::build}},
+                    {"SINGLEGAP", {ElementType::SINGLEGAP, &OpalSingleGap::build}},
                     {"SOLENOID", {ElementType::SOLENOID, &OpalSolenoid::build}},
                     {"TRAVELINGWAVE", {ElementType::TRAVELINGWAVE, &OpalTravelingWave::build}},
                     {"VARIABLE_RF_CAVITY", {ElementType::ANY, &OpalVariableRFCavity::build}},

@@ -35,11 +35,11 @@ Monitor::Monitor(const std::string& name)
 
 Monitor::~Monitor() {}
 
-void Monitor::applyPlanes(
+size_t Monitor::applyPlanes(
         const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal,
         const StraightPath& path) {
     if (!online_m || lossDs_m == nullptr || pc == nullptr || type_m != CollectionType::SPATIAL) {
-        return;
+        return 0;
     }
 
     // Count on the device first; most calls find no particle at the plane and copy nothing.
@@ -57,7 +57,7 @@ void Monitor::applyPlanes(
             },
             passed);
     if (passed == 0) {
-        return;
+        return 0;
     }
 
     auto hR  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Rview);
@@ -75,7 +75,6 @@ void Monitor::applyPlanes(
     }
     // The start of a drift, StraightPath::start() without start views.
     StraightPath drift;
-    drift.endTime  = path.endTime;
     drift.duration = path.duration;
 
     const bool hasSpin = pc->hasSpin();
@@ -121,6 +120,7 @@ void Monitor::applyPlanes(
             lossDs_m->addParticle(OpalParticle(id, crossingR, crossingP, crossingTime, q, m));
         }
     }
+    return 0;
 }
 
 void Monitor::driftToCorrectPositionAndSave(
@@ -191,12 +191,13 @@ void Monitor::driftToCorrectPositionAndSave(
 }
 
 bool Monitor::applyPlanesOnHost(
-        const track_reference::State& start, track_reference::State& end, const double startTime,
-        const double endTime, const bool record) {
+        const PartData& /*particle*/, const track_reference::Segment& segment,
+        track_reference::State& end, const bool record) {
     if (!record || !online_m || lossDs_m == nullptr || RefPartBunch_m == nullptr) {
         return false;
     }
     const std::shared_ptr<ParticleContainer_t> pc = RefPartBunch_m->getParticleContainer();
+    const track_reference::State& start           = segment.start;
     const double f                                = passedFraction(start.position, end.position);
     if (!pc || f < 0.0) {
         return false;
@@ -205,7 +206,7 @@ bool Monitor::applyPlanesOnHost(
     const Vector_t<double, 3> point    = start.position + f * (end.position - start.position);
     const Vector_t<double, 3> momentum = start.momentum + f * (end.momentum - start.momentum);
     // The arithmetic of StraightPath::timeAt().
-    const double time = endTime - (1.0 - f) * (endTime - startTime);
+    const double time = segment.endTime - (1.0 - f) * (segment.endTime - segment.startTime);
 
     const CoordinateSystemTrafo labToMonitor = misalignment_m * csTrafoGlobal2Local_m;
     const Vector_t<double, 3> labPoint       = labToMonitor.transformFrom(point);

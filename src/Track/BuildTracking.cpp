@@ -208,8 +208,8 @@ namespace opalx::run {
         }
 
         /**
-         * @brief Stop condition of every beam: TRACK ZSTOP and RUN TURNS for the first, BEAM
-         *        ZSTOP or UNTILMAXSTEPS for the others.
+         * @brief Stop condition of every beam: TRACK ZSTOP, RUN TURNS and TRACK EKINSTOP for the
+         *        first, BEAM ZSTOP or UNTILMAXSTEPS for the others.
          */
         std::vector<BeamStop> makeBeamStops(
                 const std::vector<BeamDescription>& beams, const TrackDescription& track) {
@@ -220,6 +220,7 @@ namespace opalx::run {
             }
             if (track.zStopGiven) stops[0].zStop = track.zStop.back();
             if (track.turns) stops[0].turns = static_cast<unsigned long long>(*track.turns);
+            if (track.ekinStop) stops[0].ekinStop = track.ekinStop;
             return stops;
         }
 

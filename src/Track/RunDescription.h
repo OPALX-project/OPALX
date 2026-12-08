@@ -124,6 +124,9 @@ namespace opalx::run {
         /// RUN TURNS: the first beam stops after this many turns on a RING. Not written; it is
         /// in the RUN attributes.
         std::optional<double> turns;
+        /// TRACK EKINSTOP in eV: the first beam stops when the kinetic energy of its reference is
+        /// at or above it.
+        std::optional<double> ekinStop;
         std::string fieldSolverType;  ///< TYPE of the RUN FIELDSOLVER, if found. Not written.
     };
 

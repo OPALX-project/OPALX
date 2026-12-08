@@ -16,6 +16,7 @@
 #include "AbsBeamline/ElementBase.h"
 #include "BuildInfo.h"
 #include "Physics/Physics.h"
+#include "Physics/Units.h"
 #include "Track/DecayChain.h"
 #include "Utilities/OpalException.h"
 #include "changes.h"
@@ -119,6 +120,13 @@ namespace opalx::run {
             }
         }
 
+        // TRACK EKINSTOP: a kinetic energy above 0.
+        if (track.ekinStop && !(std::isfinite(*track.ekinStop) && *track.ekinStop > 0)) {
+            std::ostringstream value;
+            value << *track.ekinStop * Units::eV2GeV;
+            errors.push_back("EKINSTOP = " + value.str() + " GeV is not a number above 0.");
+        }
+
         // Beams, in TRACK BEAMS order.
         const std::vector<std::string>& names = track.beamNames;
         std::vector<const BeamDescription*> beams;
@@ -158,6 +166,19 @@ namespace opalx::run {
                         + "\" has a POLARIZATION, but TRACK TIMEINTEGRATOR = \"RK4\" does not "
                           "transport spin. Use TIMEINTEGRATOR = \"BORIS\".");
             }
+        }
+
+        // A SINGLEGAP acts on the straight drifts of the BORIS schemes.
+        for (const ElementDescription& element : run.line.elements) {
+            if (track.timeIntegrator != "RK4"
+                || element.elementType != ElementBase::getTypeString(ElementType::SINGLEGAP)) {
+                continue;
+            }
+            errors.push_back(
+                    "SINGLEGAP \"" + element.object.name
+                    + "\" cannot be tracked with TRACK TIMEINTEGRATOR = \"RK4\": RK4 has no "
+                      "drifts in which the gap could act. Use TIMEINTEGRATOR = \"BORIS\".");
+            break;
         }
 
         // Decay chains: a beam named as another beam's DAUGHTERBEAM follows the first beam of
@@ -259,8 +280,8 @@ namespace opalx::run {
             }
         }
 
-        // Beam stops (TRACK ZSTOP and RUN TURNS for the first beam, BEAM ZSTOP / UNTILMAXSTEPS for
-        // others).
+        // Beam stops (TRACK ZSTOP, RUN TURNS and TRACK EKINSTOP for the first beam, BEAM ZSTOP /
+        // UNTILMAXSTEPS for others).
         const auto quoted = [&](std::size_t i) {
             return "\"" + names[i] + "\"";
         };
@@ -288,6 +309,12 @@ namespace opalx::run {
                 errors.push_back(
                         "Beam " + quoted(i)
                         + " has both TURNS (from RUN) and UNTILMAXSTEPS; give only one of them.");
+            }
+            if (i == 0 && track.ekinStop && beam.untilMaxSteps) {
+                errors.push_back(
+                        "Beam " + quoted(i)
+                        + " has both EKINSTOP (from TRACK) and UNTILMAXSTEPS; give only one of "
+                          "them.");
             }
         }
 

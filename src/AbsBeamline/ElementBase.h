@@ -42,7 +42,10 @@ namespace opalx::run {
 
 namespace track_reference {
     struct State;
+    struct Segment;
 }  // namespace track_reference
+
+class PartData;
 
 enum class ElementType : unsigned short {
     ANY,
@@ -62,7 +65,8 @@ enum class ElementType : unsigned short {
     SOLENOID,
     CONSTANTEFIELDCAVITY,
     CONSTANTFOCUSING,
-    CYCLOTRONSECTOR
+    CYCLOTRONSECTOR,
+    SINGLEGAP
 };
 
 /// Oriented box: centre, orthonormal axes and half-extents along those axes [m].
@@ -121,11 +125,21 @@ struct StepTime {
  *        ElementBase::applyPlanes().
  */
 struct StraightPath {
+    /// Time at the end of the step, the same for every particle (s).
+    double stepEnd = 0.0;
 
-    double endTime = 0.0;
+    /// The part of the step that follows the segment, in units of each particle's own dt: 1/2
+    /// for the half drift before the kick, 0 for the half drift after it and for an RK4 step.
+    double remaining = 0.0;
 
-    /// Time step units, 1/2 for Boris and 1 for RK4...
+    /// Length of the segment in units of each particle's own dt: 1/2 for a Boris half drift, 1
+    /// for an RK4 step.
     double duration = 0.0;
+
+    /// 0 if the particles' momentum is the one they really have at the start of the segment (the
+    /// half drift before the kick: it is the momentum of the start of the step), 1 if at its end
+    /// (the half drift after the kick, and RK4).
+    double momentumAt = 0.0;
 
     /// Particle starting positions and momenta relative to current R. 
     Kokkos::View<Vector_t<double, 3>*> startR, startP;
@@ -157,9 +171,14 @@ struct StraightPath {
         p0 = p;
     }
 
-    /// @brief Time at the fraction @p f of the segment for a particle with the time step @p dt (s).
+    /**
+     * @brief Time at the fraction @p f of the segment for a particle with the time step @p dt (s).
+     *
+     * A particle emitted in this step at t_b has dt = stepEnd - t_b, so its first half drift
+     * starts at its birth.
+     */
     KOKKOS_INLINE_FUNCTION double timeAt(double f, double dt) const {
-        return endTime - (1.0 - f) * duration * dt;
+        return stepEnd - (remaining + (1.0 - f) * duration) * dt;
     }
 };
 
@@ -412,35 +431,45 @@ public:
     virtual size_t markOutsideAperture(
             const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal);
 
-    /// @brief Whether the element acts when a particle passes a plane; OpalBeamline calls
-    ///        applyPlanes() and applyPlanesOnHost() only then.
+    /**
+     * @brief Whether the element acts when a particle passes a plane; OpalBeamline calls
+     *        applyPlanes() and applyPlanesOnHost() only then.
+     *
+     * The plane is z = 0 of the element's own frame, and a particle passes it toward +z, from
+     * z < 0 to z >= 0 (passedFraction()). OpalBeamline calls the elements in the order in which
+     * the reference particle passes their planes.
+     */
     virtual bool hasPlanes() const { return false; }
 
     /**
      * @brief Act on the particles of @p pc that passed a plane of this element on @p path.
      *
      * Called by OpalBeamline::applyPlanes() only if hasPlanes(). The element may record these
-     * particles and may change their R and P. The default does nothing.
+     * particles, may change their R and P, and may mark them as lost in pc->InvalidMask. The
+     * default does nothing. The Boris schemes call it after each half drift, once the external
+     * fields are added: pc->E and pc->B then hold the fields at the particles in the middle of
+     * the step. RK4 calls it once after the step.
      * @param toLocal Transform from the frame of the particles of @p pc to the element's frame,
      *        for positions and momenta (as in markOutsideAperture()).
+     * @return The local number of particles it newly marked as lost (as in
+     *         markOutsideAperture()).
      */
-    virtual void applyPlanes(
+    virtual size_t applyPlanes(
             const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform& toLocal,
             const StraightPath& path);
 
     /**
-     * @brief Act on one particle, on the host, on the straight segment of path it took from
-     *        @p start to @p end, both in the element's own frame (m and beta gamma).
+     * @brief Act on one particle, on the host, on the straight segment of path @p segment it
+     *        took to @p end, both in the element's own frame (m and beta gamma).
      *
      * The element may record, only if @p record, and may change @p end. What it does to @p end
      * must not depend on @p record. The default does nothing.
-     * @param startTime Time at @p start (s).
-     * @param endTime Time at @p end (s).
+     * @param particle Mass and charge of the particle.
      * @return Whether it changed @p end.
      */
     virtual bool applyPlanesOnHost(
-            const track_reference::State& start, track_reference::State& end, double startTime,
-            double endTime, bool record);
+            const PartData& particle, const track_reference::Segment& segment,
+            track_reference::State& end, bool record);
 
     // Design energy for elements such as RF-cavities
     virtual double getDesignEnergy() const;
@@ -489,6 +518,15 @@ public:
     bool getFlagDeleteOnTransverseExit() const;
 
 protected:
+    /**
+     * @brief The fraction of the straight segment from @p a to @p b (element frame, m) at which it
+     *        passes the plane z = 0 forward, from a_z < 0 to b_z >= 0; -1 if it does not.
+     */
+    KOKKOS_INLINE_FUNCTION static double passedFraction(
+            const Vector_t<double, 3>& a, const Vector_t<double, 3>& b) {
+        return a(2) < 0.0 && b(2) >= 0.0 ? -a(2) / (b(2) - a(2)) : -1.0;
+    }
+
     /// Transverse half-widths max(aperture, reach) [m]; an aperture of 1e5 m or more counts as
     /// none.
     std::pair<double, double> getSupportHalfWidths(double reach) const;

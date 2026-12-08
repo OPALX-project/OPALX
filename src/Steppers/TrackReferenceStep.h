@@ -24,11 +24,32 @@ namespace track_reference {
             const Vector_t<double, 3>& r, const Vector_t<double, 3>& p, double t,
             Vector_t<double, 3>& E, Vector_t<double, 3>& B)>;
 
-    /// Plane callback of a reference step: called for each straight piece of path the particle
-    /// has taken, with the state at its start and at its end (lab frame, m and beta gamma) and
-    /// the times at both (s). It may change @p end.
-    using PlaneEvaluator =
-            std::function<void(const State& start, State& end, double startTime, double endTime)>;
+    /**
+     * @brief The straight segment one reference particle took last, the single-particle
+     *        form of StraightPath.
+     */
+    struct Segment {
+        /// State at its start (m and beta gamma).
+        State start;
+        /// Time at its start (s).
+        double startTime = 0.0;
+        /// Time at its end (s).
+        double endTime = 0.0;
+        /// Electric field at the particle in the middle of the step, in the units the
+        /// FieldEvaluator returns; zero where there is none.
+        Vector_t<double, 3> electricField = Vector_t<double, 3>(0.0);
+        /// Magnetic field at the particle in the middle of the step, in the units the
+        /// FieldEvaluator returns; zero where there is none.
+        Vector_t<double, 3> magneticField = Vector_t<double, 3>(0.0);
+        /// 0 if the particle's momentum is the one it really has at the start of the segment (the
+        /// half drift before the kick), 1 if at its end (the half drift after the kick, and RK4).
+        double momentumAt = 0.0;
+    };
+
+    /// Plane callback of a reference step: called for each straight segment the particle
+    /// has taken, with the segment and the state at its end (lab frame, m and beta gamma). It may
+    /// change @p end.
+    using PlaneEvaluator = std::function<void(const Segment& segment, State& end)>;
 
     /// @throws std::invalid_argument unless dt is finite and nonzero and endTime is finite.
     inline void checkStep(double dt, double endTime) {
@@ -36,12 +57,14 @@ namespace track_reference {
             throw std::invalid_argument("Invalid TRACK reference step duration/time");
     }
 
-    /** Advance a copy by one Boris step. The field callback receives the midpoint (R,P,t) and
-     * returns a material flag. A trial callback must have no output or state side effects. No
-     * energy or section projection is applied.
-     * @param planes If not empty, called after each half push with the piece of path it took:
-     *        from endTime - dt to endTime - dt/2, then, after the kick, to endTime. A change it
-     *        makes to the state after the first half push is what the field and the kick see.
+    /** Advance a copy by one Boris step. The field callback is called once, at the midpoint
+     * (R,P,t) after the first half push, and returns a material flag. A trial callback must have
+     * no output or state side effects. No energy or section projection is applied.
+     * @param planes If not empty, called after each half push with the segment it took and
+     *        the fields the callback returned: from endTime - dt to endTime - dt/2, then, after
+     *        the kick, to endTime. The field is taken at the position before the plane elements
+     *        act; a change they make to the state after the first half push is what the kick
+     *        acts on.
      */
     template <class Field>
     State advance(
@@ -50,20 +73,29 @@ namespace track_reference {
         checkStep(dt, endTime);
         const BorisPusher pusher;
         const double scale = Physics::c * dt;
-        const State before = state;
+        Segment segment;
+        segment.start = state;
         state.position /= scale;
         pusher.push(state.position, state.momentum, dt);
         state.position *= scale;
-        if (planes) planes(before, state, endTime - dt, endTime - 0.5 * dt);
         Vector_t<double, 3> electric(0), magnetic(0);
         state.hitMaterial =
                 field(state.position, state.momentum, endTime - 0.5 * dt, electric, magnetic);
+        segment.startTime     = endTime - dt;
+        segment.endTime       = endTime - 0.5 * dt;
+        segment.electricField = electric;
+        segment.magneticField = magnetic;
+        segment.momentumAt    = 0.0;
+        if (planes) planes(segment, state);
         pusher.kick(state.position, state.momentum, electric, magnetic, dt, mass, charge);
-        const State mid = state;
+        segment.start = state;
         state.position /= scale;
         pusher.push(state.position, state.momentum, dt);
         state.position *= scale;
-        if (planes) planes(mid, state, endTime - 0.5 * dt, endTime);
+        segment.startTime  = endTime - 0.5 * dt;
+        segment.endTime    = endTime;
+        segment.momentumAt = 1.0;
+        if (planes) planes(segment, state);
         return state;
     }
 

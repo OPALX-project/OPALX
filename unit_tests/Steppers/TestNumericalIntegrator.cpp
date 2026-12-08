@@ -1,7 +1,7 @@
 //
 // Tests of the schemes makeNumericalIntegrator() builds: Boris invariants in uniform fields, the
 // stage times of RK4 and BORIS in a time-dependent element field, the orders in a quadrupole and in
-// a position-dependent self field, RK4 in a uniform held self field, the straight pieces of path
+// a position-dependent self field, RK4 in a uniform held self field, the straight segments
 // the schemes hand to the elements with planes, and what a MONITOR records from them. A test
 // double of the space-charge algorithm prescribes the self field; a test that needs an element
 // adds it.
@@ -32,6 +32,7 @@
 #include "Structure/Beam.h"
 #include "Utilities/OpalException.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -95,9 +96,10 @@ namespace {
     };
 
     /**
-     * A thin element with planes. For each applyPlanes() call it keeps the piece of path and, per
-     * particle, the start StraightPath::start() gives and the end, in the frame of the particles;
-     * in its first call it adds kick to P_x of every particle.
+     * A thin element with planes. For each applyPlanes() call it keeps the segment and, per
+     * particle, the start StraightPath::start() gives, the end and the E and B it holds, in the
+     * frame of the particles; in its first call it adds kick to P_x of every particle and marks
+     * particle lose as lost.
      */
     class PlaneElement final : public FramelessElement {
     public:
@@ -105,27 +107,48 @@ namespace {
         struct Call {
             StraightPath path;
             State start, end;
+            /// E (V/m) and B (T) of each particle.
+            State fields;
         };
 
-        PlaneElement() : FramelessElement("PLANE") {}
+        explicit PlaneElement(const std::string& name = "PLANE") : FramelessElement(name) {}
         void initialise(PartBunch_t*) override {}
         void getFieldExtent(double& zBegin, double& zEnd) const override {
             zBegin = 0.0;
             zEnd   = 0.0;
         }
         bool hasPlanes() const override { return planes; }
-        void applyPlanes(
+        size_t applyPlanes(
                 const std::shared_ptr<ParticleContainer_t>& pc, const RigidTransform&,
                 const StraightPath& path) override {
             const size_t n = pc->getLocalNum();
             auto R         = pc->R.getView();
             auto P         = pc->P.getView();
-            calls.push_back({path, startsOf(path, R, P, pc->dt.getView(), n), hostState(R, P, n)});
-            if (calls.size() > 1 || kick == 0.0) return;
-            const double k = kick;
-            Kokkos::parallel_for(
-                    "PlaneElement::kick", n, KOKKOS_LAMBDA(const size_t i) { P(i)(0) += k; });
+            calls.push_back(
+                    {path, startsOf(path, R, P, pc->dt.getView(), n), hostState(R, P, n),
+                     hostState(pc->E.getView(), pc->B.getView(), n)});
+            if (order) order->push_back(getName());
+            if (calls.size() > 1) return 0;
+            if (kick != 0.0) {
+                const double k = kick;
+                Kokkos::parallel_for(
+                        "PlaneElement::kick", n, KOKKOS_LAMBDA(const size_t i) { P(i)(0) += k; });
+                Kokkos::fence();
+            }
+            if (lose >= n) return 0;
+            auto invalid       = pc->InvalidMask.getView();
+            const size_t index = lose;
+            size_t marked      = 0;
+            Kokkos::parallel_reduce(
+                    "PlaneElement::lose", n,
+                    KOKKOS_LAMBDA(const size_t i, size_t& count) {
+                        const bool newlyMarked = i == index && !invalid(i);
+                        invalid(i)             = invalid(i) || newlyMarked;
+                        count += newlyMarked ? 1 : 0;
+                    },
+                    marked);
             Kokkos::fence();
+            return marked;
         }
 
         /// The starts StraightPath::start() gives in a kernel for the first @p n particles,
@@ -158,8 +181,13 @@ namespace {
         std::vector<Call> calls;
         /// Added to P_x of every particle in the first call; 0 leaves the particles alone.
         double kick = 0.0;
+        /// Index of the particle marked as lost in the first call; none if not below the number
+        /// of particles.
+        size_t lose = std::numeric_limits<size_t>::max();
         /// What hasPlanes() returns.
         bool planes = true;
+        /// If set, each call appends the element's name to it.
+        std::vector<std::string>* order = nullptr;
     };
 
     class NumericalIntegratorTest : public ::testing::Test {
@@ -562,8 +590,9 @@ TEST_F(NumericalIntegratorTest, UnknownNameThrows) {
 
 // For a drift the start is r - c duration dt_i beta with each particle's own dt_i and the same
 // momentum; the coefficient and the difference round by a few eps (|r| + c duration dt_i |beta|).
-// A particle at rest starts where it ends. Start views replace both. The times are exact here,
-// since duration and f are powers of two.
+// A particle at rest starts where it ends. Start views replace both. The times after the kick and
+// the times since the momentum are exact here, since duration and f are powers of two; before the
+// kick, the time differs from t_b + f dt_i / 2 by the rounding of the step end.
 TEST_F(NumericalIntegratorTest, StraightPathGivesStartAndTime) {
     State ends = protons;
     ends.push_back({Vector(1e-3, 2e-3, 3e-3), Vector(0.0)});
@@ -592,8 +621,9 @@ TEST_F(NumericalIntegratorTest, StraightPathGivesStartAndTime) {
     Kokkos::deep_copy(dt, hostDt);
 
     StraightPath path;
-    path.endTime  = 3e-9;
-    path.duration = 0.5;
+    path.stepEnd    = 3e-9;
+    path.duration   = 0.5;
+    path.momentumAt = 1.0;
 
     const State drift = PlaneElement::startsOf(path, R, P, dt, n);
     for (size_t i = 0; i < n; ++i) {
@@ -615,14 +645,23 @@ TEST_F(NumericalIntegratorTest, StraightPathGivesStartAndTime) {
     expectSame(PlaneElement::startsOf(path, R, P, dt, n), given);
 
     for (const double step : dts) {
-        EXPECT_EQ(path.timeAt(0.0, step), path.endTime - 0.5 * step);
-        EXPECT_EQ(path.timeAt(0.5, step), path.endTime - 0.25 * step);
-        EXPECT_EQ(path.timeAt(1.0, step), path.endTime);
+        EXPECT_EQ(path.timeAt(0.0, step), path.stepEnd - 0.5 * step);
+        EXPECT_EQ(path.timeAt(0.5, step), path.stepEnd - 0.25 * step);
+        EXPECT_EQ(path.timeAt(1.0, step), path.stepEnd);
+    }
+    // Before the kick: a particle with the time step dt_i started at stepEnd - dt_i.
+    path.remaining  = 0.5;
+    path.momentumAt = 0.0;
+    for (const double step : dts) {
+        const double start = path.stepEnd - step;
+        EXPECT_NEAR(path.timeAt(0.0, step), start, eps * path.stepEnd);
+        EXPECT_NEAR(path.timeAt(0.5, step), start + 0.25 * step, eps * path.stepEnd);
+        EXPECT_NEAR(path.timeAt(1.0, step), start + 0.5 * step, eps * path.stepEnd);
     }
 }
 
 // One step in a self field that kicks. BORIS and BORIS-PRESTEP hand over both half drifts, RK4
-// its whole step with its start state. The start of a Boris piece is recomputed from its end:
+// its whole step with its start state. The start of a Boris segment is recomputed from its end:
 // about ten roundings of eps/2 (|R| + c dt/2 |beta|) on the drift and on its undoing, so 4 eps
 // bounds it; 0.55 eps is measured here.
 TEST_F(NumericalIntegratorTest, PlaneElementsSeeEveryDrift) {
@@ -640,7 +679,9 @@ TEST_F(NumericalIntegratorTest, PlaneElementsSeeEveryDrift) {
         const auto& calls = plane->calls;
         if (name == "RK4") {
             ASSERT_EQ(calls.size(), 1u);
-            EXPECT_EQ(calls[0].path.endTime, t + dt);
+            EXPECT_EQ(calls[0].path.stepEnd, t + dt);
+            EXPECT_EQ(calls[0].path.remaining, 0.0);
+            EXPECT_EQ(calls[0].path.momentumAt, 1.0);
             EXPECT_EQ(calls[0].path.duration, 1.0);
             EXPECT_TRUE(calls[0].path.startR.is_allocated());
             expectSame(calls[0].start, protons);
@@ -648,9 +689,12 @@ TEST_F(NumericalIntegratorTest, PlaneElementsSeeEveryDrift) {
             continue;
         }
         ASSERT_EQ(calls.size(), 2u);
-        EXPECT_EQ(calls[0].path.endTime, t + 0.5 * dt);
-        EXPECT_EQ(calls[1].path.endTime, t + dt);
+        EXPECT_EQ(calls[0].path.remaining, 0.5);
+        EXPECT_EQ(calls[0].path.momentumAt, 0.0);
+        EXPECT_EQ(calls[1].path.remaining, 0.0);
+        EXPECT_EQ(calls[1].path.momentumAt, 1.0);
         for (const auto& call : calls) {
+            EXPECT_EQ(call.path.stepEnd, t + dt);
             EXPECT_EQ(call.path.duration, 0.5);
             EXPECT_FALSE(call.path.startR.is_allocated());
         }
@@ -663,6 +707,39 @@ TEST_F(NumericalIntegratorTest, PlaneElementsSeeEveryDrift) {
             }
         }
         expectSame(calls[1].end, end);
+    }
+}
+
+// Proves that at both plane tests of a Boris step E and B of the particles hold the fields the
+// elements applied in this step: a cavity (E_z depends on the time) and a quadrupole (B depends
+// on the position), at the positions of the first plane test and the middle of the step. The
+// element frames are shifted along z only, so the fields are those of applyOnHost() within the
+// rounding of z.
+TEST_F(NumericalIntegratorTest, PlaneElementsSeeTheFieldsOfTheStep) {
+    const double t = 1.7e-9, dt = 1e-10;
+    placeCavity();
+    placeQuadrupole(10.0);
+    const auto plane = std::make_shared<PlaneElement>();
+    place(plane, 0.0);
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP"}) {
+        SCOPED_TRACE(name);
+        plane->calls.clear();
+        load(protons, dt);
+        bunch_m->setT(t);
+        run(name, SelfField{}, 1);
+        const auto& calls = plane->calls;
+        ASSERT_EQ(calls.size(), 2u);
+        expectSame(calls[1].fields, calls[0].fields);
+        for (size_t i = 0; i < protons.size(); ++i) {
+            Vector E(0.0), B(0.0);
+            beamline_m.applyOnHost(calls[0].end[i][0], t + 0.5 * dt, E, B);
+            EXPECT_NE(E(2), 0.0) << i;
+            for (unsigned d = 0; d < 3; ++d) {
+                EXPECT_NEAR(calls[0].fields[i][0](d), E(d), 4 * eps * norm(E)) << i << " " << d;
+                EXPECT_NEAR(calls[0].fields[i][1](d), B(d), 4 * eps * norm(B)) << i << " " << d;
+            }
+        }
+        EXPECT_NE(calls[0].fields[0][1](1), 0.0);
     }
 }
 
@@ -704,9 +781,9 @@ TEST_F(NumericalIntegratorTest, PlaneElementChangesAreSeenByTheRestOfTheStep) {
 }
 
 // One proton from the origin with P = (0, 0, 1) drifts 1.06 cm in the first half step of
-// dt = 0.1 ns. An element in the middle of that piece lies behind the bunch box at its end but
+// dt = 0.1 ns. An element in the middle of that segment lies behind the bunch box at its end but
 // within c dt/2 = 1.5 cm of it, so it is still called; one 3 cm behind is not.
-TEST_F(NumericalIntegratorTest, PlaneCandidatesCoverThePieceBehindTheBunch) {
+TEST_F(NumericalIntegratorTest, PlaneCandidatesCoverTheSegmentBehindTheBunch) {
     const double t = 1e-9, dt = 1e-10;
     const State start = {{Vector(0.0), Vector(0.0, 0.0, 1.0)}};
     const double end  = 0.5 * Physics::c * dt / std::sqrt(2.0);
@@ -718,7 +795,8 @@ TEST_F(NumericalIntegratorTest, PlaneCandidatesCoverThePieceBehindTheBunch) {
     bunch_m->setT(t);
     run("BORIS", SelfField{}, 1);
     ASSERT_FALSE(near->calls.empty());
-    EXPECT_EQ(near->calls[0].path.endTime, t + 0.5 * dt);
+    EXPECT_EQ(near->calls[0].path.stepEnd, t + dt);
+    EXPECT_EQ(near->calls[0].path.remaining, 0.5);
     EXPECT_TRUE(far->calls.empty());
 }
 
@@ -766,13 +844,87 @@ TEST_F(NumericalIntegratorTest, InactiveContainerGetsNoPlaneCalls) {
     place(plane, 0.0);
     load(protons, 1e-10);
     StraightPath path;
-    path.endTime  = 1e-10;
+    path.stepEnd  = 1e-10;
     path.duration = 0.5;
     beamline_m.applyPlanes(*bunch_m, 0, path);
     EXPECT_EQ(plane->calls.size(), 1u);
     bunch_m->setPcAtSStop(0);
     beamline_m.applyPlanes(*bunch_m, 0, path);
     EXPECT_EQ(plane->calls.size(), 1u);
+}
+
+// Two plane elements, one nearer than the other along the reference's momentum, are called
+// nearer first, whether the line lists it first or second.
+TEST_F(NumericalIntegratorTest, PlaneElementsAreCalledInTheOrderTheyArePassed) {
+    load(protons, 1e-10);
+    pc().setRefPartR(Vector(0.0));
+    pc().setRefPartP(Vector(0.0, 0.0, 1.0));
+    StraightPath path;
+    path.stepEnd  = 1e-10;
+    path.duration = 0.5;
+    for (const bool nearFirst : {false, true}) {
+        SCOPED_TRACE(nearFirst);
+        // The line sorts elements at the same position by name, so "A" is the first in it.
+        const auto near = std::make_shared<PlaneElement>(nearFirst ? "A" : "B");
+        const auto far  = std::make_shared<PlaneElement>(nearFirst ? "B" : "A");
+        near->setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector(0.0, 0.0, 3e-3), Quaternion()));
+        far->setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector(0.0, 0.0, 6e-3), Quaternion()));
+        std::vector<std::string> order;
+        OpalBeamline beamline;
+        for (const auto& element : nearFirst ? std::vector{near, far} : std::vector{far, near}) {
+            element->fixPosition();
+            element->order = &order;
+            beamline.addElement(element, *bunch_m);
+        }
+        beamline.placeElements();
+        beamline.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
+        EXPECT_EQ(beamline.applyPlanes(*bunch_m, 0, path), 0u);
+        EXPECT_EQ(order, (std::vector<std::string>{near->getName(), far->getName()}));
+    }
+}
+
+// A plane element marks particle 1 as lost in its first call: after one step of each scheme
+// that particle is deleted and the other three are kept.
+TEST_F(NumericalIntegratorTest, ParticleMarkedByAPlaneElementIsDeleted) {
+    const auto plane = std::make_shared<PlaneElement>();
+    plane->lose      = 1;
+    place(plane, 0.0);
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+        SCOPED_TRACE(name);
+        SetUp();  // a fresh bunch with all particles
+        plane->calls.clear();
+        load(protons, 1e-10);
+        std::vector<int64_t> kept = ids();
+        kept.erase(kept.begin() + 1);
+        run(name, SelfField{}, 1);
+        EXPECT_FALSE(plane->calls.empty());
+        EXPECT_EQ(pc().getTotalNum(), protons.size() - 1);
+        std::vector<int64_t> left = ids();
+        std::sort(left.begin(), left.end());
+        std::sort(kept.begin(), kept.end());
+        EXPECT_EQ(left, kept);
+    }
+}
+
+// A plane element that marks nothing deletes nothing: the step keeps every particle and gives
+// the R and P of the same step with the element switched off, bit for bit.
+TEST_F(NumericalIntegratorTest, PlaneElementThatMarksNothingDeletesNothing) {
+    const auto plane = std::make_shared<PlaneElement>();
+    place(plane, 0.0);
+    for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+        SCOPED_TRACE(name);
+        plane->planes = false;
+        load(protons, 1e-10);
+        const std::vector<int64_t> before = ids();
+        const State without               = run(name, SelfField{}, 1).back();
+        plane->planes                     = true;
+        plane->calls.clear();
+        load(protons, 1e-10);
+        const State with = run(name, SelfField{}, 1).back();
+        EXPECT_FALSE(plane->calls.empty());
+        EXPECT_EQ(ids(), before);
+        expectSame(with, without);
+    }
 }
 
 // A uniform self field kicks between the two half drifts. Particle 0 passes the plane of a

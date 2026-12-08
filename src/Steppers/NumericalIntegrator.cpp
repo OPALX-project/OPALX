@@ -13,6 +13,7 @@
 #include "Steppers/RungeKuttaIntegrator.h"
 #include "Utilities/OpalException.h"
 
+#include <functional>
 #include <tuple>
 #include <utility>
 
@@ -87,14 +88,25 @@ void NumericalIntegrator::applyPlanes(
         const std::vector<
                 std::pair<Kokkos::View<Vector_t<double, 3>*>, Kokkos::View<Vector_t<double, 3>*>>>&
                 starts) {
+    // A line without elements with planes costs nothing, not even the sum over the ranks below.
+    if (!context_m.beamline.hasPlanes()) return;
     IpplTimings::startTimer(planesTimer_m);
     PartBunch_t& bunch = context_m.bunch;
     StraightPath path;
-    path.endTime  = bunch.getT() + endFraction * bunch.getdT();
-    path.duration = duration;
+    path.stepEnd       = bunch.getT() + bunch.getdT();
+    path.remaining     = 1.0 - endFraction;
+    path.duration      = duration;
+    path.momentumAt    = endFraction < 1.0 ? 0.0 : 1.0;
+    size_t localMarked = 0;
     for (size_t ci = 0; ci < bunch.getNumParticleContainers(); ++ci) {
         if (!starts.empty()) std::tie(path.startR, path.startP) = starts[ci];
-        context_m.beamline.applyPlanes(bunch, ci, path);
+        localMarked += context_m.beamline.applyPlanes(bunch, ci, path);
+    }
+    size_t marked = 0;
+    ippl::Comm->allreduce(localMarked, marked, 1, std::plus<size_t>());
+    if (marked > 0) {
+        Inform m("NumericalIntegrator::applyPlanes");
+        bunch.deleteInvalidParticles(true, m, "elements with planes");
     }
     IpplTimings::stopTimer(planesTimer_m);
 }

@@ -74,7 +74,14 @@ track_reference::State RungeKutta4::advanceReference(
         state.momentum  = start.momentum + h * (last ? sum.dP : k.dP);
     }
     state.hitMaterial = hit;
-    if (planes) planes(start, state, endTime - dt, endTime);
+    if (planes) {
+        track_reference::Segment segment;
+        segment.start      = start;
+        segment.startTime  = endTime - dt;
+        segment.endTime    = endTime;
+        segment.momentumAt = 1.0;
+        planes(segment, state);
+    }
     return state;
 }
 

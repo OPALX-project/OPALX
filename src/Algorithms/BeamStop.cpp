@@ -1,6 +1,7 @@
 //
 // Class BeamStops
-//   The stop rules of a run: DT segment switch, ZSTOP planes, TURNS and the end of the run.
+//   The stop rules of a run: DT segment switch, ZSTOP planes, TURNS, EKINSTOP and the end of the
+//   run.
 //
 // Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
 // All rights reserved
@@ -20,6 +21,7 @@
 #include "Algorithms/StepSizeConfig.h"
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
+#include "Physics/Units.h"
 #include "Utilities/Util.h"
 
 #include <functional>
@@ -37,6 +39,10 @@ void BeamStops::announce(std::size_t nContainers) {
         if (stop.turns) {
             *gmsg << level1 << "* Beam " << i << " stops after TURNS = " << *stop.turns
                   << " forward passes of its reference through its launch plane." << endl;
+        }
+        if (stop.ekinStop) {
+            *gmsg << level1 << "* Beam " << i << " stops when the kinetic energy of its reference "
+                  << "reaches EKINSTOP = " << *stop.ekinStop * Units::eV2MeV << " MeV." << endl;
         }
         if (!stop.zStop && !stop.turns && stop.untilMaxSteps) {
             *gmsg << level1 << "* Beam " << i << " is tracked until MAXSTEPS." << endl;
@@ -90,7 +96,8 @@ BeamStops::StopRules BeamStops::applyStopRules(
     }
     const bool beamsDone = beam_stop::runFinished(stops_m);
     if (beamsDone) {
-        *gmsg << level1 << "* Every beam with a ZSTOP or TURNS is done; the run ends." << endl;
+        *gmsg << level1 << "* Every beam with a ZSTOP, TURNS or EKINSTOP is done; the run ends."
+              << endl;
     }
     stop.runFinished = referenceHit || beamsDone;
     return stop;
@@ -109,6 +116,17 @@ void BeamStops::updateBeamStops(PartBunch_t& bunch) {
             *gmsg << level1 << "* Beam " << i << ": its reference completed TURNS = " << *stop.turns
                   << " at t = " << Util::getTimeString(bunch.getT()) << "; it is no longer tracked."
                   << endl;
+            continue;
+        }
+        // The reference is the same on every rank.
+        if (stop.ekinStop && counted
+            && kineticEnergy(*counted, "BeamStops::updateBeamStops") >= *stop.ekinStop) {
+            stop.done = true;
+            bunch.setPcAtSStop(i);
+            *gmsg << level1 << "* Beam " << i
+                  << ": its reference reached EKINSTOP = " << *stop.ekinStop * Units::eV2MeV
+                  << " MeV at t = " << Util::getTimeString(bunch.getT())
+                  << "; it is no longer tracked." << endl;
             continue;
         }
         if (!stop.planeSet) continue;
@@ -132,12 +150,23 @@ void BeamStops::updateBeamStops(PartBunch_t& bunch) {
     }
 }
 
-void BeamStops::reportUnfinishedTurns(const PartBunch_t& bunch) const {
+void BeamStops::reportUnfinishedStops(const PartBunch_t& bunch) const {
     for (size_t i = 0; i < stops_m.size(); ++i) {
         const BeamStop& stop = stops_m[i];
         const auto pc        = bunch.getParticleContainer(i);
-        if (!stop.turns || stop.done || !pc) continue;
-        *gmsg << level1 << "* Beam " << i << ": tracking ended after " << pc->getTurns() << " of "
-              << *stop.turns << " TURNS." << endl;
+        if (stop.done || !pc) continue;
+        if (stop.turns) {
+            *gmsg << level1 << "* Beam " << i << ": tracking ended after " << pc->getTurns()
+                  << " of " << *stop.turns << " TURNS." << endl;
+        }
+        if (stop.ekinStop) {
+            *gmsg << level1 << "* Beam " << i << ": tracking ended at a kinetic energy of "
+                  << kineticEnergy(*pc, "BeamStops::reportUnfinishedStops") * Units::eV2MeV
+                  << " MeV of EKINSTOP = " << *stop.ekinStop * Units::eV2MeV << " MeV." << endl;
+        }
     }
+}
+
+double BeamStops::kineticEnergy(const ParticleContainer_t& pc, const std::string& where) {
+    return Util::getKineticEnergy(pc.getRefPartP(), pc.requireReference(where).getM());
 }

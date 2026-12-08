@@ -45,7 +45,8 @@ public:
 
     /// The stages of advanceStage() on the host, at the times endTime - dt + c_i dt; a stage in
     /// material marks the step. RK4 has no drifts: @p planes is called once, after the last
-    /// stage, with the straight line from the start state to the end state.
+    /// stage, with the straight line from the start state to the end state, zero fields and
+    /// momentumAt 1.
     track_reference::State advanceReference(
             const track_reference::State& start, double dt, double endTime, double mass,
             double charge, const track_reference::FieldEvaluator& field,

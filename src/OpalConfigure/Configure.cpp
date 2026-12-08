@@ -81,6 +81,7 @@
 #include "Elements/OpalQuadrupole.h"
 #include "Elements/OpalRBend.h"
 #include "Elements/OpalSBend.h"
+#include "Elements/OpalSingleGap.h"
 #include "Elements/OpalSinusoidalTimeDependence.h"
 #include "Elements/OpalSolenoid.h"
 #include "Elements/OpalSplineTimeDependence.h"
@@ -160,6 +161,7 @@ namespace {
         opal->addKeyword<OpalQuadrupole>();
         opal->addKeyword<OpalRBend>();
         opal->addKeyword<OpalSBend>();
+        opal->addKeyword<OpalSingleGap>();
         opal->addKeyword<OpalFieldmapElement>();
         opal->addKeyword<OpalSolenoid>();
         opal->addKeyword<Line>();

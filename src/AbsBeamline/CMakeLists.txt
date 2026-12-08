@@ -24,6 +24,7 @@ set(_SRCS
     Solenoid.cpp
     TravelingWave.cpp
     RBend.cpp
+    SingleGap.cpp
     VariableRFCavity.cpp
     SBend.cpp
 )
@@ -49,6 +50,7 @@ set(_HDRS
     Solenoid.h
     RBend.h
     SBend.h
+    SingleGap.h
     VariableRFCavity.h
     MultipoleTConfig.h
 )

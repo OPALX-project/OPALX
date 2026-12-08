@@ -9,9 +9,12 @@
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
 #include "Structure/Beam.h"
+#include "Utilities/Util.h"
 
 #include <cmath>
 #include <memory>
+#include <sstream>
+#include <string>
 #include <vector>
 
 extern Inform* gmsg;
@@ -69,6 +72,13 @@ namespace {
                 stepSizes.push_back(dt, sStop, 100);
             stepSizes.resetIterator();
             return stepSizes;
+        }
+
+        /// The kinetic energy (eV) of the reference of the first beam of @p bunch at beta gamma
+        /// @p p.
+        static double kineticEnergy(const PartBunch_t& bunch, const double p) {
+            const double mass = bunch.getParticleContainer(0)->getReference()->getM();
+            return Util::getKineticEnergy(Vector({0.0, 0.0, p}), mass);
         }
 
         static constexpr double dt = 1.0e-10;
@@ -191,6 +201,95 @@ namespace {
         EXPECT_TRUE(zStopStops.stops()[0].done);
         EXPECT_TRUE(zStopStops.stops()[0].planeSet);
         EXPECT_EQ(zStopFirst->getParticleContainer(0)->getTurns(), 0u);
+    }
+
+    // A beam whose only stop is EKINSTOP ends the run once it is done.
+    TEST_F(BeamStopTest, RunEndsWhenEveryEkinStopBeamIsDone) {
+        BeamStop primary;
+        primary.ekinStop = 1.0e9;
+        EXPECT_FALSE(beam_stop::runFinished({primary, BeamStop{}}));
+        primary.done = true;
+        EXPECT_TRUE(beam_stop::runFinished({primary, BeamStop{}}));
+    }
+
+    // The beam is done once the kinetic energy of its reference is at or above EKINSTOP.
+    TEST_F(BeamStopTest, BeamIsDoneWhenItsReferenceReachedEkinStop) {
+        auto bunch               = movingBunch({0.0}, 0.0);
+        auto pc                  = bunch->getParticleContainer(0);
+        const StepSizeConfig dts = schedule({10.0});
+        BeamStop stop;
+        stop.ekinStop = kineticEnergy(*bunch, 1.0);
+        BeamStops stops({stop});
+
+        pc->setRefPartP(Vector({0.0, 0.0, 0.999}));
+        EXPECT_FALSE(stops.applyStopRules(*bunch, dts, false).runFinished);
+        EXPECT_FALSE(stops.stops()[0].done);
+        EXPECT_TRUE(bunch->isPcActive(0));
+
+        pc->setRefPartP(Vector({0.0, 0.0, 1.0}));
+        EXPECT_TRUE(stops.applyStopRules(*bunch, dts, false).runFinished);
+        EXPECT_TRUE(stops.stops()[0].done);
+        EXPECT_TRUE(bunch->pcAtSStop(0));
+        EXPECT_FALSE(bunch->isPcActive(0));
+    }
+
+    // With ZSTOP and EKINSTOP, whichever is reached first ends the beam.
+    TEST_F(BeamStopTest, ZStopOrEkinStopWhicheverComesFirst) {
+        const StepSizeConfig dts = schedule({10.0});
+
+        // The energy is reached far before ZSTOP.
+        auto energyFirst = movingBunch({0.0}, 0.0);
+        BeamStop stop;
+        stop.zStop    = 1.0;
+        stop.ekinStop = kineticEnergy(*energyFirst, 1.0);
+        BeamStops energyStops({stop});
+        EXPECT_TRUE(energyStops.applyStopRules(*energyFirst, dts, false).runFinished);
+        EXPECT_TRUE(energyStops.stops()[0].done);
+        EXPECT_FALSE(energyStops.stops()[0].planeSet);
+
+        // Every particle passes ZSTOP before the energy is reached.
+        auto zStopFirst = movingBunch({1.05}, 1.0);
+        stop.ekinStop   = kineticEnergy(*zStopFirst, 2.0);
+        BeamStops zStopStops({stop});
+        EXPECT_TRUE(zStopStops.applyStopRules(*zStopFirst, dts, false).runFinished);
+        EXPECT_TRUE(zStopStops.stops()[0].done);
+        EXPECT_TRUE(zStopStops.stops()[0].planeSet);
+    }
+
+    // A beam that is not done says how many of its TURNS it made and which kinetic energy its
+    // reference reached of its EKINSTOP; a done beam says nothing.
+    TEST_F(BeamStopTest, UnfinishedStopsAreReported) {
+        auto bunch = movingBunch({0.0}, 0.0);
+        BeamStop stop;
+        stop.turns    = 3;
+        stop.ekinStop = 2.0e9;
+        BeamStops stops({stop});
+
+        std::ostringstream output;
+        Inform log("", output, INFORM_ALL_NODES);
+        log.setOutputLevel(1);
+        Inform* const quiet = gmsg;
+        gmsg                = &log;
+        stops.reportUnfinishedStops(*bunch);
+        gmsg                     = quiet;
+        const std::string text   = output.str();
+        const std::string energy = "tracking ended at a kinetic energy of ";
+        ASSERT_NE(text.find(energy), std::string::npos) << text;
+        EXPECT_NEAR(
+                std::stod(text.substr(text.find(energy) + energy.size())),
+                kineticEnergy(*bunch, 1.0) * 1e-6, 1e-5 * kineticEnergy(*bunch, 1.0) * 1e-6);
+        EXPECT_NE(text.find(" MeV of EKINSTOP = 2000 MeV."), std::string::npos) << text;
+        EXPECT_NE(text.find("tracking ended after 0 of 3 TURNS."), std::string::npos) << text;
+
+        BeamStop done = stop;
+        done.done     = true;
+        std::ostringstream none;
+        Inform silent("", none, INFORM_ALL_NODES);
+        silent.setOutputLevel(1);
+        gmsg = &silent;
+        BeamStops({done}).reportUnfinishedStops(*bunch);
+        gmsg = quiet;
+        EXPECT_EQ(none.str(), "");
     }
 
     TEST_F(BeamStopTest, AnnounceKeepsOneStopPerContainer) {

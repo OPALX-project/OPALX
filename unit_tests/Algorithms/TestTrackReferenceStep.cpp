@@ -26,9 +26,9 @@ using Vector = Vector_t<double, 3>;
 
 namespace {
     /// The arguments of one call of a plane callback.
-    struct Piece {
-        State start, end;
-        double startTime, endTime;
+    struct PlaneCall {
+        track_reference::Segment segment;
+        State end;
     };
 
 }  // namespace
@@ -105,36 +105,73 @@ TEST_F(TrackReferenceStepTest, PlanesSeeEachHalfPush) {
         b(1) = 0.8;
         return false;
     };
-    std::vector<Piece> pieces;
+    std::vector<PlaneCall> calls;
     const auto end = track_reference::advance(
             start, dt, time, mass, 1, field,
-            [&](const State& from, State& to, double startTime, double endTime) {
-                pieces.push_back({from, to, startTime, endTime});
+            [&](const track_reference::Segment& segment, State& to) {
+                calls.push_back({segment, to});
             });
-    ASSERT_EQ(pieces.size(), 2u);
-    EXPECT_EQ(pieces[0].startTime, time - dt);
-    EXPECT_EQ(pieces[0].endTime, time - 0.5 * dt);
-    EXPECT_EQ(pieces[1].startTime, time - 0.5 * dt);
-    EXPECT_EQ(pieces[1].endTime, time);
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_EQ(calls[0].segment.startTime, time - dt);
+    EXPECT_EQ(calls[0].segment.endTime, time - 0.5 * dt);
+    EXPECT_EQ(calls[1].segment.startTime, time - 0.5 * dt);
+    EXPECT_EQ(calls[1].segment.endTime, time);
     for (unsigned d = 0; d < 3; ++d) {
-        EXPECT_EQ(pieces[0].start.position(d), start.position(d));
-        EXPECT_EQ(pieces[0].end.position(d), pieces[1].start.position(d));
-        EXPECT_EQ(pieces[1].end.position(d), end.position(d));
-        EXPECT_EQ(pieces[1].end.momentum(d), end.momentum(d));
+        EXPECT_EQ(calls[0].segment.start.position(d), start.position(d));
+        EXPECT_EQ(calls[0].end.position(d), calls[1].segment.start.position(d));
+        EXPECT_EQ(calls[1].end.position(d), end.position(d));
+        EXPECT_EQ(calls[1].end.momentum(d), end.momentum(d));
     }
-    // Each piece is a drift over half the step; the kick lies between them.
-    for (const Piece& piece : pieces) {
-        const Vector& p = piece.start.momentum;
+    // Each segment is a drift over half the step; the kick lies between them.
+    for (const PlaneCall& call : calls) {
+        const Vector& p = call.segment.start.momentum;
         for (unsigned d = 0; d < 3; ++d) {
-            EXPECT_EQ(piece.end.momentum(d), p(d));
+            EXPECT_EQ(call.end.momentum(d), p(d));
             EXPECT_NEAR(
-                    piece.end.position(d),
-                    piece.start.position(d)
+                    call.end.position(d),
+                    call.segment.start.position(d)
                             + 0.5 * Physics::c * dt * p(d) / std::sqrt(1 + dot(p, p)),
                     2e-16);
         }
     }
-    EXPECT_NE(pieces[0].end.momentum(0), pieces[1].start.momentum(0));
+    EXPECT_NE(calls[0].end.momentum(0), calls[1].segment.start.momentum(0));
+}
+
+// Proves that the field is taken once per step, before the first plane call, and that both plane
+// calls get that E and B, momentumAt 0 then 1.
+TEST_F(TrackReferenceStepTest, PlanesGetTheFieldOfTheStep) {
+    const State start{Vector(0.2, -0.1, 0.3), Vector(0.3, 0.4, 1.2)};
+    const double mass = 9.382720813e8, dt = 1e-10, time = 2e-9;
+    // A field that depends on the position, so a call at another point would give other values.
+    int fieldCalls = 0;
+    Vector fieldE(0), fieldB(0);
+    const auto field = [&](const Vector& r, const Vector&, double, Vector& e, Vector& b) {
+        ++fieldCalls;
+        e      = Vector(1e7 * r(0), 2e6, -3e6 * r(2));
+        b      = Vector(0.1, 0.8 * r(1), 0.3);
+        fieldE = e;
+        fieldB = b;
+        return false;
+    };
+    std::vector<PlaneCall> calls;
+    std::vector<int> fieldCallsBefore;
+    track_reference::advance(
+            start, dt, time, mass, 1, field,
+            [&](const track_reference::Segment& segment, State& to) {
+                fieldCallsBefore.push_back(fieldCalls);
+                calls.push_back({segment, to});
+            });
+    EXPECT_EQ(fieldCalls, 1);
+    EXPECT_EQ(fieldCallsBefore, (std::vector<int>{1, 1}));
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_EQ(calls[0].segment.momentumAt, 0.0);
+    EXPECT_EQ(calls[1].segment.momentumAt, 1.0);
+    for (const PlaneCall& call : calls) {
+        for (unsigned d = 0; d < 3; ++d) {
+            EXPECT_EQ(call.segment.electricField(d), fieldE(d)) << d;
+            EXPECT_EQ(call.segment.magneticField(d), fieldB(d)) << d;
+        }
+    }
 }
 
 TEST_F(TrackReferenceStepTest, PlanesCanChangeTheStateBetweenTheHalfPushes) {
@@ -149,23 +186,24 @@ TEST_F(TrackReferenceStepTest, PlanesCanChangeTheStateBetweenTheHalfPushes) {
         return false;
     };
     const auto end = track_reference::advance(
-            start, dt, time, mass, 1, field, [&](const State&, State& to, double, double endTime) {
-                if (endTime == time - 0.5 * dt) to.momentum += change;
+            start, dt, time, mass, 1, field,
+            [&](const track_reference::Segment& segment, State& to) {
+                if (segment.endTime == time - 0.5 * dt) to.momentum += change;
             });
 
-    // The same step by hand: half push, the change, the kick in the field at the changed state,
-    // half push.
+    // The same step by hand: half push, the field at the state before the change, the change,
+    // the kick of the changed momentum, half push.
     const BorisPusher pusher;
     const double scale = Physics::c * dt;
     State byHand       = start;
     byHand.position /= scale;
     pusher.push(byHand.position, byHand.momentum, dt);
     byHand.position *= scale;
-    byHand.momentum += change;
     for (unsigned d = 0; d < 3; ++d)
         EXPECT_EQ(seen(d), byHand.momentum(d));
     Vector electric(0), magnetic(0);
     field(byHand.position, byHand.momentum, time - 0.5 * dt, electric, magnetic);
+    byHand.momentum += change;
     pusher.kick(byHand.position, byHand.momentum, electric, magnetic, dt, mass, 1);
     byHand.position /= scale;
     pusher.push(byHand.position, byHand.momentum, dt);
@@ -197,7 +235,7 @@ TEST_F(TrackReferenceStepTest, BeamlineTrialsDoNotWriteMonitors) {
         return track_reference::advance(
                 start, 1e-10, 1e-10, reference.getM(), reference.getQ(),
                 track_reference::beamlineFields(lattice),
-                track_reference::beamlinePlanes(lattice, record));
+                track_reference::beamlinePlanes(lattice, reference, record));
     };
 
     const auto trial = step(false);

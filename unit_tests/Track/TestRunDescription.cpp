@@ -197,6 +197,18 @@ TEST_F(RunDescriptionTest, TimeIntegratorOfTheTrack) {
     EXPECT_THROW(track.findAttribute("TIMEINTEGRATOR")->parse(statement, true), ParseError);
 }
 
+// TRACK EKINSTOP is stored in eV and written only when it is given.
+TEST_F(RunDescriptionTest, EkinStopOfTheTrack) {
+    run(common + trackAndRun + R"(
+        TRACK, LINE = L1, BEAM = B1, MAXSTEPS = 5, DT = 1e-12, ZSTOP = 1, EKINSTOP = 0.25;
+        RUN, METHOD = "PARALLEL", FIELDSOLVER = FS1;
+        ENDTRACK;
+    )");
+    const std::string first = section(dump(1), "track"), second = section(dump(2), "track");
+    EXPECT_EQ(first.find("ekinStop"), std::string::npos) << first;
+    EXPECT_NE(second.find("ekinStop = 250000000\n"), std::string::npos) << second;
+}
+
 TEST_F(RunDescriptionTest, FieldDumpsExecutedBeforeTheRun) {
     const std::string fieldDump = R"(
         DUMPEMFIELDS, FILE_NAME = "fields.dat", X_START = 0, DX = 0.1, X_STEPS = 2, Y_START = 0,
