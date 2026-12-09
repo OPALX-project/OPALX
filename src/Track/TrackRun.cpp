@@ -20,8 +20,8 @@
 #include "Algorithms/ParallelTracker.h"
 #include "Attributes/Attributes.h"
 #include "Track/BuildElements.h"
+#include "Track/BuildRunDescription.h"
 #include "Track/BuildTracking.h"
-#include "Track/FreezeRun.h"
 #include "Track/RunDescriptionWriter.h"
 #include "Track/TrackCmd.h"
 #include "Track/ValidateRun.h"
@@ -75,10 +75,11 @@ TrackRun::~TrackRun() {}
 
 void TrackRun::execute() {
     // Parser timer is stopped during RUN
-    static IpplTimings::TimerRef parseTimer  = IpplTimings::getTimer("Parse input");
-    static IpplTimings::TimerRef freezeTimer = IpplTimings::getTimer("Run: freeze, check");
+    static IpplTimings::TimerRef parseTimer = IpplTimings::getTimer("Parse input");
+    static IpplTimings::TimerRef buildRunDescriptionTimer =
+            IpplTimings::getTimer("Run: build run description, check");
     IpplTimings::stopTimer(parseTimer);
-    IpplTimings::startTimer(freezeTimer);
+    IpplTimings::startTimer(buildRunDescriptionTimer);
 
     const opalx::run::TrackDescription* track = TrackCmd::openTrack();
     if (track == nullptr) {
@@ -89,8 +90,8 @@ void TrackRun::execute() {
 
     // build run description
     opalx::run::RunDescription description =
-            opalx::run::freeze(*this, *track, ++opal->numberOfRuns);
-    
+            opalx::run::buildRunDescription(*this, *track, ++opal->numberOfRuns);
+
     // validate parsed description
     std::vector<std::string> errors = opalx::run::validate(description);
 
@@ -116,11 +117,11 @@ void TrackRun::execute() {
 
     // --check run ends here
     if (opal->checkOnly) {
-        IpplTimings::stopTimer(freezeTimer);
+        IpplTimings::stopTimer(buildRunDescriptionTimer);
         IpplTimings::startTimer(parseTimer);
         return;
     }
-    IpplTimings::stopTimer(freezeTimer);
+    IpplTimings::stopTimer(buildRunDescriptionTimer);
 
     IpplTimings::TimerRef tearDownTimer;
     {

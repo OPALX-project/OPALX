@@ -1,6 +1,6 @@
 //
 // End-to-end test of ParallelTracker: a RUN of four particles through a drift, built as RUN
-// builds it (freeze, validate, buildElements, buildTracking), then tracked.
+// builds it (buildRunDescription, validate, buildElements, buildTracking), then tracked.
 //
 // Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
 // All rights reserved
@@ -30,8 +30,8 @@
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
 #include "Track/BuildElements.h"
+#include "Track/BuildRunDescription.h"
 #include "Track/BuildTracking.h"
-#include "Track/FreezeRun.h"
 #include "Track/TrackRun.h"
 #include "Track/ValidateRun.h"
 #include "Utility/Inform.h"
@@ -107,7 +107,7 @@ namespace {
             TrackRun runCommand;
             Attributes::setPredefinedString(*runCommand.findAttribute("METHOD"), "PARALLEL");
             Attributes::setString(*runCommand.findAttribute("FIELDSOLVER"), "FS1");
-            return opalx::run::freeze(runCommand, track, 1);
+            return opalx::run::buildRunDescription(runCommand, track, 1);
         }
 
         /// Build the RUN and track it. Returns the setup's beam stops.

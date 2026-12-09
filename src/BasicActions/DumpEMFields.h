@@ -31,9 +31,9 @@
  * The cylindrical grid is centred on CYL_ORIGIN_X/Y/Z; y is vertical and phi is measured in the
  * x-z plane from +x towards +z.
  *
- * execute() checks the grid and registers the request. freeze() copies the registered requests
- * into the description of each later RUN, and the tracker writes them with writeEMFieldDumps()
- * when tracking starts.
+ * execute() checks the grid and registers the request. buildRunDescription() copies the registered
+ * requests into the description of each later RUN, and the tracker writes them with
+ * writeEMFieldDumps() when tracking starts.
  */
 class DumpEMFields : public Action {
 public:

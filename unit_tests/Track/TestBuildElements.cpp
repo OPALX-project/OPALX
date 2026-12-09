@@ -26,7 +26,7 @@
 #include "OpalConfigure/Configure.h"
 #include "Physics/Physics.h"
 #include "Track/BuildElements.h"
-#include "Track/FreezeRun.h"
+#include "Track/BuildRunDescription.h"
 #include "Utilities/GeneralOpalException.h"
 #include "Utilities/OpalException.h"
 #include "Utility/Inform.h"

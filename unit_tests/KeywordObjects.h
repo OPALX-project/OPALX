@@ -16,7 +16,7 @@
 #include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
 #include "Track/BuildElements.h"
-#include "Track/FreezeRun.h"
+#include "Track/BuildRunDescription.h"
 #include "Track/ObjectValues.h"
 
 namespace opalx::test {

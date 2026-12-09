@@ -67,8 +67,8 @@ namespace opalx::run {
      *     the apertures checked against the reach
      *     and the element grid built.
      *
-     * @param description What freeze() read for this RUN, checked by validate(); it names a
-     *        FIELDSOLVER.
+     * @param description What buildRunDescription() read for this RUN, checked by validate(); it
+     *        names a FIELDSOLVER.
      * @param elements The elements buildElements() made for the tracked line.
      * @param objects Receives the bunch, the solver, the data sink and the phase-space files;
      *        it must outlive the tracker.

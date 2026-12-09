@@ -191,7 +191,8 @@ namespace opalx::run {
     /**
      * @brief Everything one RUN command tracks with, as plain values.
      *
-     * Filled by freeze() when RUN executes. It holds no pointers into the parsed objects.
+     * Filled by buildRunDescription() when RUN executes. It holds no pointers into the parsed
+     * objects.
      */
     struct RunDescription {
         RunContext context;

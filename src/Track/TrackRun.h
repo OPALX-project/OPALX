@@ -28,7 +28,7 @@ public:
     virtual ~TrackRun();
 
     /**
-     * @brief Run freeze(), validate() and buildElements(); with --check write the run
+     * @brief Run buildRunDescription(), validate() and buildElements(); with --check write the run
      *        description and stop, else build the tracking setup and track.
      * @throws OpalException with every input error of the RUN, before anything is allocated.
      */

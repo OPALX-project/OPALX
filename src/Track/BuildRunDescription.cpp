@@ -1,10 +1,10 @@
 //
-// freeze(): copy the values one RUN command tracks with out of the parsed objects.
+// buildRunDescription(): copy the values one RUN command tracks with out of the parsed objects.
 //
 // Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
 // All rights reserved
 //
-#include "Track/FreezeRun.h"
+#include "Track/BuildRunDescription.h"
 
 #include <algorithm>
 #include <exception>
@@ -259,7 +259,8 @@ namespace opalx::run {
         return description;
     }
 
-    RunDescription freeze(const Object& runCommand, const TrackDescription& track, int runIndex) {
+    RunDescription buildRunDescription(
+            const Object& runCommand, const TrackDescription& track, int runIndex) {
         RunDescription run;
         OpalData* opal = OpalData::getInstance();
 

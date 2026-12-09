@@ -1,11 +1,11 @@
 //
-// freeze(): copy the values one RUN command tracks with out of the parsed objects.
+// buildRunDescription(): copy the values one RUN command tracks with out of the parsed objects.
 //
 // Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
 // All rights reserved
 //
-#ifndef OPALX_FREEZE_RUN_H
-#define OPALX_FREEZE_RUN_H
+#ifndef OPALX_BUILD_RUN_DESCRIPTION_H
+#define OPALX_BUILD_RUN_DESCRIPTION_H
 
 #include "Track/RunDescription.h"
 
@@ -28,7 +28,8 @@ namespace opalx::run {
      * @param runIndex   1 for the first RUN of the input, 2 for the second, ...
      * @return The run description.
      */
-    RunDescription freeze(const Object& runCommand, const TrackDescription& track, int runIndex);
+    RunDescription buildRunDescription(
+            const Object& runCommand, const TrackDescription& track, int runIndex);
 
     /**
      * @brief Describe one parsed object: its keyword, its name and every attribute, evaluated now.
@@ -45,4 +46,4 @@ namespace opalx::run {
 
 }  // namespace opalx::run
 
-#endif  // OPALX_FREEZE_RUN_H
+#endif  // OPALX_BUILD_RUN_DESCRIPTION_H

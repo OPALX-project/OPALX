@@ -1,6 +1,6 @@
-# Input side: the TRACK, RUN and ENDTRACK commands and freeze().
+# Input side: the TRACK, RUN and ENDTRACK commands and buildRunDescription().
 set (_INPUT_SRCS
-    FreezeRun.cpp
+    BuildRunDescription.cpp
     TrackCmd.cpp
     TrackEnd.cpp
     TrackRun.cpp
@@ -24,9 +24,9 @@ set (_RUN_SRCS
 
 set (HDRS
     BuildElements.h
+    BuildRunDescription.h
     BuildTracking.h
     DecayChain.h
-    FreezeRun.h
     ObjectValues.h
     RunDescription.h
     RunDescriptionWriter.h

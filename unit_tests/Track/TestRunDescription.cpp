@@ -1,6 +1,6 @@
 //
-// Tests for freeze() and the run description text: a full input is parsed with --check, so each
-// RUN writes what it would track with and does not track.
+// Tests for buildRunDescription() and the run description text: a full input is parsed with
+// --check, so each RUN writes what it would track with and does not track.
 //
 #include <gtest/gtest.h>
 
@@ -20,7 +20,7 @@
 #include "OpalParser/OpalParser.h"
 #include "OpalParser/SimpleStatement.h"
 #include "OpalParser/StringStream.h"
-#include "Track/FreezeRun.h"
+#include "Track/BuildRunDescription.h"
 #include "Track/TrackCmd.h"
 #include "Track/TrackRun.h"
 #include "Utilities/OpalException.h"
@@ -278,8 +278,8 @@ TEST_F(RunDescriptionTest, RingHoldsNamedElementsOnly) {
 
 TEST_F(RunDescriptionTest, RunTurnsOnARing) {
     run(common + "R1: RING = (D1, Q1); TRACK, LINE = R1, BEAM = B1, MAXSTEPS = 5, DT = 1e-12;");
-    // Parse the attributes of a RUN command and freeze it, without executing it.
-    const auto freezeRun = [](const std::string& attributes) {
+    // Parse the attributes of a RUN command and build its run description, without executing it.
+    const auto describeRun = [](const std::string& attributes) {
         TrackRun command;
         SimpleStatement statement("test.in", 1);
         StringStream stream(attributes);
@@ -288,12 +288,12 @@ TEST_F(RunDescriptionTest, RunTurnsOnARing) {
         }
         statement.start();
         command.parse(statement);
-        return opalx::run::freeze(command, *TrackCmd::openTrack(), 1);
+        return opalx::run::buildRunDescription(command, *TrackCmd::openTrack(), 1);
     };
-    const auto withTurns = freezeRun(R"(, METHOD = "PARALLEL", FIELDSOLVER = FS1, TURNS = 2)");
+    const auto withTurns = describeRun(R"(, METHOD = "PARALLEL", FIELDSOLVER = FS1, TURNS = 2)");
     EXPECT_TRUE(withTurns.line.closed);
     EXPECT_EQ(withTurns.track.turns, 2.0);
-    EXPECT_FALSE(freezeRun(R"(, METHOD = "PARALLEL", FIELDSOLVER = FS1)").track.turns);
+    EXPECT_FALSE(describeRun(R"(, METHOD = "PARALLEL", FIELDSOLVER = FS1)").track.turns);
     run("ENDTRACK;");
 }
 

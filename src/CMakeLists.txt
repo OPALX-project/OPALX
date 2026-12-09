@@ -54,7 +54,7 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/BuildInfo.h.in
 # Libraries opalx_run and opalx, and the executable opalx
 #
 # opalx_run is the run side: elements, bunch, fields, solvers, tracker and output. opalx is the
-# input side (parser, commands, freeze()) plus the build bridge, the files
+# input side (parser, commands, buildRunDescription()) plus the build bridge, the files
 # Track/BuildElements.cpp, Track/BuildTracking.cpp and SpaceCharge/SpaceChargeConfigBuilder.cpp,
 # which turn a frozen run description into runtime objects through value-only static functions
 # of the commands. opalx links opalx_run publicly, so linking opalx gives both. Each source

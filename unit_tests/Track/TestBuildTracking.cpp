@@ -1,7 +1,7 @@
 //
 // Test of buildTracking(): a RUN needs only its run description. The input objects are parsed
-// and described with freeze(), then the parsed objects are deleted before the elements and the
-// tracking setup are built.
+// and described with buildRunDescription(), then the parsed objects are deleted before the elements
+// and the tracking setup are built.
 //
 #include <gtest/gtest.h>
 
@@ -20,8 +20,8 @@
 #include "OpalParser/StringStream.h"
 #include "PartBunch/PartBunch.h"
 #include "Track/BuildElements.h"
+#include "Track/BuildRunDescription.h"
 #include "Track/BuildTracking.h"
-#include "Track/FreezeRun.h"
 #include "Track/TrackRun.h"
 #include "Track/ValidateRun.h"
 #include "Utility/Inform.h"
@@ -94,7 +94,7 @@ namespace {
             TrackRun runCommand;
             Attributes::setPredefinedString(*runCommand.findAttribute("METHOD"), "PARALLEL");
             Attributes::setString(*runCommand.findAttribute("FIELDSOLVER"), "FS1");
-            return opalx::run::freeze(runCommand, track, 1);
+            return opalx::run::buildRunDescription(runCommand, track, 1);
         }
 
         fs::path directory_m;

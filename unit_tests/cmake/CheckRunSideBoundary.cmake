@@ -44,7 +44,7 @@ function(is_input_layer path result)
     set(_input TRUE)
   elseif(path MATCHES "^Structure/(Beam|BinningCmd|FieldSolverCmd|EmissionSource)\\.[a-z]+$"
          OR path MATCHES "^Distribution/Distribution\\.[a-z]+$"
-         OR path MATCHES "^Track/(TrackCmd|TrackRun|TrackEnd|FreezeRun)\\.[a-z]+$"
+         OR path MATCHES "^Track/(TrackCmd|TrackRun|TrackEnd|BuildRunDescription)\\.[a-z]+$"
          OR path MATCHES "^Utilities/(Options|ParseError)\\.[a-z]+$")
     set(_input TRUE)
   endif()

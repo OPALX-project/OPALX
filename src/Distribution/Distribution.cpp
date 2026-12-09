@@ -20,7 +20,7 @@
 #include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
 #include "Distribution/DistributionSettings.h"
-#include "Track/FreezeRun.h"
+#include "Track/BuildRunDescription.h"
 #include "Utilities/OpalException.h"
 
 namespace DISTRIBUTION {

@@ -367,7 +367,7 @@ namespace opalx::run {
             return beamline;
         }
 
-        /// The description named @p name in @p objects; freeze() recorded it.
+        /// The description named @p name in @p objects; buildRunDescription() recorded it.
         const ObjectDescription& named(
                 const std::vector<ObjectDescription>& objects, const std::string& name) {
             for (const ObjectDescription& object : objects) {
