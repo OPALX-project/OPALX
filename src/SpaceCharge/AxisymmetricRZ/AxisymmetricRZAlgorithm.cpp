@@ -435,12 +435,12 @@ namespace opalx::spacecharge {
                         magnetic(i) = Vector_t<double, 3>(0.0);
                         return;
                     }
-                    const auto point    = frame.pointTo(pos(i));
-                    const double radius = Kokkos::hypot(point[0], point[1]);
-                    const double rCell  = radius / mesh.dr;
-                    const double zCell  = (point[2] - mesh.lowerZ) / mesh.dz;
-                    const auto radial   = cellWeights(rCell, nr);
-                    const auto axial    = cellWeights(zCell, nz);
+                    const auto point      = frame.pointTo(pos(i));
+                    const double radius   = Kokkos::hypot(point[0], point[1]);
+                    const double rCell    = radius / mesh.dr;
+                    const double zCell    = (point[2] - mesh.lowerZ) / mesh.dz;
+                    const auto radial     = cellWeights(rCell, nr);
+                    const auto axial      = cellWeights(zCell, nz);
                     auto radialFieldAxial = axial;
                     double planeScale     = 1.0;
                     if (images) {

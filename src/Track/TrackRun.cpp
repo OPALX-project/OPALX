@@ -723,7 +723,7 @@ void TrackRun::execute() {
     */
     Track::block->use->prepareForTracking();
 
-    auto maxSteps = Track::block->localTimeSteps;
+    auto maxSteps           = Track::block->localTimeSteps;
     auto sStop              = Track::block->zstop;
     const double ringPeriod = isRing ? Track::block->use->getLength() : 0.0;
     if (isRing && (!(ringPeriod > 0.0) || !std::isfinite(ringPeriod))) {
