@@ -4,6 +4,7 @@
 the fixed longitudinal axis of a straight `LINE`. It is intended for round,
 approximately on-axis beams in guns and injectors. Particles retain their full
 three-dimensional positions and momenta and experience the usual beamline fields.
+`RUN` rejects this solver on a `RING`.
 
 ## Input
 
@@ -35,7 +36,11 @@ For a planar conducting cathode, enable either `ZEROFACE_R0Z=TRUE` or
 plane position. Both flags select the same annular image calculation for this
 solver. Only one plane is supported per run. `ZEROFACE_MAXSTEPS` limits how many
 global steps use the images, with `0` keeping them active throughout the run.
-Leave `ZEROFACEPLANEDUMP` at `0`.
+While images are active, the interpolated tangential electric field vanishes at
+`R0Z` even when the plane lies inside a mesh cell. Leave `ZEROFACEPLANEDUMP` at `0`.
+
+During emission, a particle born at the end of a tracking step contributes to
+the mesh bounds and source charge starting with the next step.
 
 ## Reuse fields after emission
 

@@ -11,6 +11,8 @@ annular mesh retains the longitudinal variation of the source and couples all
 longitudinal slices through the three-dimensional Coulomb kernel. The tracker
 advances full three-dimensional particle positions and momenta through the
 resulting self-fields and the external beamline fields.
+Tracking rejects this solver on a \c RING because its fixed axis cannot
+follow the circulating reference trajectory.
 
 The field model assumes a single axial bunch velocity and a quasistatic
 electrostatic field in the corresponding bunch frame. It describes the
@@ -48,8 +50,8 @@ vanishes, the algorithm clears the self-fields and skips the Poisson solve.
 OPALX constructs the mesh from the current particle positions. Let
 \f$b=\mathrm{BBOXINCR}/100\f$, \f$\delta=\mathrm{MIN\_GRID}\f$ denote the
 minimum bunch-frame axial cell size in metres, and let \f$N_r,N_z\f$ denote the
-radial and longitudinal cell counts. Valid particles set the global bounds
-\f$r_{\max},z_{\min},z_{\max}\f$, including particles with zero step weight.
+radial and longitudinal cell counts. Valid particles with \f$w_p>0\f$ set
+the global bounds \f$r_{\max},z_{\min},z_{\max}\f$.
 The radial spacing \f$\Delta r\f$, padded axial bounds \f$z_-,z_+\f$, and
 unpadded axial span \f$L\f$ are
 \f[
@@ -238,13 +240,17 @@ The gather uses the same clamped linear weights as charge assignment.
 Inside the first radial half cell, multiply the interpolated \f$E_r\f$ and
 \f$B_\theta\f$ by \f$2r/\Delta r\f$. This gives odd transverse parity and
 zero transverse components at the axis. The gather uses even parity for
-\f$E_z\f$. When the cathode coincides with the lower mesh face, also multiply
-\f$E_r\f$ inside the first axial half cell by \f$2(z-z_0)/\Delta z\f$.
-This enforces zero tangential electric field at that mesh face while leaving
-normal \f$E_z\f$ and azimuthal \f$B_\theta\f$ finite. The image kernel accepts
-a plane at other offsets. Pointwise cancellation in the particle gather
-follows the boundary parity rule only when the plane coincides with the
-lower face.
+\f$E_z\f$. While images are active, the axial interpolation of \f$E_r\f$
+includes a zero-valued sample at the physical cathode position \f$z_c\f$.
+Between the plane and the nearest cell centre \f$z_j\f$ on the particle's
+side, it uses the radially interpolated cell value scaled by
+\f$(z-z_c)/(z_j-z_c)\f$. If that side of the plane has no mesh centres,
+the nearest centre on the opposite side supplies an odd reflection with
+clamping beyond the reflected sample. When the plane is the lower face,
+the scale within the first half cell is \f$2(z-z_c)/\Delta z\f$.
+This boundary interpolation imposes \f$E_r(r,z_c)=0\f$ for any mesh alignment.
+The normal \f$E_z\f$ and azimuthal \f$B_\theta\f$ use the usual clamped
+interpolation and can be finite at the cathode.
 
 For \f$r>0\f$, the solver constructs
 \f$\mathbf E=(xE_r/r,yE_r/r,E_z)\f$ and
@@ -271,8 +277,10 @@ If the context marks emission active and the global step duration
 Otherwise \f$w_p=1\f$. Here \f$\Delta t_p\f$ is the particle duration in
 seconds, as supplied by the native tracker. The midpoint context also marks
 the step active when the sampler adds the final cohort. A particle born at
-the step endpoint has zero remaining duration and contributes zero charge to
-that solve. While a source emits, the tracker uses the smallest positive step
+the step endpoint has zero remaining duration. It contributes neither to
+the source mesh bounds nor to the deposited charge in that step. It remains
+available as a field target and contributes normally when its duration becomes
+positive. While a source emits, the tracker uses the smallest positive step
 requested by an active sampler in place of the nominal track step, subject to
 any terminal or boundary clipping. After the second drift, the tracker resets
 the particle durations for the next step. The threshold \c MINBINEMITTED

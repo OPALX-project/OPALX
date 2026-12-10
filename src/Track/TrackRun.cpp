@@ -552,6 +552,14 @@ void TrackRun::execute() {
     const auto* rzConfig =
             std::get_if<opalx::spacecharge::AxisymmetricRZConfig>(&spaceChargeConfig);
     const bool axisymmetricSpaceCharge = rzConfig != nullptr;
+    const bool isRing =
+            Track::block->use->fetchLine()->getBeamlineTopology() == BeamlineTopology::RING;
+    if (isRing && axisymmetricSpaceCharge) {
+        throw OpalException(
+                "TrackRun::execute",
+                "FIELDSOLVER TYPE=AXISYMMETRIC requires a straight LINE. "
+                "RING tracking is unsupported.");
+    }
     if (rzConfig) dirichletPlane = rzConfig->dirichletPlane;
     if (kvConfig)
         *gmsg << level2
@@ -716,9 +724,7 @@ void TrackRun::execute() {
     Track::block->use->prepareForTracking();
 
     auto maxSteps = Track::block->localTimeSteps;
-    auto sStop    = Track::block->zstop;
-    const bool isRing =
-            Track::block->use->fetchLine()->getBeamlineTopology() == BeamlineTopology::RING;
+    auto sStop              = Track::block->zstop;
     const double ringPeriod = isRing ? Track::block->use->getLength() : 0.0;
     if (isRing && (!(ringPeriod > 0.0) || !std::isfinite(ringPeriod))) {
         throw OpalException("TrackRun::execute", "A RING requires a positive circumference.");

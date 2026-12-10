@@ -207,6 +207,111 @@ namespace opalx::spacecharge {
             }
         }
 
+        TEST_F(AxisymmetricRZIntegrationTest, EndpointBirthDoesNotChangeFieldsOnExistingParticles) {
+            if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
+                GTEST_SKIP() << "The test requires at least one z cell per rank.";
+            }
+            Beam beam;
+            configureBeam(beam);
+            const auto settings = config();
+            PartBunch_t bunch(
+                    {macroCharge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "LF2",
+                    makeCartesianDomainConfig(settings));
+            const auto indices   = seedParticles(bunch, true, macroCharge);
+            const auto particles = bunch.getParticleContainer();
+            const auto newborn   = positions.size() - 1;
+            auto r               = Kokkos::create_mirror_view_and_copy(
+                    Kokkos::HostSpace(), particles->R.getView());
+            auto dt = Kokkos::create_mirror_view_and_copy(
+                    Kokkos::HostSpace(), particles->dt.getView());
+            auto invalid = particles->InvalidMask.getHostMirror();
+            for (std::size_t i = 0; i < indices.size(); ++i) {
+                invalid(i) = indices[i] == newborn;
+                if (invalid(i)) {
+                    r(i)  = Vector(0.005, 0.0, 0.012);
+                    dt(i) = 0.0;
+                }
+            }
+            Kokkos::deep_copy(particles->R.getView(), r);
+            Kokkos::deep_copy(particles->dt.getView(), dt);
+            Kokkos::deep_copy(particles->InvalidMask.getView(), invalid);
+
+            auto solver = makeSpaceChargeSolver(settings, bunch, nullptr);
+            dispatch(bunch, *solver, stepState(0, 0.0, true));
+            auto reference = readFields(bunch, indices);
+            Kokkos::deep_copy(particles->InvalidMask.getView(), false);
+            dispatch(bunch, *solver, stepState(1, timeStep, true));
+            auto endpoint = readFields(bunch, indices);
+            // The newborn is a valid field target. Compare only the older particles.
+            std::fill_n(endpoint.begin() + 6 * newborn, 6, 0.0);
+            expectFieldsNear(endpoint, reference);
+
+            for (std::size_t i = 0; i < indices.size(); ++i) {
+                if (indices[i] == newborn) dt(i) = 0.5 * timeStep;
+            }
+            Kokkos::deep_copy(particles->dt.getView(), dt);
+            dispatch(bunch, *solver, stepState(2, 2 * timeStep, true));
+            EXPECT_GT(std::abs(readFields(bunch, indices)[6] - reference[6]), 1.0);
+            EXPECT_EQ(solver->backendSolveCount(), 3u);
+        }
+
+        TEST_F(AxisymmetricRZIntegrationTest, CathodeGatherEnforcesTangentialBoundaryAtR0Z) {
+            if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
+                GTEST_SKIP() << "The test requires at least one z cell per rank.";
+            }
+            Beam beam;
+            configureBeam(beam);
+            auto settings                        = config();
+            settings.dirichletPlane.kind         = DirichletPlaneType::ShiftedGreen;
+            settings.dirichletPlane.planeZ       = 0.001;
+            settings.dirichletPlane.maximumSteps = 1;
+            const double planeZ                  = settings.dirichletPlane.planeZ;
+            constexpr double probeSpacing        = 1.0e-5;
+            PartBunch_t bunch(
+                    {macroCharge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "LF2",
+                    makeCartesianDomainConfig(settings));
+            const auto indices   = seedParticles(bunch, true, macroCharge);
+            const auto particles = bunch.getParticleContainer();
+            auto r               = particles->R.getHostMirror();
+            auto p               = particles->P.getHostMirror();
+            auto dt              = particles->dt.getHostMirror();
+            // Probe the lower-face case, a plane within the first half cell, and a plane
+            // between two cell centers. The latter two include a returning charged particle.
+            for (double returnOffset : {5.0e-5, -1.1e-4, -1.3e-3}) {
+                SCOPED_TRACE(returnOffset);
+                for (std::size_t i = 0; i < indices.size(); ++i) {
+                    const auto index = indices[i];
+                    r(i)             = positions[index];
+                    p(i)             = momentum;
+                    dt(i)            = timeStep;
+                    if (index == 0) {
+                        r(i)[2] = planeZ + 5.0e-5;
+                    } else if (index <= 3) {
+                        // Zero-duration probes sample the field without modifying its mesh.
+                        r(i)  = Vector(0.0005, 0.0, planeZ + (index - 1) * probeSpacing);
+                        dt(i) = 0.0;
+                    } else if (index == 4) {
+                        r(i)[2] = planeZ + returnOffset;
+                        if (returnOffset < 0.0) p(i)[2] = -momentum[2];
+                    }
+                }
+                Kokkos::deep_copy(particles->R.getView(), r);
+                Kokkos::deep_copy(particles->P.getView(), p);
+                Kokkos::deep_copy(particles->dt.getView(), dt);
+                auto solver = makeSpaceChargeSolver(settings, bunch, nullptr);
+                dispatch(bunch, *solver, stepState(0, 0.0, true));
+                const auto images = readFields(bunch, indices);
+                EXPECT_DOUBLE_EQ(images[6], 0.0);
+                EXPECT_GT(std::abs(images[8]), 1.0);
+                EXPECT_GT(std::abs(images[10]), 1.0e-10);
+                EXPECT_GT(std::abs(images[12]), 1.0e-3);
+                EXPECT_NEAR(images[18], 2 * images[12], 1.0e-10 * std::abs(images[12]));
+
+                dispatch(bunch, *solver, stepState(1, timeStep, true));
+                EXPECT_GT(std::abs(readFields(bunch, indices)[6]), 1.0);
+            }
+        }
+
         TEST_F(AxisymmetricRZIntegrationTest, ReusesTranslatedAndDilatedFreeSpaceFields) {
             if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
                 GTEST_SKIP() << "The test requires at least one z cell per rank.";

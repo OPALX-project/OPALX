@@ -53,9 +53,10 @@ namespace opalx::spacecharge {
          * and B [T] are written, as physical lab-frame fields expressed in tracker axes.
          *
          * An inactive container is skipped. Marked-invalid particles are excluded from the
-         * mesh bounds, boost and deposition, and receive zero fields on an active call. Valid
-         * particles with zero effective charge still enter the bounds. If the global sum of
-         * absolute effective charge is zero, the active call clears E and B and skips the solve.
+         * mesh bounds, boost and deposition, and receive zero fields on an active call.
+         * Particles with a zero step weight are also excluded from the bounds, boost and
+         * deposition but remain field targets. If the global sum of absolute effective charge
+         * is zero, the active call clears E and B and skips the solve.
          *
          * @param context Activity, emission state, step and spatial transform to the beamline
          * axes. The spatial transform and the longitudinal Lorentz boost serve separate roles.
@@ -73,7 +74,7 @@ namespace opalx::spacecharge {
             double dr;
             double dz;
             double lowerZ;
-            bool planeAtLowerFace;
+            std::optional<double> cathodeZ;
         };
 
         struct BunchShape {
