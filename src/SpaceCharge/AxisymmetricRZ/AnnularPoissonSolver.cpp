@@ -7,6 +7,7 @@
 #include "Physics/Physics.h"
 #include "Utilities/OpalException.h"
 
+#include <cfloat>
 #include <cmath>
 #include <limits>
 #include <string>
@@ -110,9 +111,8 @@ namespace opalx::spacecharge {
             const bool splitRadial    = radialLength > axialLength;
             const double longLength   = Kokkos::max(radialLength, axialLength);
             const double nearLength = Kokkos::max(Kokkos::min(radialLength, axialLength), distance);
-            double upper            = Kokkos::clamp(
-                    nearLength / longLength, Kokkos::Experimental::norm_min_v<double>, 1.0);
-            double result = integrateNearCorner(
+            double upper            = Kokkos::clamp(nearLength / longLength, DBL_MIN, 1.0);
+            double result           = integrateNearCorner(
                     integrand, rule, r0, splitRadial ? rExtent * upper : rExtent, z0,
                     splitRadial ? zExtent : zExtent * upper);
             while (upper < 1.0) {
