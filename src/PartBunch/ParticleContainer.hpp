@@ -658,7 +658,8 @@ public:
     /**
      * @brief Transform positions to unitless coordinates using each particle's dt[i].
      *
-     * Applies \f$ R'_i = R_i / (c \, dt_i) \f$. Requires valid non-zero dt values per particle.
+     * Applies \f$ R'_i = R_i / (c \, dt_i) \f$ for particles that advance during the step.
+     * A particle born exactly at the endpoint retains its physical position until the next step.
      *
      * @throws OpalException if this container is already in unitless positions.
      */
@@ -673,7 +674,9 @@ public:
         const size_type nLocal = this->getLocalNum();
         Kokkos::parallel_for(
                 "ParticleContainer::switchToUnitlessPositions", nLocal,
-                KOKKOS_LAMBDA(const size_type i) { Rview(i) *= 1.0 / (Physics::c * dtview(i)); });
+                KOKKOS_LAMBDA(const size_type i) {
+                    if (dtview(i) != 0.0) Rview(i) *= 1.0 / (Physics::c * dtview(i));
+                });
         Kokkos::fence();
         containerState_m->setUnitlessPositions(true);
     }
@@ -696,7 +699,9 @@ public:
         const size_type nLocal = this->getLocalNum();
         Kokkos::parallel_for(
                 "ParticleContainer::switchOffUnitlessPositions", nLocal,
-                KOKKOS_LAMBDA(const size_type i) { Rview(i) *= Physics::c * dtview(i); });
+                KOKKOS_LAMBDA(const size_type i) {
+                    if (dtview(i) != 0.0) Rview(i) *= Physics::c * dtview(i);
+                });
         Kokkos::fence();
         containerState_m->setUnitlessPositions(false);
     }

@@ -136,6 +136,7 @@ StringConstant::StringConstant()
     CREATE_STRINGCONSTANT("BEAMSTRIPPING");
 
     // FieldSolver / FSTYPE
+    CREATE_STRINGCONSTANT("AXISYMMETRIC");
     CREATE_STRINGCONSTANT("FFT");
     CREATE_STRINGCONSTANT("P3M");
     /// \todo find a better way to say open solver! (Issue #158)

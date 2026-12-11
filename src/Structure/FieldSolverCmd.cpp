@@ -31,6 +31,7 @@
 #include "Expressions/SAutomatic.h"
 #include "Expressions/SRefExpr.h"
 #include "Physics/Physics.h"
+#include "SpaceCharge/SpaceChargeConfig.h"
 #include "Structure/BinningCmd.h"
 #include "Utilities/OpalException.h"
 
@@ -44,7 +45,7 @@ FieldSolverCmd::FieldSolverCmd()
               "The \"FIELDSOLVER\" statement defines data for a the field solver") {
     itsAttr[FIELDSOLVER::TYPE] = Attributes::makePredefinedString(
             "TYPE", "Name of the attached field solver.",
-            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5", "KV"});
+            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5", "KV", "AXISYMMETRIC"});
     itsAttr[FIELDSOLVER::CURRENT] =
             Attributes::makeReal("CURRENT", "Explicit coasting current magnitude [A], KV only.");
 
@@ -53,7 +54,30 @@ FieldSolverCmd::FieldSolverCmd()
 
     itsAttr[FIELDSOLVER::NX] = Attributes::makeReal("NX", "Meshsize in x");
     itsAttr[FIELDSOLVER::NY] = Attributes::makeReal("NY", "Meshsize in y");
-    itsAttr[FIELDSOLVER::NZ] = Attributes::makeReal("NZ", "Meshsize in z");
+    itsAttr[FIELDSOLVER::NZ] = Attributes::makeReal(
+            "NZ", "Mesh size in z. For TYPE=AXISYMMETRIC, the longitudinal cell count.");
+    itsAttr[FIELDSOLVER::NR] =
+            Attributes::makeReal("NR", "Radial cell count for TYPE=AXISYMMETRIC.");
+    itsAttr[FIELDSOLVER::MIN_GRID] = Attributes::makeReal(
+            "MIN_GRID",
+            "Minimum rest-frame cell length [m] for TYPE=AXISYMMETRIC. Enlarges the "
+            "longitudinal grid if needed to keep NZ fixed.",
+            opalx::spacecharge::AxisymmetricRZConfig::defaultMinimumLongitudinalCellSize);
+    using ReuseConfig = opalx::spacecharge::AxisymmetricRZReuseConfig;
+
+    itsAttr[FIELDSOLVER::REUSE_FIELDS] = Attributes::makeBool(
+            "REUSE_FIELDS", "Reuse solved field grids when eligible [AXISYMMETRIC only].", false);
+    itsAttr[FIELDSOLVER::REUSE_MAXSTEPS] = Attributes::makeReal(
+            "REUSE_MAXSTEPS",
+            "Limit on tracker steps since the last full solve [AXISYMMETRIC only].",
+            static_cast<double>(ReuseConfig::defaultMaximumSteps));
+    itsAttr[FIELDSOLVER::REUSE_MAXTIME] = Attributes::makeReal(
+            "REUSE_MAXTIME",
+            "Limit on elapsed tracker time [s] since the last full solve [AXISYMMETRIC only].",
+            ReuseConfig::defaultMaximumTime);
+    itsAttr[FIELDSOLVER::REUSE_TOL] = Attributes::makeReal(
+            "REUSE_TOL", "Fractional tolerance for field reuse [AXISYMMETRIC only].",
+            ReuseConfig::defaultTolerance);
 
     itsAttr[FIELDSOLVER::PARFFTX] =
             Attributes::makeBool("PARFFTX", "True, dimension 0 i.e x is parallelized", false);
@@ -224,6 +248,28 @@ double FieldSolverCmd::getNY() const { return Attributes::getReal(itsAttr[FIELDS
 
 double FieldSolverCmd::getNZ() const { return Attributes::getReal(itsAttr[FIELDSOLVER::NZ]); }
 
+double FieldSolverCmd::getNR() const { return Attributes::getReal(itsAttr[FIELDSOLVER::NR]); }
+
+double FieldSolverCmd::getMinimumLongitudinalCellSize() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::MIN_GRID]);
+}
+
+bool FieldSolverCmd::getReuseFields() const {
+    return Attributes::getBool(itsAttr[FIELDSOLVER::REUSE_FIELDS]);
+}
+
+double FieldSolverCmd::getReuseMaxSteps() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_MAXSTEPS]);
+}
+
+double FieldSolverCmd::getReuseMaxTime() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_MAXTIME]);
+}
+
+double FieldSolverCmd::getReuseTolerance() const {
+    return Attributes::getReal(itsAttr[FIELDSOLVER::REUSE_TOL]);
+}
+
 void FieldSolverCmd::setNX(double value) { Attributes::setReal(itsAttr[FIELDSOLVER::NX], value); }
 
 void FieldSolverCmd::setNY(double value) { Attributes::setReal(itsAttr[FIELDSOLVER::NY], value); }
@@ -293,7 +339,7 @@ FieldSolverCmdType FieldSolverCmd::getFieldSolverCmdType() const {
             {"NONE", FieldSolverCmdType::NONE}, {"FFT", FieldSolverCmdType::FFT},
             {"P3M", FieldSolverCmdType::P3M},   {"OPEN", FieldSolverCmdType::OPEN},
             {"CG", FieldSolverCmdType::CG},     {"FFT2D5", FieldSolverCmdType::FFT2D5},
-            {"KV", FieldSolverCmdType::KV}};
+            {"KV", FieldSolverCmdType::KV},     {"AXISYMMETRIC", FieldSolverCmdType::AXISYMMETRIC}};
     const auto found = types.find(getType());
     if (found == types.end()) {
         throw OpalException("FieldSolverCmd::getFieldSolverCmdType", "Unknown or missing TYPE.");
@@ -325,6 +371,25 @@ Inform& FieldSolverCmd::printInfo(Inform& os) const {
            << "* RANKS        " << ippl::Comm->size() << '\n'
            << "* No longitudinal match; effective forces are not physical self E/B diagnostics.\n"
            << "* "
+              "********************************************************************************** "
+           << endl;
+        return os;
+    }
+    if (getType() == "AXISYMMETRIC") {
+        os << "* FIELDSOLVER  " << getOpalName() << '\n'
+           << "* TYPE         AXISYMMETRIC (finite-bunch radial and longitudinal fields)\n"
+           << "* RANKS        " << ippl::Comm->size() << '\n'
+           << "* NR           " << getNR() << '\n'
+           << "* NZ           " << getNZ() << '\n'
+           << "* MIN_GRID     " << getMinimumLongitudinalCellSize() << " [m, rest frame]\n"
+           << "* BBOXINCR     " << getBoxIncr() << '\n'
+           << "* REUSE_FIELDS " << (getReuseFields() ? "TRUE" : "FALSE") << '\n';
+        if (getReuseFields()) {
+            os << "* REUSE_MAXSTEPS " << getReuseMaxSteps() << '\n'
+               << "* REUSE_MAXTIME  " << getReuseMaxTime() << " [s]\n"
+               << "* REUSE_TOL      " << getReuseTolerance() << '\n';
+        }
+        os << "* "
               "********************************************************************************** "
            << endl;
         return os;

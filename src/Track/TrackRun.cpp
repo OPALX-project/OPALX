@@ -549,6 +549,18 @@ void TrackRun::execute() {
                     "KV", "FIELDSOLVER CURRENT must equal the matched coasting CURRENT [A].");
     }
     opalx::spacecharge::DirichletPlaneConfig dirichletPlane;
+    const auto* rzConfig =
+            std::get_if<opalx::spacecharge::AxisymmetricRZConfig>(&spaceChargeConfig);
+    const bool axisymmetricSpaceCharge = rzConfig != nullptr;
+    const bool isRing =
+            Track::block->use->fetchLine()->getBeamlineTopology() == BeamlineTopology::RING;
+    if (isRing && axisymmetricSpaceCharge) {
+        throw OpalException(
+                "TrackRun::execute",
+                "FIELDSOLVER TYPE=AXISYMMETRIC requires a straight LINE. "
+                "RING tracking is unsupported.");
+    }
+    if (rzConfig) dirichletPlane = rzConfig->dirichletPlane;
     if (kvConfig)
         *gmsg << level2
               << "* KV tracking: transverse coasting RMS force closure; force-equivalent E, B=0. "
@@ -711,10 +723,8 @@ void TrackRun::execute() {
     */
     Track::block->use->prepareForTracking();
 
-    auto maxSteps = Track::block->localTimeSteps;
-    auto sStop    = Track::block->zstop;
-    const bool isRing =
-            Track::block->use->fetchLine()->getBeamlineTopology() == BeamlineTopology::RING;
+    auto maxSteps           = Track::block->localTimeSteps;
+    auto sStop              = Track::block->zstop;
     const double ringPeriod = isRing ? Track::block->use->getLength() : 0.0;
     if (isRing && (!(ringPeriod > 0.0) || !std::isfinite(ringPeriod))) {
         throw OpalException("TrackRun::execute", "A RING requires a positive circumference.");
@@ -808,6 +818,8 @@ void TrackRun::execute() {
     }
     // Other solver configurations retain the ordinary unsplit integration sequence.
     static_cast<ParallelTracker*>(itsTracker_m.get())->bareTracking_m = fs_m->getType() == "NONE";
+    static_cast<ParallelTracker*>(itsTracker_m.get())->axisymmetricSpaceCharge_m =
+            axisymmetricSpaceCharge;
     static_cast<ParallelTracker*>(itsTracker_m.get())->allowBoundaryControl_m =
             retrySafeBoundaryTracking;
     static_cast<ParallelTracker*>(itsTracker_m.get())->setRequestedTurns(directedTurns);
