@@ -8,11 +8,13 @@
 
 find_path(H5HUT_INCLUDE_DIRS
     NAMES H5hut.h
+    HINTS ENV H5HUT_INCLUDE_DIR
     PATH_SUFFIXES include
 )
 
 find_library(H5HUT_LIBRARIES
     NAMES H5hut libH5hut h5hut libh5hut
+    HINTS ENV H5HUT_LIBRARY_DIR
     PATH_SUFFIXES lib lib64
 )
 
