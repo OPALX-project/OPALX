@@ -283,6 +283,9 @@ namespace track_reference {
     State advanceInBeamline(
             OpalBeamline&, const PartData&, State, double dt, double endTime, bool diagnostics);
 
+    /// Advance a reference with the same four external-field stages as collective RK4.
+    State advanceRK4InBeamline(OpalBeamline&, const PartData&, State, double dt, double endTime);
+
     /** Spatial, support-boundary-resolved Boris transport for static, external-field
      * TURNS reference tracking. Physical particles use DeviceExternalField.
      * Units match State; no closed-orbit projection or momentum renormalization.

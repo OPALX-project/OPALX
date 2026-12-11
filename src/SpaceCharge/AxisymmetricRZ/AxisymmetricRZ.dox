@@ -269,6 +269,17 @@ it. With \c PRESTEP the solver evaluates the particles present before the
 first drift and birth event. In this mode the new cohort begins contributing
 at the next space-charge update.
 
+When a \c TRACK command selects \c TIMEINTEGRATOR="RK4", the tracker removes returning
+particles under the source-plane loss rule, inserts newborns at their birth
+positions, and gathers one self-field before the four stages. The reference
+particle uses the same RK4 stages for external-field transport. The bunch
+samples external fields at the common step fractions \f$0,1/2,1/2,1\f$,
+while particle \f$p\f$ advances over its own duration \f$\Delta t_p\f$ in
+seconds. This includes the shortened push for a newborn and zero push at the
+step endpoint. The held collective field is a first-order approximation in
+time even when the external-field update is fourth order on a smooth,
+full-duration step. \c SCFIELDUPDATE selects the LF2 solve point.
+
 If the context marks emission active and the global step duration
 \f$\Delta t\f$ is positive, the step weight of particle \f$p\f$ is
 \f[
@@ -373,11 +384,8 @@ after restart also solves fresh. All ranks make the same decision from
 globally reduced statistics and profiles. On a reuse, the algorithm applies
 the scaled fields to the current rank-local particles.
 
-The solver makes the decision at the existing collective field update and
-does not own the integrator or its stages. Standard bunch tracking in this
-branch uses the LF2/Boris mover. A staged integrator that holds its self-field
-through one tracking step can call the solver once at its collective field
-sample and carry those values through its stages.
+The solver makes the decision once per collective field update under either
+mover. Collective RK4 holds the gathered field through all four stages.
 
 \subsection rz_reuse_astra ASTRA scaling and refresh
 

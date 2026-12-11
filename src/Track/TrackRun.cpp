@@ -554,6 +554,24 @@ void TrackRun::execute() {
     const bool axisymmetricSpaceCharge = rzConfig != nullptr;
     const bool isRing =
             Track::block->use->fetchLine()->getBeamlineTopology() == BeamlineTopology::RING;
+    const bool collectiveRK4 = Track::block->timeIntegrator == Steppers::TimeIntegrator::RK4;
+    if (collectiveRK4) {
+        if (isRing || Track::block->kineticEnergyStopGeV > 0.0) {
+            throw OpalException(
+                    "TrackRun::execute", "Collective RK4 requires a LINE without RF gap events.");
+        }
+        if (std::any_of(beams.begin(), beams.end(), [](const auto* beam) {
+                return beam->hasPolarization();
+            })) {
+            throw OpalException("TrackRun::execute", "Collective RK4 does not integrate spin.");
+        }
+        if (!itsAttr[TRACKRUN::SCFIELDUPDATE].defaultUsed()) {
+            throw OpalException(
+                    "TrackRun::execute",
+                    "SCFIELDUPDATE applies to LF2. Collective RK4 always solves after emission "
+                    "at the start of the step.");
+        }
+    }
     if (isRing && axisymmetricSpaceCharge) {
         throw OpalException(
                 "TrackRun::execute",
@@ -820,6 +838,7 @@ void TrackRun::execute() {
     static_cast<ParallelTracker*>(itsTracker_m.get())->bareTracking_m = fs_m->getType() == "NONE";
     static_cast<ParallelTracker*>(itsTracker_m.get())->axisymmetricSpaceCharge_m =
             axisymmetricSpaceCharge;
+    static_cast<ParallelTracker*>(itsTracker_m.get())->collectiveRK4_m = collectiveRK4;
     static_cast<ParallelTracker*>(itsTracker_m.get())->allowBoundaryControl_m =
             retrySafeBoundaryTracking;
     static_cast<ParallelTracker*>(itsTracker_m.get())->setRequestedTurns(directedTurns);

@@ -24,6 +24,12 @@ TRACK, LINE=GunLine, BEAM=Beam1, DT={1e-12}, MAXSTEPS={1000}, ZSTOP={0.25};
 ENDTRACK;
 ```
 
+For collective RK4, set `TIMEINTEGRATOR="RK4"` on `TRACK` and omit
+`SCFIELDUPDATE` from `RUN`. The mover inserts newborns at their birth
+positions and holds one gathered self-field through the four stages. It
+evaluates the external fields at each stage. This mode uses a `LINE` with
+continuous external fields and unpolarized beams.
+
 | Setting | Meaning |
 | --- | --- |
 | `NR`, `NZ` | Required positive integer radial and longitudinal grid sizes. Use at least as many longitudinal cells as MPI ranks. |
@@ -75,9 +81,8 @@ or charge changes, gaps in the update sequence, and particles outside the
 rescaled mesh support require a fresh solve. A finite `ZEROFACE_MAXSTEPS` allows
 reuse after the images expire and a fresh free-space field is available.
 
-The settings apply to `TYPE=AXISYMMETRIC`. The solver makes the reuse decision
-on each collective field update. Standard bunch tracking in this branch uses
-the LF2/Boris mover and the configured tracking step sizes. Use a tolerance
+The settings apply to `TYPE=AXISYMMETRIC`. Both LF2/Boris and collective RK4
+make a reuse decision at each collective field update. Use a tolerance
 between zero and one, excluding the endpoints. To measure the numerical effect,
 compare the observables of interest against the same input with `REUSE_FIELDS=FALSE`.
 

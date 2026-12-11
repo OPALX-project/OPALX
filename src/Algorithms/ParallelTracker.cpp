@@ -286,6 +286,13 @@ void ParallelTracker::execute() {
 
     // Populate the OpalBeamline and calculate coordinate transformations
     prepareSections();
+    if (collectiveRK4_m) {
+        if (hasCyclotronGaps()) {
+            throw OpalException(
+                    "ParallelTracker::execute", "Collective RK4 does not step SINGLEGAP events.");
+        }
+        m << level1 << "* Collective RK4 bunch tracking with a held self-field." << endl;
+    }
     if (restarting_m) {
         restoreCavityPhases();
     }
@@ -829,7 +836,10 @@ void ParallelTracker::execute() {
                 }
             }
 
-            if (boundaryControlled_m) {
+            if (collectiveRK4_m) {
+                phaseProfile.switchTo(Stage::Transport1);
+                advanceCollectiveRK4(oths);
+            } else if (boundaryControlled_m) {
                 phaseProfile.switchTo(Stage::Boundary);
                 prepareBoundaryStep(pusher, oths, *boundarySchedule);
             } else {
@@ -883,25 +893,22 @@ void ParallelTracker::execute() {
                 m << level4 << "External field computation done at step " << step << "." << endl;
             }
 
-            phaseProfile.switchTo(Stage::Spin);
-            // First half of the Thomas-BMT spin rotation (momentum before the kick);
-            // timeIntegration2 does the second half after the kick.
-            // No-op for containers that have not registered the Pol attribute.
-            evolveSpinTBMT();
-            m << level5 << "Spin T-BMT update done at step " << step << "." << endl;
+            if (!collectiveRK4_m) {
+                phaseProfile.switchTo(Stage::Spin);
+                // The second half of spin rotation uses the momentum after the Boris kick.
+                evolveSpinTBMT();
+                m << level5 << "Spin T-BMT update done at step " << step << "." << endl;
 
-            // Second half of the time integration
-            phaseProfile.switchTo(Stage::Transport2);
-            try {
-                timeIntegration2(pusher);
-            } catch (const OpalException&) {
-                // SINGLEGAP errors are raised collectively after the device
-                // reduction (or deterministically by the replicated reference).
-                // Flush accepted endpoints only; never record the failed step.
-                if (probeRecorder && hasCyclotronGaps()) probeRecorder->save();
-                throw;
+                phaseProfile.switchTo(Stage::Transport2);
+                try {
+                    timeIntegration2(pusher);
+                } catch (const OpalException&) {
+                    // SINGLEGAP device failures are collective. Flush accepted endpoints only.
+                    if (probeRecorder && hasCyclotronGaps()) probeRecorder->save();
+                    throw;
+                }
+                m << level4 << "timeIntegration2 done at step " << step << "." << endl;
             }
-            m << level4 << "timeIntegration2 done at step " << step << "." << endl;
 
             phaseProfile.switchTo(Stage::Processes);
             // Apply global processes (e.g. decay) and mark afftected particles for deletion
@@ -1590,7 +1597,8 @@ ParallelTracker::SpaceChargeEmissionProgress ParallelTracker::spaceChargeEmissio
  * - Inside the selected algorithm: temporary solver-specific frames are restored on success.
  * - After transform back: @f$R@f$, @f$E@f$, @f$B@f$ in the reference frame again.
  */
-void ParallelTracker::computeSpaceChargeFields(bool birthsIncluded) {
+void ParallelTracker::computeSpaceChargeFields(
+        bool birthsIncluded, std::optional<SpaceChargeEmissionProgress> progressBeforeBirth) {
     Inform m("ParallelTracker::computeSpaceChargeFields");
     if (spaceChargeSolver_m == nullptr) {
         throw OpalException(
@@ -1605,7 +1613,8 @@ void ParallelTracker::computeSpaceChargeFields(bool birthsIncluded) {
                 // Ends when the context is returned, before the solve.
                 tracking_timing::Region prepareProfile(tracking_timing::Stage::SCPrepare);
                 const auto frames   = makeSpaceChargeFrameTransforms();
-                const auto emission = spaceChargeEmissionProgress();
+                const auto emission =
+                        progressBeforeBirth ? *progressBeforeBirth : spaceChargeEmissionProgress();
 
                 for (std::size_t index = 0; index < spaceChargeContainerActivity_m.size();
                      ++index) {
@@ -1637,11 +1646,46 @@ void ParallelTracker::computeSpaceChargeFields(bool birthsIncluded) {
     m << level3 << "Compute space-charge fields done." << endl;
 }
 
+void ParallelTracker::advanceCollectiveRK4(
+        const std::vector<std::shared_ptr<OrbitThreader>>& oths) {
+    const double time = itsBunch_m->getT();
+    const double dt   = itsBunch_m->getdT();
+    applySourcePlaneLoss();
+    const auto progress   = spaceChargeEmissionProgress();
+    const auto population = itsBunch_m->getTotalNumAllContainers();
+    emitFromEmissionSources(time, dt, true);
+    const bool birthsIncluded = itsBunch_m->getTotalNumAllContainers() > population;
+    resetFields();
+    computeSpaceChargeFields(birthsIncluded, progress);
+
+    try {
+        rk4Stepper_m.advance(*itsBunch_m, [&](double fraction, bool recordMonitors) {
+            // The existing element kernels sample RF at bunch time plus half dt.
+            itsBunch_m->setT(time + (fraction - 0.5) * dt);
+            computeExternalFields(oths, recordMonitors);
+        });
+    } catch (...) {
+        itsBunch_m->setT(time);
+        throw;
+    }
+    itsBunch_m->setT(time);
+}
+
+void ParallelTracker::applySourcePlaneLoss() {
+    const external_field_timing::Region timer(external_field_timing::Stage::SourceLoss);
+    const size_t marked = boundaryControlled_m ? 0 : markBackwardParticlesAtSourcePlane();
+    if (marked > 0) {
+        Inform msg("ParallelTracker ", *gmsg);
+        deleteInvalidParticles(
+                true, msg, "backward source-plane particles during field evaluation");
+    }
+}
+
 /**
  * @copybrief ParallelTracker::computeExternalFields
  */
 void ParallelTracker::computeExternalFields(
-        const std::vector<std::shared_ptr<OrbitThreader>>& oths) {
+        const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors) {
     // Event integration evaluates fields spatially at each substep, without the
     // coasting threader's path-length index. No continuous RF impulse is added.
     if (hasCyclotronGaps()) return;
@@ -1651,7 +1695,6 @@ void ParallelTracker::computeExternalFields(
     // Do not charge previously queued PIC work to the external-field parent.
     if (external_field_timing::inExternalFields) Kokkos::fence();
     IpplTimings::startTimer(fieldEvaluationTimer_m);
-    Inform msg("ParallelTracker ", *gmsg);
 
     // Source-plane loss has to be handled here, before external fields are evaluated. Deferring it
     // to the post-step invalid-particle cleanup would let particles behind the cathode receive one
@@ -1661,30 +1704,24 @@ void ParallelTracker::computeExternalFields(
     // from where particles are emitted. It can happen that particles land behind the source plane
     // because e.g. of space-charge kicks. Particles with negative z momentum located behind R0Z
     // (with a certain threshold) are then removed from the simulation.
-    {
-        const Region timer(Stage::SourceLoss);
-        const size_t nSourceMarked =
-                boundaryControlled_m ? 0 : markBackwardParticlesAtSourcePlane();
-        if (nSourceMarked > 0) {
-            deleteInvalidParticles(
-                    true, msg, "backward source-plane particles during external-field evaluation");
-        }
-    }
+    if (!collectiveRK4_m) applySourcePlaneLoss();
 
     {
         const Region timer(Stage::FieldPass);
         forEachElementInBunchFrame(
                 oths,
-                [this](const std::shared_ptr<ElementBase>& element,
-                       const std::shared_ptr<ParticleContainer_t>& pc) {
+                [this, recordMonitors](
+                        const std::shared_ptr<ElementBase>& element,
+                        const std::shared_ptr<ParticleContainer_t>& pc) {
                     // Trial steps must not append monitor records.
-                    if (!spatialRing_m || element->getType() != ElementType::MONITOR)
+                    if (element->getType() != ElementType::MONITOR
+                        || (recordMonitors && !spatialRing_m))
                         element->apply(pc);
                 },
                 spatialRing_m, {}, true);
     }
 
-    if (spatialRing_m && !boundaryControlled_m && hasMonitors_m) {
+    if (recordMonitors && spatialRing_m && !boundaryControlled_m && hasMonitors_m) {
         const Region timer(Stage::MonitorPass);
         // Monitors predict a crossing during dt; unlike field support, their
         // selection must include nearby planes outside the current midpoint.
@@ -1887,7 +1924,7 @@ size_t ParallelTracker::applyElementApertures(
 /**
  * @copybrief ParallelTracker::emitFromEmissionSources
  */
-void ParallelTracker::emitFromEmissionSources(double t, double dt) {
+void ParallelTracker::emitFromEmissionSources(double t, double dt, bool atBirth) {
     const auto& containers = itsBunch_m->getParticleContainers();
     for (size_t ci = 0; ci < containers.size(); ++ci) {
         const auto& pc = containers[ci];
@@ -1909,7 +1946,10 @@ void ParallelTracker::emitFromEmissionSources(double t, double dt) {
         if (ci < emittingSamplers_m.size()) {
             for (const auto& sampler : emittingSamplers_m[ci]) {
                 if (sampler) {
-                    sampler->emitParticles(t, dt);
+                    if (atBirth)
+                        sampler->emitParticlesAtBirth(t, dt);
+                    else
+                        sampler->emitParticles(t, dt);
                 }
             }
         }
@@ -2495,10 +2535,13 @@ void ParallelTracker::updateReferenceParticles(const BorisPusher& /*pusher*/) {
                     true);
             continue;
         }
-        const auto advance = track_reference::advanceInBeamline;
+        const track_reference::State start{pc.getRefPartR(), pc.getRefPartP()};
         const auto end =
-                advance(itsOpalBeamline_m, refKick, {pc.getRefPartR(), pc.getRefPartP()}, dt,
-                        itsBunch_m->getT(), true);
+                collectiveRK4_m
+                        ? track_reference::advanceRK4InBeamline(
+                                  itsOpalBeamline_m, refKick, start, dt, itsBunch_m->getT())
+                        : track_reference::advanceInBeamline(
+                                  itsOpalBeamline_m, refKick, start, dt, itsBunch_m->getT(), true);
         pc.getRefPartR() = end.position;
         pc.getRefPartP() = end.momentum;
         if (end.hitMaterial) {
