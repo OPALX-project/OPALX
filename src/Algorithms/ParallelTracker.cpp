@@ -1612,7 +1612,7 @@ void ParallelTracker::computeSpaceChargeFields(
             totalParticles, static_cast<size_t>(Options::minBinEmitted), [&] {
                 // Ends when the context is returned, before the solve.
                 tracking_timing::Region prepareProfile(tracking_timing::Stage::SCPrepare);
-                const auto frames   = makeSpaceChargeFrameTransforms();
+                const auto frames = makeSpaceChargeFrameTransforms();
                 const auto emission =
                         progressBeforeBirth ? *progressBeforeBirth : spaceChargeEmissionProgress();
 
