@@ -2,6 +2,7 @@
 #define OPALX_CYCLOTRON_SECTOR_H
 #include "AbsBeamline/ElementBase.h"
 #include "Fields/CyclotronSectorFieldMap.h"
+#include "Physics/Physics.h"
 
 /**
  * @brief Device-copyable parameters for OPAL 2022.1's PSI-BFIELD-MIRRORED profile.
@@ -45,6 +46,18 @@ struct CyclotronTrimCoil {
 };
 
 namespace cyclotron_field {
+    /** @brief Map atan2's signed azimuth to the full-annulus grid when SYM=1.
+     * Partial sectors retain their original signed azimuth and half-open support.
+     * A negative angle that rounds to 2*pi after wrapping belongs to column zero.
+     */
+    KOKKOS_INLINE_FUNCTION double mapAzimuth(double theta, double angle) {
+        if (angle > Physics::pi && theta < 0) {
+            theta += Physics::two_pi;
+            if (theta >= Physics::two_pi) theta = 0;
+        }
+        return theta;
+    }
+
     /** @brief Common scalar/device field formula in the sector entrance frame.
      * grid contains F, dF/dr, dF/dtheta in SI units. Here dt is angular grid
      * spacing [rad], not a time step, and p is a position [m], not momentum.
@@ -61,7 +74,7 @@ namespace cyclotron_field {
             double radius, double angle, double vmin, double vmax, double scale,
             const Vector_t<double, 3>& p, Vector_t<double, 3>& b) {
         const double x = p[0] + radius, z = p[2], r = Kokkos::sqrt(x * x + z * z);
-        const double theta = Kokkos::atan2(z, x);
+        const double theta = mapAzimuth(Kokkos::atan2(z, x), angle);
         if (!(r >= rmin && r <= rmin + (nr - 1) * dr && theta >= 0 && theta < angle && p[1] >= vmin
               && p[1] <= vmax))
             return false;
@@ -85,6 +98,8 @@ namespace cyclotron_field {
  * entrance frame the ring centre is (-Rm,0,0), r=hypot(x+Rm,z), and
  * theta=atan2(z,x+Rm). Support is RMIN<=r<=RMAX, 0<=theta<2*pi/SYM, and
  * VMIN<=y<=VMAX. Half-open angular ownership prevents double counting at seams.
+ * SYM=1 uses the complete annulus and a full 360-degree map, without imposing
+ * repeated-sector symmetry. Its signed atan2 azimuth is wrapped into [0,2*pi).
  * Poses are composed with the enclosing beamline frame by PlacementResolver.
  *
  * With stored median-plane map F [T] and scale s, the base field is
@@ -118,6 +133,12 @@ public:
     }
     /// True if an element-local position [m] lies within the annular field support.
     bool isInside(const Vector_t<double, 3>& r) const override;
+    /** @brief Cell of the bilinear field interpolation at an element-local supported point.
+     * Host ray integration uses these indices to resolve derivative breaks inside a sector.
+     * This does not change containment or field values. Requires a configured map and a
+     * supported finite point, as in scalar field evaluation.
+     */
+    Kokkos::Array<int, 2> interpolationCell(const Vector_t<double, 3>& r) const;
     /// Nominal body and field support coincide for this hard-edge sector.
     bool isInsideBody(const Vector_t<double, 3>& r) const override { return isInside(r); }
     /// Conservative lab-frame box of the complete annulus, used for orbit threading.
@@ -149,7 +170,7 @@ public:
     }
     /** @brief Configure geometry and coil views on the host before tracking.
      * @param map Shared SI map; Kokkos must already be initialized.
-     * @param symmetry Integer >=2, matching the map's one-sector angular span.
+     * @param symmetry Integer >=1, matching the map's angular span; 1 is a full annulus.
      * @param vmin Lower inclusive vertical limit [m].
      * @param vmax Upper inclusive vertical limit [m], greater than vmin.
      * @param scale Finite base-map multiplier (not applied to trim coils).
@@ -191,6 +212,7 @@ public:
     }
 
 private:
+    friend struct LatticeConfiguration;  // COF/TRACK configuration comparison.
     Geometry geometry;
     std::shared_ptr<const CyclotronSectorFieldMap> map;
     Kokkos::View<CyclotronTrimCoil*> coils;

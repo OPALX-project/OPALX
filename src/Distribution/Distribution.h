@@ -56,7 +56,8 @@ enum class DistributionType : short {
     FLATTOP,
     OPALFLATTOP,
     FROMFILE,
-    EMITTEDFROMFILE
+    EMITTEDFROMFILE,
+    KV  ///< Transverse KV shell from named MATCH, prescribed longitudinal widths.
 };
 
 using ParticleContainer_t = ParticleContainer<double, 3>;
@@ -89,6 +90,11 @@ public:
     /// Return the number of macroparticles assigned to this distribution.
     /// If 0, the distribution did not specify its own NPARTDIST.
     size_t getNumParticles() const;
+
+    /// Optional MATCH reference, resolved for the actual source/beam at TRACK setup.
+    /// Transverse sigma and all correlation inputs are overridden; longitudinal
+    /// widths remain explicit. The registry-owned Distribution stores no result.
+    std::string getMomentsName() const;
 
     Inform& printInfo(Inform& os) const;
 

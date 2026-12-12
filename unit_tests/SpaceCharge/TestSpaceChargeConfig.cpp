@@ -12,11 +12,13 @@
  * - The boundary conditions each Poisson backend accepts, unsupported Dirichlet-plane
  *   combinations, invalid enum values, and the separate FFT2D5 domain.
  * - A shifted-Green plane works with or without binning and with either Green function.
+ * - AXISYMMETRIC field reuse defaults, validation and rejection on other solver types.
  *
  * `SpaceChargeConfigBuilderTest` starts from parsed `FIELDSOLVER` and `EMISSIONSOURCE` commands:
  * the P3M shifted source plane, the choice between `RCUT` and `RCUT_CELLS` (by default a
- * mesh-tied cutoff of two cells), early rejection of `TYPE=CG` and of invalid mesh sizes, and
- * leaving compatibility checks to the validation step.
+ * mesh-tied cutoff of two cells), early rejection of `TYPE=CG` and of invalid mesh sizes,
+ * leaving compatibility checks to the validation step, and the FFT2D5 slice batch taken from
+ * `--2D5BatchSize`.
  *
  * The tests use configuration structs and command objects only; no particles or fields are
  * created.
@@ -35,6 +37,7 @@
 #include "Structure/EmissionSource.h"
 #include "Structure/FieldSolverCmd.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/Options.h"
 
 namespace opalx::spacecharge {
     namespace {
@@ -78,6 +81,172 @@ namespace opalx::spacecharge {
             EXPECT_TRUE(parsed.hasFFT2D5Model());
             EXPECT_EQ(parsed.getFFT2D5Model(), "ORIGINAL");
             parsed.setType("FFT");
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+        }
+
+        TEST(SpaceChargeConfigTest, CoastingKvNeedsExplicitCurrentAndRejectsMeshModels) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("KV");
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(*parsed.findAttribute("CURRENT"), 1000);
+            const auto config = buildSpaceChargeConfig(parsed, {});
+            ASSERT_TRUE(std::holds_alternative<CoastingKvConfig>(config));
+            EXPECT_DOUBLE_EQ(std::get<CoastingKvConfig>(config).current, 1000);
+            EXPECT_EQ(makeCartesianDomainConfig(config).layoutType, ParticleLayoutType::Spatial);
+            for (const char* name : {"RCUT", "RCUT_CELLS", "REPEAT_SPACING", "NX"}) {
+                TestableFieldSolverCmd invalid;
+                invalid.setType("KV");
+                Attributes::setReal(*invalid.findAttribute("CURRENT"), 1000);
+                ASSERT_NE(invalid.findAttribute(name), nullptr);
+                Attributes::setReal(*invalid.findAttribute(name), 1);
+                EXPECT_THROW((void)buildSpaceChargeConfig(invalid, {}), OpalException);
+            }
+            Attributes::setReal(*parsed.findAttribute("CURRENT"), -1);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            parsed.setType("NONE");
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+        }
+
+        TEST(SpaceChargeConfigTest, BuildsAxisymmetricGridAndSourcePlane) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(*parsed.findAttribute("NR"), 10);
+            parsed.setNZ(45);
+
+            auto config = buildSpaceChargeConfig(parsed, {});
+            ASSERT_TRUE(std::holds_alternative<AxisymmetricRZConfig>(config));
+            const auto& defaults = std::get<AxisymmetricRZConfig>(config);
+            EXPECT_EQ(defaults.radialCells, 10);
+            EXPECT_EQ(defaults.longitudinalCells, 45);
+            EXPECT_DOUBLE_EQ(defaults.minimumLongitudinalCellSize, 1e-7);
+            EXPECT_FALSE(defaults.dirichletPlane.enabled());
+            const auto particleDomain = makeCartesianDomainConfig(config);
+            EXPECT_GE(particleDomain.meshSize[2], 45);
+            EXPECT_EQ(particleDomain.decomposition, (std::array<bool, 3>{false, false, true}));
+
+            Attributes::setReal(*parsed.findAttribute("MIN_GRID"), 2e-7);
+            Attributes::setReal(*parsed.findAttribute("BBOXINCR"), 5);
+            TestableEmissionSource source;
+            source.enableShiftedPlane(0.02, 3);
+            config            = buildSpaceChargeConfig(parsed, {{&source}});
+            const auto& plane = std::get<AxisymmetricRZConfig>(config).dirichletPlane;
+            EXPECT_EQ(plane.kind, DirichletPlaneType::ShiftedGreen);
+            EXPECT_DOUBLE_EQ(plane.planeZ, 0.02);
+            EXPECT_EQ(plane.maximumSteps, 3);
+            EXPECT_DOUBLE_EQ(
+                    std::get<AxisymmetricRZConfig>(config).minimumLongitudinalCellSize, 2e-7);
+            EXPECT_DOUBLE_EQ(makeCartesianDomainConfig(config).boundingBoxIncreasePercent, 5);
+        }
+
+        TEST(SpaceChargeConfigTest, RejectsIncompatibleAxisymmetricInputs) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            auto& radialCells = *parsed.findAttribute("NR");
+            auto& minimumCell = *parsed.findAttribute("MIN_GRID");
+            parsed.setNZ(9);
+            Attributes::setReal(radialCells, 6.5);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(radialCells, std::numeric_limits<int>::max() / 9);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(radialCells, 6);
+            Attributes::setReal(minimumCell, 0);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setReal(minimumCell, 1e-7);
+            Attributes::setBool(*parsed.findAttribute("PARFFTX"), true);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            Attributes::setBool(*parsed.findAttribute("PARFFTX"), false);
+
+            TestableEmissionSource source;
+            Attributes::setBool(*source.findAttribute("ZEROFACE_R0Z"), true);
+            auto config = buildSpaceChargeConfig(parsed, {{&source}});
+            EXPECT_EQ(
+                    std::get<AxisymmetricRZConfig>(config).dirichletPlane.kind,
+                    DirichletPlaneType::ImageCharge);
+            Attributes::setReal(*source.findAttribute("ZEROFACEPLANEDUMP"), 1);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {{&source}}), OpalException);
+            parsed.setNX(8);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            parsed.setType("OPEN");
+            parsed.setNY(8);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+        }
+
+        TEST(SpaceChargeConfigTest, AxisymmetricFieldReuseIsOptIn) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            Attributes::setReal(*parsed.findAttribute("NR"), 8);
+            parsed.setNZ(16);
+
+            const auto defaults =
+                    std::get<AxisymmetricRZConfig>(buildSpaceChargeConfig(parsed, {}));
+            EXPECT_FALSE(defaults.reuse.enabled);
+            EXPECT_EQ(defaults.reuse.maximumSteps, 8u);
+            EXPECT_DOUBLE_EQ(defaults.reuse.maximumTime, 24e-12);
+            EXPECT_DOUBLE_EQ(defaults.reuse.tolerance, 0.01);
+
+            Attributes::setBool(*parsed.findAttribute("REUSE_FIELDS"), true);
+            Attributes::setReal(*parsed.findAttribute("REUSE_MAXSTEPS"), 5.0);
+            Attributes::setReal(*parsed.findAttribute("REUSE_MAXTIME"), 6e-12);
+            Attributes::setReal(*parsed.findAttribute("REUSE_TOL"), 0.025);
+            const auto selected =
+                    std::get<AxisymmetricRZConfig>(buildSpaceChargeConfig(parsed, {}));
+            EXPECT_TRUE(selected.reuse.enabled);
+            EXPECT_EQ(selected.reuse.maximumSteps, 5u);
+            EXPECT_DOUBLE_EQ(selected.reuse.maximumTime, 6e-12);
+            EXPECT_DOUBLE_EQ(selected.reuse.tolerance, 0.025);
+        }
+
+        TEST(SpaceChargeConfigTest, RejectsInvalidAxisymmetricFieldReuseLimits) {
+            constexpr double infinity = std::numeric_limits<double>::infinity();
+            constexpr double nan      = std::numeric_limits<double>::quiet_NaN();
+            for (const auto& [attribute, value] :
+                 {std::pair{"REUSE_MAXSTEPS", 0.0}, std::pair{"REUSE_MAXSTEPS", -1.0},
+                  std::pair{"REUSE_MAXSTEPS", 1.5}, std::pair{"REUSE_MAXSTEPS", infinity},
+                  std::pair{"REUSE_MAXSTEPS", std::numeric_limits<double>::max()},
+                  std::pair{"REUSE_MAXTIME", 0.0}, std::pair{"REUSE_MAXTIME", -1e-12},
+                  std::pair{"REUSE_MAXTIME", infinity}, std::pair{"REUSE_MAXTIME", nan},
+                  std::pair{"REUSE_TOL", 0.0}, std::pair{"REUSE_TOL", -0.01},
+                  std::pair{"REUSE_TOL", 1.0}, std::pair{"REUSE_TOL", 1.1},
+                  std::pair{"REUSE_TOL", nan}}) {
+                SCOPED_TRACE(::testing::Message() << attribute << '=' << value);
+                TestableFieldSolverCmd parsed;
+                parsed.setType("AXISYMMETRIC");
+                Attributes::setReal(*parsed.findAttribute("NR"), 8);
+                parsed.setNZ(16);
+                Attributes::setReal(*parsed.findAttribute(attribute), value);
+                EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            }
+
+            AxisymmetricRZConfig config;
+            config.radialCells        = 8;
+            config.longitudinalCells  = 16;
+            config.reuse.maximumSteps = 0;
+            EXPECT_THROW(validateSpaceChargeConfig(SpaceChargeConfig(config)), OpalException);
+        }
+
+        TEST(SpaceChargeConfigTest, RejectsExplicitAxisymmetricFieldReuseOnOtherSolvers) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("OPEN");
+            parsed.setNX(8);
+            parsed.setNY(8);
+            parsed.setNZ(16);
+            EXPECT_NO_THROW((void)buildSpaceChargeConfig(parsed, {}));
+
+            // Even explicitly supplying the default is invalid for another solver.
+            for (const auto& [attribute, value] :
+                 {std::pair{"REUSE_MAXSTEPS", 8.0}, std::pair{"REUSE_MAXTIME", 24e-12},
+                  std::pair{"REUSE_TOL", 0.01}}) {
+                SCOPED_TRACE(attribute);
+                TestableFieldSolverCmd invalid;
+                invalid.setType("OPEN");
+                invalid.setNX(8);
+                invalid.setNY(8);
+                invalid.setNZ(16);
+                Attributes::setReal(*invalid.findAttribute(attribute), value);
+                EXPECT_THROW((void)buildSpaceChargeConfig(invalid, {}), OpalException);
+            }
+            Attributes::setBool(*parsed.findAttribute("REUSE_FIELDS"), false);
             EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
         }
 
@@ -418,6 +587,31 @@ namespace opalx::spacecharge {
                   double(std::numeric_limits<int>::max()) + 1.0}) {
                 command.setNX(value);
                 EXPECT_THROW((void)buildSpaceChargeConfig(command, {}), OpalException);
+            }
+        }
+
+        TEST(SpaceChargeConfigBuilderTest, TakesFFT2D5SliceBatchFromCommandLineOption) {
+            TestableFieldSolverCmd command;
+            command.setType("FFT2D5");
+            command.setNX(8);
+            command.setNY(8);
+            command.setNZ(8);
+            command.setRefPathFileName("design-path.dat");
+            const int previous = Options::fft2d5BatchSize;
+            // 0 means --2D5BatchSize was not given.
+            for (const auto& [option, expected] :
+                 {std::pair{0, 64}, std::pair{1, 1}, std::pair{8, 8}}) {
+                Options::fft2d5BatchSize = option;
+                const auto config = std::get<FFT2D5Config>(buildSpaceChargeConfig(command, {}));
+                EXPECT_EQ(config.sliceBatchSize, expected) << "option " << option;
+                EXPECT_EQ(config.referencePathFile, "design-path.dat");
+            }
+            Options::fft2d5BatchSize = previous;
+
+            FFT2D5Config invalid;
+            for (const int batch : {-1, 0}) {
+                invalid.sliceBatchSize = batch;
+                EXPECT_THROW(validateSpaceChargeConfig(SpaceChargeConfig(invalid)), OpalException);
             }
         }
 

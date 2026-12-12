@@ -223,6 +223,56 @@ TEST_F(CyclotronProbeTest, StationaryRefreshPreservesArmingAndResumedCrossingTim
     EXPECT_NEAR(sample.crossing.time, 11e-9, 1e-23);
 }
 
+TEST_F(CyclotronProbeTest, ClippedCrossingsAdvanceHistoryWithoutConsumingPassages) {
+    // A particle first crosses the infinite plane outside the finite segment,
+    // then returns through the segment. Clipping must retain endpoint history
+    // without publishing a sample or leaving a gap in the passage numbers.
+    for (bool reversed : {false, true}) {
+        const Segment segment = reversed ? Segment{Vector(0, 0, 1), Vector(0, 0, -1)}
+                                         : Segment{Vector(0, 0, -1), Vector(0, 0, 1)};
+        State state;
+        Sample sample;
+        sample.turn          = 91;
+        sample.crossing.time = -1;
+        ASSERT_EQ(update(segment, state, 42, point(-1, 2, 1, 0, 0), sample), Status::Initialized);
+        ASSERT_EQ(update(segment, state, 42, point(1, 2, 1, 0, 2), sample), Status::Advanced);
+        EXPECT_EQ(state.passages, 0);
+        EXPECT_EQ(sample.turn, 91u);
+        EXPECT_DOUBLE_EQ(sample.crossing.time, -1);
+        EXPECT_DOUBLE_EQ(state.forward.previous.time, 2);
+        EXPECT_DOUBLE_EQ(state.reverse.previous.time, 2);
+        ASSERT_EQ(update(segment, state, 42, point(1, 0, -1, 0, 3), sample), Status::Advanced);
+        ASSERT_EQ(update(segment, state, 42, point(-1, 0, -1, 0, 5), sample), Status::Crossing);
+        EXPECT_EQ(sample.turn, 1u);
+        EXPECT_DOUBLE_EQ(sample.crossing.time, 4);
+        EXPECT_DOUBLE_EQ(sample.crossing.position(2), 0);
+        // At the halfway crossing, px=(-1+3)/2=1. A symmetric flip to +1
+        // would give zero normal momentum and correctly suppress the crossing.
+        ASSERT_EQ(update(segment, state, 42, point(1, 0, 3, 0, 7), sample), Status::Crossing);
+        EXPECT_EQ(sample.turn, 2u);
+        EXPECT_DOUBLE_EQ(sample.crossing.time, 6);
+        EXPECT_DOUBLE_EQ(sample.crossing.momentum(0), 1);
+    }
+}
+
+TEST_F(CyclotronProbeTest, RejectedCrossingCanBeRetriedWithoutLosingArmedHistory) {
+    const Segment segment{Vector(0, 0, -1), Vector(0, 0, 1)};
+    State state;
+    Sample sample;
+    ASSERT_EQ(update(segment, state, 42, point(-1, 0, 1, 0, 1), sample), Status::Initialized);
+    auto bad        = point(1, 0, 1, 0, 3);
+    bad.momentum(1) = std::numeric_limits<double>::infinity();
+    EXPECT_EQ(update(segment, state, 42, bad, sample), Status::InvalidInput);
+    EXPECT_EQ(update(segment, state, 42, point(1, 0, 1, 0, 0), sample), Status::DecreasingTime);
+    EXPECT_EQ(state.passages, 0);
+    EXPECT_DOUBLE_EQ(state.forward.previous.time, 1);
+    EXPECT_DOUBLE_EQ(state.reverse.previous.time, 1);
+    ASSERT_EQ(update(segment, state, 42, point(1, 0, 1, 0, 3), sample), Status::Crossing);
+    EXPECT_EQ(sample.turn, 1u);
+    EXPECT_DOUBLE_EQ(sample.crossing.time, 2);
+    EXPECT_DOUBLE_EQ(sample.crossing.position(0), 0);
+}
+
 TEST_F(CyclotronProbeTest, ConfigurationValidationAndLegacyMapping) {
     ProbeRep probe("mapping");
     probe.setDimensions(.1, .2, .3, .4);

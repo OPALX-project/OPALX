@@ -54,9 +54,12 @@ ScalingFFAMagnet* ScalingFFAMagnet::clone() const {
 }
 
 void ScalingFFAMagnet::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
+    // This accumulating API contributes no field at B0=0. Keep the element
+    // in geometry/aperture traversal; raw getters still overwrite their output.
+    if (config_m.Bz_m == 0.) return;
     // Kernel launch over all particles
     scaling_ffa_detail::FieldEvaluator::evaluate(
-            config_m, efm_m, pc->R.getView(), pc->B.getView(), true);
+            config_m, efm_m, pc->R.getView(), pc->B.getView(), true, &pc->externalFieldScratch());
 }
 
 void ScalingFFAMagnet::getCylindricalCoordinates(

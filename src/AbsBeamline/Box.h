@@ -70,6 +70,14 @@ public:
      */
     virtual size_t markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc) override;
 
+    /** Mark using element-local positions computed in registers from the source frame.
+     * Null transform means positions are already local. Particle R/P/E/B and spin are
+     * read-only; only InvalidMask is updated. Specialized apertures override this overload
+     * as well as retaining the legacy one-argument entry point. */
+    virtual size_t markOutsideAperture(
+            const std::shared_ptr<ParticleContainer_t>& pc,
+            const CoordinateSystemTrafo* toLocal) override;
+
     /**
      * @brief Set the transverse size of the block.
      * @param halfWidth  Half of the full width along local x [m].

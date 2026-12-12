@@ -200,6 +200,18 @@ void MeshGenerator::add(const ElementBase& element) {
         length     = end - start;
         auto apert = element.getAperture();
 
+        // Only the local display dimensions are replaced. In particular, do not
+        // turn an unbounded tracking aperture into a particle-loss boundary.
+        if ((element.getType() == ElementType::RFCAVITY
+             || element.getType() == ElementType::TRAVELINGWAVE)
+            && (apert.first == ApertureType::RECTANGULAR || apert.first == ApertureType::ELLIPTICAL)
+            && (apert.second.size() < 2 || !isBoundedMeshHalfSize(apert.second[0])
+                || !isBoundedMeshHalfSize(apert.second[1]))) {
+            apert.second = {
+                    hasDriftReference_m ? driftMinor_m : 0.05,
+                    hasDriftReference_m ? driftMajor_m : 0.05};
+        }
+
         if (apert.second.size() >= 2 && isBoundedMeshHalfSize(apert.second[0])
             && isBoundedMeshHalfSize(apert.second[1])) {
             if (element.getType() == ElementType::TRAVELINGWAVE

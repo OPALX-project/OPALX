@@ -51,8 +51,8 @@ namespace opalx::spacecharge {
     };
 
     /**
-     * @brief Homogeneous Dirichlet plane in the CartesianPIC3D solve frame.
-     * @note planeZ is in metres; image charges or shifted Green functions enforce zero potential.
+     * @brief Homogeneous Dirichlet plane specified by the source plane coordinate in metres.
+     * @note The selected space-charge algorithm evaluates the plane in its own solve frame.
      */
     struct DirichletPlaneConfig {
         DirichletPlaneType kind        = DirichletPlaneType::None;
@@ -128,9 +128,48 @@ namespace opalx::spacecharge {
         bool closedRing                                   = false;
         bool scatterLongitudinally                        = true;
         std::string referencePathFile;
+        /// Transverse slices per batched FFT, at least one (command line --2D5BatchSize).
+        int sliceBatchSize = 64;
     };
 
-    using SpaceChargeConfig = std::variant<CartesianPIC3DConfig, FFT2D5Config>;
+    /** Linear transverse RMS closure for an infinite uniform coasting ellipse.
+     * Current magnitude [A] is independent of BCHARGE, particle weights and SIGMAZ.
+     * No longitudinal force, finite-bunch ends, pipe/image fields or mesh solve.
+     * Tracking supplies the reference-velocity transverse force as effective E,
+     * B=0; these are not physical self-field diagnostics and cannot drive spin.
+     */
+    struct CoastingKvConfig {
+        CartesianGridConfig grid;  ///< Initial particle storage only; never a Poisson mesh.
+        double current = 0;
+    };
+
+    /** @brief Opt-in limits for reusing a previously solved axisymmetric field grid. */
+    struct AxisymmetricRZReuseConfig {
+        static constexpr std::size_t defaultMaximumSteps = 8;
+        static constexpr double defaultMaximumTime       = 24e-12;
+        static constexpr double defaultTolerance         = 0.01;
+
+        bool enabled             = false;
+        std::size_t maximumSteps = defaultMaximumSteps;  ///< Step limit from the last full solve.
+        double maximumTime = defaultMaximumTime;  ///< Time limit [s] from the last full solve.
+        double tolerance   = defaultTolerance;    ///< Fractional limit on reuse criteria.
+    };
+
+    /** @brief Free-space axisymmetric field of a finite bunch. */
+    struct AxisymmetricRZConfig {
+        static constexpr double defaultMinimumLongitudinalCellSize = 1.0e-7;
+
+        /// Cartesian particle layout and a common margin for the r-z grid.
+        CartesianGridConfig grid{.decomposition = {false, false, true}};
+        std::size_t radialCells            = 0;
+        std::size_t longitudinalCells      = 0;
+        double minimumLongitudinalCellSize = defaultMinimumLongitudinalCellSize;  ///< Rest-frame m.
+        DirichletPlaneConfig dirichletPlane;
+        AxisymmetricRZReuseConfig reuse;
+    };
+
+    using SpaceChargeConfig = std::variant<
+            CartesianPIC3DConfig, FFT2D5Config, CoastingKvConfig, AxisymmetricRZConfig>;
 
     /** @brief Reject unsupported or inconsistent Poisson settings. */
     void validatePoissonSolverConfig(const PoissonSolverConfig& config);

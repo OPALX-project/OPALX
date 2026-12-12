@@ -223,6 +223,14 @@ public:
     bool isInside(const Vector_t<double, 3>& r) const override;
     /** Mark every particle that leaves the aperture inside the body, in arc coordinates */
     size_t markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc) override;
+
+    /** Mark using element-local positions computed in registers from the source frame.
+     * Null transform means positions are already local. Particle R/P/E/B and spin are
+     * read-only; only InvalidMask is updated. Specialized apertures override this overload
+     * as well as retaining the legacy one-argument entry point. */
+    virtual size_t markOutsideAperture(
+            const std::shared_ptr<ParticleContainer_t>& pc,
+            const CoordinateSystemTrafo* toLocal) override;
     /** Apply the field to the reference particle.
      *
      *  @return true if the particle is outside the aperture inside the field extent.

@@ -156,7 +156,7 @@ private:
     bool bareTracking_m =
             false;  ///< NONE backend; diagnostic eligibility is independent of retries.
     bool allowBoundaryControl_m =
-            true;  ///< Restrict retries to bare, undiagnosed Cartesian solves.
+            true;  ///< Restrict retries to repeatable NONE or analytic KV solves.
     std::optional<ClosedOrbitInitialState> initialOrbit_m;
     /// Per-container reference momentum [beta*gamma] set on BEAM; empty uses the bunch mean.
     std::vector<std::optional<Vector_t<double, 3>>> beamReferenceMomenta_m;
@@ -205,6 +205,7 @@ private:
     bool spatialRing_m =
             false;  ///< Select analytic ring fields by physical position, independent of retries.
     bool boundaryControlled_m = false;
+    bool hasMonitors_m = false;  ///< Prepared MONITOR presence; passive PROBEs are independent.
     /// Internal subset experiment; one selects every particle (ordinary default).
     unsigned long long boundaryControlStride_m = 1;
     double boundaryStepDt_m                    = 0;  ///< Accepted/trial collective substep cap [s].
@@ -215,6 +216,7 @@ private:
     opalx::spacecharge::SpaceChargeSolver*
             spaceChargeSolver_m;  ///< Borrowed run-lifetime space-charge solver.
     opalx::spacecharge::DirichletPlaneConfig dirichletPlane_m;
+    bool axisymmetricSpaceCharge_m = false;
     std::vector<std::uint8_t> spaceChargeContainerActivity_m;
     OpalBeamline itsOpalBeamline_m;  ///< Cloned field elements and coordinate transforms.
     /// Generic per-run behavior created by placed elements.
@@ -387,8 +389,12 @@ public:
     void evolveSpinHalfStep(PartBunch_t::ParticleContainer_t& pc);
 
     /** @brief Build the current tracker-frame context and dispatch the configured space-charge
-     * solve. */
-    void computeSpaceChargeFields(OrbitThreader& sourceOth);
+     * solve.
+     * @param sourceOth Source reference-orbit lookup supplied to optional element interactions.
+     * @param birthsIncluded New particles were emitted before this solve (axisymmetric midpoint
+     * path); retain the sampler's fractional birth-step charge weighting.
+     */
+    void computeSpaceChargeFields(OrbitThreader& sourceOth, bool birthsIncluded = false);
 
     /// @brief Apply external fields from elements intersecting each active container.
     /// @param oths Per-container orbit threaders (one per distinct species; same-species
@@ -429,7 +435,12 @@ public:
             const std::function<
                     void(const std::shared_ptr<ElementBase>&,
                          const std::shared_ptr<ParticleContainer_t>&)>& func,
-            bool spatialCandidates);
+            bool spatialCandidates,
+            const std::function<void(
+                    const std::shared_ptr<ElementBase>&,
+                    const std::shared_ptr<ParticleContainer_t>&, const CoordinateSystemTrafo&)>&
+                    apertureFunc  = {},
+            bool frameAwareFields = false);
 
     /// @brief Mark particles outside the transverse aperture of each nearby element.
     /// @param oths Per-container orbit threaders used for element queries.

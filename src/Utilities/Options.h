@@ -36,7 +36,7 @@ namespace Options {
     extern bool info;
     extern int infoLevel;
 
-    /// Requested FFT2D5 batch size; zero uses serial slices on one rank and batch one with MPI.
+    /// Requested FFT2D5 slice batch size; zero (no --2D5BatchSize) uses the default of 64.
     extern int fft2d5BatchSize;
 
     /// Trace flag.

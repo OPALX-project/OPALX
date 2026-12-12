@@ -26,7 +26,8 @@ namespace orbit_threader_diagnostics {
      */
     struct Work {
         std::uint64_t nominalSteps{0}, advances{0}, trials{0}, acceptedSteps{0};
-        std::uint64_t capSplits{0}, supportSplits{0}, fieldSamples{0}, elementFields{0};
+        std::uint64_t capSplits{0}, supportSplits{0}, interpolationSplits{0}, fieldSamples{0},
+                elementFields{0};
         std::uint64_t supportLookups{0}, bodyLookups{0}, elementTests{0};
         std::uint64_t membershipReuses{0}, exitIterations{0};
         std::uint64_t samples{0}, segments{0}, rays{0}, logRows{0};
@@ -127,7 +128,8 @@ namespace orbit_threader_diagnostics {
             out << "* " << phaseNames[phase] << ": nominal_steps=" << w.nominalSteps
                 << " advances=" << w.advances << " trials=" << w.trials
                 << " accepted_steps=" << w.acceptedSteps << " cap_splits=" << w.capSplits
-                << " support_splits=" << w.supportSplits << " max_depth=" << w.maxDepth
+                << " support_splits=" << w.supportSplits
+                << " interpolation_splits=" << w.interpolationSplits << " max_depth=" << w.maxDepth
                 << " min_accepted_dt_s=" << (w.acceptedSteps ? w.minAcceptedDt : 0.0)
                 << " step_cap_s=" << (w.advances ? w.stepCap : 0.0) << '\n'
                 << "* " << phaseNames[phase] << ": support_lookups=" << w.supportLookups

@@ -261,6 +261,11 @@ void ElementBase::apply(
 }
 
 size_t ElementBase::markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc) {
+    return markOutsideAperture(pc, nullptr);
+}
+
+size_t ElementBase::markOutsideAperture(
+        const std::shared_ptr<ParticleContainer_t>& pc, const CoordinateSystemTrafo* toLocal) {
     if (!pc || !getFlagDeleteOnTransverseExit()) {
         return 0;
     }
@@ -283,19 +288,30 @@ size_t ElementBase::markOutsideAperture(const std::shared_ptr<ParticleContainer_
     const double xLimit     = aperture_m.second[0];
     const double yLimit     = aperture_m.second[1];
 
-    auto Rview   = pc->R.getView();
-    auto invalid = pc->InvalidMask.getView();
+    // Capture values, never the host transform pointer, in the device kernel.
+    const CoordinateSystemTrafo identity;
+    const auto& frame    = toLocal ? *toLocal : identity;
+    const bool transform = toLocal != nullptr;
+    const auto origin    = frame.getOrigin();
+    const auto rotation  = frame.getRotationMatrix();
+    auto Rview           = pc->R.getView();
+    auto invalid         = pc->InvalidMask.getView();
 
     size_t localMarked = 0;
     Kokkos::parallel_reduce(
             "ElementBase::markOutsideAperture", nLocal,
             KOKKOS_LAMBDA(const size_t i, size_t& count) {
+                Vector_t<double, 3> position = Rview(i);
+                if (transform) {
+                    const Vector_t<double, 3> delta = position - origin;
+                    position                        = prod_vector(rotation, delta);
+                }
                 // z-window [zBegin, zEnd), matching isInside; z is measured in
                 // the element-local frame.
-                const bool inZ = Rview(i)[2] >= zBegin && Rview(i)[2] < zEnd;
+                const bool inZ = position[2] >= zBegin && position[2] < zEnd;
                 const bool hit = inZ
                                  && !ApertureHelper::isInsideAperture(
-                                         Rview(i)[0], Rview(i)[1], type, xLimit, yLimit);
+                                         position[0], position[1], type, xLimit, yLimit);
                 const bool newlyMarked = hit && !invalid(i);
                 invalid(i)             = invalid(i) || hit;
                 count += newlyMarked ? 1 : 0;

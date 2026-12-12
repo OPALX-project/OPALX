@@ -24,6 +24,10 @@
 #include "BeamlineGeometry/Geometry.h"
 #include "Physics/Physics.h"
 
+namespace variable_rf_detail {
+    struct FieldEvaluator;
+}
+
 /** @class VariableRFCavity
  *
  *  Generates a field like
@@ -204,6 +208,7 @@ public:
     void initialiseTimeDependencies() const;
 
 protected:
+    friend struct variable_rf_detail::FieldEvaluator;
     void initNull();
     mutable std::shared_ptr<AbstractTimeDependence> phaseTD_m;
     mutable std::shared_ptr<AbstractTimeDependence> amplitudeTD_m;
@@ -223,6 +228,18 @@ protected:
             const Vector_t<double, 3>& R, Vector_t<double, 3>& E, double E0, double integralF,
             double phi, double halfWidth, double halfHeight, double length);
 };
+
+namespace variable_rf_detail {
+    /** Internal shared launcher. Optional parent-to-element transform changes
+     * only the input point and the new E contribution; the ordinary local apply
+     * and the framed path share host time models and the exact support formula.
+     */
+    struct FieldEvaluator {
+        static void apply(
+                const VariableRFCavity&, const std::shared_ptr<ParticleContainer_t>&,
+                const CoordinateSystemTrafo* toLocal = nullptr);
+    };
+}  // namespace variable_rf_detail
 
 KOKKOS_INLINE_FUNCTION bool VariableRFCavity::computeField(
         const Vector_t<double, 3>& R, Vector_t<double, 3>& E, const double E0,

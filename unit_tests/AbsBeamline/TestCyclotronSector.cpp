@@ -43,6 +43,24 @@ protected:
         }
     }
     void TearDown() override { std::filesystem::remove(filename); }
+    std::shared_ptr<const CyclotronSectorFieldMap> fullCircleMap() {
+        // Distinct field values in every quadrant: folding into a repeated
+        // sector would change the field, as it does for the Injector 2 map.
+        std::ofstream out(filename);
+        out << "1000 100 0 45\n";
+        for (int i = 0; i < 13; ++i)
+            out << "header ";
+        out << "5 8 a b c d e 0 a b c d a b c d e f LREC= a b c d e\n";
+        for (int i = 0; i < 5; ++i) {
+            if (i) out << "a b c d e f\n";
+            for (int channel = 0; channel < 4; ++channel)
+                for (int j = 0; j < 8; ++j)
+                    out << (channel == 0 ? 10 * (1 + .1 * i + .05 * j) : 0) << ' ';
+            out << '\n';
+        }
+        out.close();
+        return CyclotronSectorFieldMap::read(filename);
+    }
 };
 TEST_F(CyclotronTest, MapUnitsDerivativesSeamAndSharedStorage) {
     auto map = CyclotronSectorFieldMap::read(filename);
@@ -70,6 +88,38 @@ TEST_F(CyclotronTest, WedgeBoundsAndOffPlaneField) {
     EXPECT_FALSE(sector.isInside(Vector_t<double, 3>(0, 0, -1e-8)));
     EXPECT_FALSE(sector.isInside(Vector_t<double, 3>(0, 0.051, 0)));
     EXPECT_TRUE(sector.isInside(Vector_t<double, 3>(0, 0, 0)));
+}
+TEST_F(CyclotronTest, FullAnnulusPreservesDistinctQuadrantsAndGridCells) {
+    CyclotronSector sector("full circle");
+    const auto map = fullCircleMap();
+    EXPECT_NO_THROW(sector.configure(map, 1, -.05, .05, 1, {}));
+    EXPECT_THROW(sector.configure(map, 0, -.05, .05, 1, {}), OpalException);
+    EXPECT_THROW(sector.configure(map, 2, -.05, .05, 1, {}), OpalException);
+    // configure() with a mismatched map must not be followed by field queries.
+    sector.configure(map, 1, -.05, .05, 1, {});
+    const std::array<Vector_t<double, 3>, 4> points{
+            Vector_t<double, 3>(.05, 0, 0), Vector_t<double, 3>(-1.2, 0, 1.25),
+            Vector_t<double, 3>(-2.45, 0, 0), Vector_t<double, 3>(-1.2, 0, -1.25)};
+    for (unsigned quadrant = 0; quadrant < points.size(); ++quadrant) {
+        SCOPED_TRACE(quadrant);
+        const auto& point = points[quadrant];
+        ASSERT_TRUE(sector.isInside(point));
+        EXPECT_EQ(sector.interpolationCell(point)[1], 2 * quadrant);
+        Vector_t<double, 3> e(0), b(0);
+        sector.apply(point, Vector_t<double, 3>(0), 0, e, b);
+        EXPECT_NEAR(b[1], 1.25 + .1 * quadrant, 1e-14);
+        EXPECT_TRUE(
+                device_external::cyclotronSectorMayIntersect(
+                        sector.getGeometry(), CoordinateSystemTrafo(), point, point));
+    }
+    // The full annulus owns both sides of atan2's +/-pi cut and the zero seam.
+    for (double phi :
+         {-Physics::pi - 1e-8, -Physics::pi, -Physics::pi + 1e-8, -1e-8, -1e-18, -0.0, 0.0, 1e-8}) {
+        const Vector_t<double, 3> point(1.25 * std::cos(phi) - 1.2, 0, 1.25 * std::sin(phi));
+        EXPECT_TRUE(sector.isInside(point)) << phi;
+    }
+    EXPECT_FALSE(sector.isInside(Vector_t<double, 3>(.21, 0, 0)));
+    EXPECT_FALSE(sector.isInside(Vector_t<double, 3>(.05, .051, 0)));
 }
 TEST_F(CyclotronTest, RejectsTruncatedMap) {
     {
@@ -169,6 +219,56 @@ TEST_F(CyclotronTest, DeviceParticleFieldMatchesHostIncludingTrim) {
                 EXPECT_DOUBLE_EQ(b(i)[d], initial[d]);
                 EXPECT_DOUBLE_EQ(direct(i)[d], initial[d]);
             }
+        }
+    }
+}
+
+TEST_F(CyclotronTest, FullAnnulusDeviceKernelAndDescriptorMatchHostAcrossSeams) {
+    CyclotronSector sector("full circle");
+    sector.configure(fullCircleMap(), 1, -.05, .05, 1, {});
+    std::vector<Vector_t<double, 3>> points;
+    for (double phi :
+         {0., .5 * Physics::pi, Physics::pi, 1.5 * Physics::pi, -Physics::pi - 1e-8,
+          -Physics::pi + 1e-8, -1e-8, -1e-18, 1e-8})
+        points.emplace_back(1.25 * std::cos(phi) - 1.2, .01, 1.25 * std::sin(phi));
+    const auto supportedPoints = points.size();
+    points.emplace_back(.21, 0, 0);
+    points.emplace_back(.05, .051, 0);
+    points.emplace_back(std::numeric_limits<double>::quiet_NaN(), 0, 0);
+    ippl::NDIndex<3> domain;
+    for (int d = 0; d < 3; ++d)
+        domain[d] = ippl::Index(8);
+    ippl::UniformCartesian<double, 3> mesh(domain, Vector_t<double, 3>(1), Vector_t<double, 3>(-4));
+    std::array<bool, 3> decomp{true, true, true};
+    ippl::FieldLayout<3> layout(MPI_COMM_WORLD, domain, decomp, false);
+    auto pc = std::make_shared<ParticleContainer_t>(mesh, layout);
+    pc->setBunchStateHandler(std::make_shared<BunchStateHandler>());
+    pc->createParticles(points.size());
+    auto positions = Kokkos::create_mirror_view(pc->R.getView());
+    for (size_t i = 0; i < points.size(); ++i)
+        positions(i) = points[i];
+    Kokkos::deep_copy(pc->R.getView(), positions);
+    const Vector_t<double, 3> initial(.5, -.25, .75);
+    Kokkos::deep_copy(pc->B.getView(), initial);
+    sector.apply(pc);
+    const auto b = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+    Kokkos::View<Vector_t<double, 3>*> descriptorB("full circle fields", points.size());
+    Kokkos::View<int*> descriptorSupport("full circle support", points.size());
+    evaluateSectorDescriptor(
+            sector.deviceField(), pc->R.getView(), descriptorB, descriptorSupport, initial);
+    const auto direct = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), descriptorB);
+    const auto supported =
+            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), descriptorSupport);
+    for (size_t i = 0; i < points.size(); ++i) {
+        SCOPED_TRACE(i);
+        const bool inside = i < supportedPoints;
+        EXPECT_EQ(sector.isInside(points[i]), inside);
+        EXPECT_EQ(supported(i), inside);
+        Vector_t<double, 3> expected(initial), e(0);
+        sector.apply(points[i], Vector_t<double, 3>(0), 0, e, expected);
+        for (int d = 0; d < 3; ++d) {
+            EXPECT_NEAR(b(i)[d], expected[d], 1e-14);
+            EXPECT_NEAR(direct(i)[d], expected[d], 1e-14);
         }
     }
 }

@@ -47,12 +47,15 @@ namespace endfieldmodel {
     template <class Config, class C>
     KOKKOS_INLINE_FUNCTION void Enge::functionPoint(
             const Config& config, double x, int n, C values) {
-        EngeWorkspace wsLow;
-        getEngeImpl(config, x - config.x0_m, n, wsLow);
-        EngeWorkspace wsHigh;
-        getEngeImpl(config, -x - config.x0_m, n, wsHigh);
-        double* engeLow  = wsLow.enge;
-        double* engeHigh = wsHigh.enge;
+        EngeWorkspace ws;
+        getEngeImpl(config, x - config.x0_m, n, ws);
+        // Only the completed derivatives survive the first edge. Reuse the
+        // polynomial/exponential scratch for the second edge on host and device.
+        double engeLow[EngeWorkspace::max_derivative + 1];
+        for (int i = 0; i <= n; ++i)
+            engeLow[i] = ws.enge[i];
+        getEngeImpl(config, -x - config.x0_m, n, ws);
+        double* engeHigh = ws.enge;
         values(0)        = -1 + (engeLow[0] + engeHigh[0]);
         for (int i = 1; i <= n; ++i) {
             if (i % 2 == 1)
@@ -77,26 +80,56 @@ namespace endfieldmodel {
         }
     }
 
-    // Use
-    // d^n E/dx^n = a_n1m1 F(n1) g(m1) + a_n2m1m2 F(n2) g(m1)g(m2)+...
-    // where
     template <class Config>
     KOKKOS_INLINE_FUNCTION double Enge::getEngeImpl(
             const Config& config, double x, int n, EngeWorkspace& ws) {
-        setupWorkspaceImpl(config, x, n, ws);
-        for (int k = 0; k <= n; ++k) {
-            const auto& qt = config.gIndices[k];
-            double e       = 0;
-            for (size_t i = 0; i < qt.extent(0); ++i) {
-                double ei(qt(i, 0));
-                for (size_t j = 1; j < qt.extent(1); ++j) {
-                    double de = Kokkos::pow(ws.gNVec[j - 1], static_cast<int>(qt(i, j)));
-                    ei *= de;
-                }
-                if (ei != ei) ei = 0;  // div 0, usually g == 0 and index < 0
-                e += ei;
-            }
-            ws.enge[k] = e;
+        if (n < 0 || n > EngeWorkspace::max_derivative)
+            Kokkos::abort("Enge: derivative order must be between 0 and 12");
+
+        // Factorial-normalized Taylor coefficients of h(x+t), for an arbitrary
+        // polynomial degree. Horner multiplication by (x+t)/lambda generates
+        // the complete requested prefix without powers or derivative tables.
+        const double inverseLambda = 1. / config.lambda_m;
+        const double scaledX       = x * inverseLambda;
+        const size_t degreePlusOne = config.a_m.size();
+        ws.hNVec[0]                = degreePlusOne ? config.a_m(degreePlusOne - 1) : 0.;
+        for (int k = 1; k <= n; ++k)
+            ws.hNVec[k] = 0.;
+        for (size_t i = degreePlusOne; i > 1; --i) {
+            for (int k = n; k > 0; --k)
+                ws.hNVec[k] = scaledX * ws.hNVec[k] + inverseLambda * ws.hNVec[k - 1];
+            ws.hNVec[0] = scaledX * ws.hNVec[0] + config.a_m(i - 2);
+        }
+
+        // Keep the exponential's constant term <= 1. For h>=0 evaluate
+        // exp(-h)/(1+exp(-h)); its higher derivatives equal those of
+        // -1/(1+exp(-h)). This also preserves small positive tails in order 0.
+        const bool positive = ws.hNVec[0] >= 0.;
+        if (positive)
+            for (int k = 0; k <= n; ++k)
+                ws.hNVec[k] = -ws.hNVec[k];
+        ws.gNVec[0] = exp(ws.hNVec[0]);
+        for (int k = 1; k <= n; ++k) {
+            double sum = 0.;
+            for (int j = 1; j <= k; ++j)
+                sum += j * ws.hNVec[j] * ws.gNVec[k - j];
+            ws.gNVec[k] = sum / k;
+        }
+
+        // Series inversion of 1+exp(+/-h). Only after the complete recurrence
+        // is available do we convert Taylor coefficients back to derivatives.
+        ws.enge[0] = 1. / (1. + ws.gNVec[0]);
+        for (int k = 1; k <= n; ++k) {
+            double sum = 0.;
+            for (int j = 1; j <= k; ++j)
+                sum += ws.gNVec[j] * ws.enge[k - j];
+            ws.enge[k] = -ws.enge[0] * sum;
+        }
+        if (positive) ws.enge[0] *= ws.gNVec[0];
+        double factorial = 1.;
+        for (int k = 1; k <= n; ++k) {
+            factorial *= k;
+            ws.enge[k] *= positive ? -factorial : factorial;
         }
         return ws.enge[n];
     }

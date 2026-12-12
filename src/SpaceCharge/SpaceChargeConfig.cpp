@@ -5,6 +5,7 @@
 
 #include "SpaceCharge/SpaceChargeConfig.h"
 
+#include "Ippl.h"
 #include "Utilities/OpalException.h"
 
 #include <algorithm>
@@ -153,6 +154,64 @@ namespace opalx::spacecharge {
                     throw OpalException(
                             "validateSpaceChargeConfig", "Unknown FFT2D5 longitudinal mode.");
             }
+            if (config.sliceBatchSize < 1) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "The FFT2D5 slice batch size must be positive.");
+            }
+        }
+
+        void validateAxisymmetricRZ(const AxisymmetricRZConfig& config) {
+            validateGrid(config.grid);
+            validateDirichletPlane(config.dirichletPlane);
+            const auto& decomposition = config.grid.decomposition;
+            if (decomposition[0] || decomposition[1]
+                || (!decomposition[2] && ippl::Comm && ippl::Comm->size() > 1)) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "AXISYMMETRIC uses only longitudinal particle decomposition. Set "
+                        "PARFFTX=FALSE, PARFFTY=FALSE, and PARFFTZ=TRUE for multiple ranks.");
+            }
+            // Each gathered field cell carries Er, Ez and Bphi in a single MPI_Allgatherv.
+            constexpr auto maximumCells =
+                    static_cast<std::size_t>(std::numeric_limits<int>::max()) / 3;
+            if (config.radialCells == 0 || config.longitudinalCells == 0
+                || config.radialCells > maximumCells / config.longitudinalCells) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "AXISYMMETRIC needs positive NR and NZ with 3*NR*NZ fitting an MPI count.");
+            }
+            if (ippl::Comm
+                && config.longitudinalCells < static_cast<std::size_t>(ippl::Comm->size())) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "AXISYMMETRIC needs at least one longitudinal cell (NZ) per MPI rank.");
+            }
+            if (!std::isfinite(config.minimumLongitudinalCellSize)
+                || config.minimumLongitudinalCellSize <= 0.0) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "AXISYMMETRIC MIN_GRID must be finite and positive [m].");
+            }
+            if (config.reuse.maximumSteps == 0) {
+                throw OpalException(
+                        "validateSpaceChargeConfig", "REUSE_MAXSTEPS must be a positive integer.");
+            }
+            if (!std::isfinite(config.reuse.maximumTime) || config.reuse.maximumTime <= 0.0) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "REUSE_MAXTIME must be finite and positive [s].");
+            }
+            if (!std::isfinite(config.reuse.tolerance) || config.reuse.tolerance <= 0.0
+                || config.reuse.tolerance >= 1.0) {
+                throw OpalException(
+                        "validateSpaceChargeConfig", "REUSE_TOL must be a fraction in (0, 1).");
+            }
+            if (config.dirichletPlane.planeDumpFrequency != 0) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "AXISYMMETRIC does not support ZEROFACEPLANEDUMP.");
+            }
         }
 
     }  // namespace
@@ -255,6 +314,14 @@ namespace opalx::spacecharge {
                         validateCartesian(selected);
                     } else if constexpr (std::is_same_v<Config, FFT2D5Config>) {
                         validateFFT2D5(selected);
+                    } else if constexpr (std::is_same_v<Config, AxisymmetricRZConfig>) {
+                        validateAxisymmetricRZ(selected);
+                    } else if constexpr (std::is_same_v<Config, CoastingKvConfig>) {
+                        validateGrid(selected.grid);
+                        if (!std::isfinite(selected.current) || selected.current < 0)
+                            throw OpalException(
+                                    "validateSpaceChargeConfig",
+                                    "KV CURRENT must be finite and nonnegative [A].");
                     } else {
                         static_assert(
                                 std::is_same_v<Config, void>, "Add validation for this algorithm");
@@ -282,6 +349,14 @@ namespace opalx::spacecharge {
                             domain.layoutType         = ParticleLayoutType::SpatialOverlap;
                             domain.overlapCutoff      = selected.p3mCutoff;
                             domain.overlapCutoffCells = selected.p3mCutoffCells;
+                        }
+                    } else if constexpr (std::is_same_v<Config, AxisymmetricRZConfig>) {
+                        // The r-z solver's NZ is independent of the number of MPI ranks.
+                        // Give the Cartesian particle layout enough indices for all z slabs.
+                        if (domain.decomposition[2] && ippl::Comm) {
+                            domain.meshSize[2] = std::max(
+                                    domain.meshSize[2],
+                                    static_cast<std::size_t>(ippl::Comm->size()));
                         }
                     }
                 },

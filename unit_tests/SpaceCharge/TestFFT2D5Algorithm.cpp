@@ -1,886 +1,713 @@
 #include <gtest/gtest.h>
 
 #include "../TemporaryDirectory.h"
-#include "Moments/BeamMoments.h"
-
 #include "Algorithms/CoordinateSystemTrafo.h"
 #include "Algorithms/Quaternion.hpp"
 #include "PartBunch/BunchStateHandler.h"
 #include "Physics/Physics.h"
 #include "SpaceCharge/FFT2D5/FFT2D5Algorithm.h"
+#include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
-#include <filesystem>
 #include <fstream>
 #include <iomanip>
-#include <limits>
 #include <memory>
-#include <string>
 #include <vector>
 
 namespace opalx::spacecharge {
     namespace {
 
-        // NVCC extended lambdas need an enclosing function with public access;
-        // GoogleTest's generated TestBody is private. Keep this independent
-        // exhaustive oracle outside the fixture, with the same scoring and ties.
-        template <class PositionView, class MaskView, class ReferenceView>
-        void launchExhaustiveProjectionOracle(
-                PositionView r, MaskView mask, ReferenceView ref, size_t count,
-                FFT2D5Algorithm::VectorView_t expected,
-                FFT2D5Algorithm::SegmentIndexView_t winners) {
-            using Vector          = Vector_t<double, 3>;
-            const size_t segments = ref.extent(0) - 1;
-            Kokkos::parallel_for(
-                    "exhaustiveProjectionOracle", count, KOKKOS_LAMBDA(size_t n) {
-                        if (mask(n)) {
-                            winners(n)  = segments;
-                            expected(n) = Vector(0.);
-                            return;
-                        }
-                        double bestDistance = Kokkos::Experimental::finite_max_v<double>;
-                        size_t best         = 0;
-                        double fraction     = 0.;
-                        Vector closest(0.);
-                        for (size_t i = 0; i < segments; ++i) {
-                            const Vector d       = ref(i + 1) - ref(i);
-                            const double length2 = d.dot(d);
-                            if (length2 <= 0.) continue;
-                            const double u = Kokkos::clamp(d.dot(r(n) - ref(i)) / length2, 0., 1.);
-                            const Vector q = ref(i) + u * d;
-                            const Vector difference = r(n) - q;
-                            const double distance   = difference.dot(difference);
-                            if (distance < bestDistance) {
-                                bestDistance = distance;
-                                best         = i;
-                                fraction     = u;
-                                closest      = q;
-                            }
-                        }
-                        double prefix = 0.;
-                        for (size_t i = 0; i < best; ++i) {
-                            const Vector delta = ref(i + 1) - ref(i);
-                            prefix += euclidean_norm(delta);
-                        }
-                        const Vector direction = ref(best + 1) - ref(best);
-                        const double length    = euclidean_norm(direction);
-                        const Vector tangent   = direction / length;
-                        const Vector normal(0., 1., 0.);
-                        const Vector binormal = ippl::cross(normal, tangent);
-                        const Vector offset   = r(n) - closest;
-                        expected(n) =
-                                Vector(offset.dot(binormal), offset.dot(normal),
-                                       prefix + fraction * length);
-                        winners(n) = best;
-                    });
-        }
+        using Vector    = FFT2D5Algorithm::Vector;
+        using Vectors   = std::vector<Vector>;
+        using Particles = FFT2D5Algorithm::ParticleContainer;
+        using Mode      = FFT2D5LongitudinalFieldMode;
 
-        // Preserve the previous serial device build as an independent exact oracle.
-        void launchSerialGeometryOracle(
-                FFT2D5Algorithm::ReferenceView_t ref,
-                FFT2D5Algorithm::SegmentGeometryView_t geometry,
-                FFT2D5Algorithm::SegmentGeometryView_t bounds) {
-            using T               = FFT2D5Algorithm::T;
-            using Vector3D_t      = FFT2D5Algorithm::Vector3D_t;
-            const size_t segments = ref.extent(0) - 1;
-            const size_t leaves   = bounds.extent(0) / 2;
-            Kokkos::parallel_for(
-                    "serialGeometryOracle", 1, KOKKOS_LAMBDA(size_t) {
-                        T prefix = 0.0;
-                        for (size_t i = 0; i < segments; ++i) {
-                            const Vector3D_t direction = ref(i + 1) - ref(i);
-                            const T length             = euclidean_norm(direction);
-                            for (unsigned d = 0; d < 3; ++d)
-                                geometry(i, d) = direction[d];
-                            geometry(i, 3) = direction.dot(direction);
-                            geometry(i, 4) = length;
-                            geometry(i, 5) = prefix;
-                            prefix += length;
-                        }
-                        // Heap leaves follow segment order; padded leaves have empty boxes.
-                        for (size_t i = 0; i < leaves; ++i) {
-                            for (unsigned d = 0; d < 3; ++d) {
-                                bounds(leaves + i, d) =
-                                        i < segments ? Kokkos::min(ref(i)[d], ref(i + 1)[d])
-                                                     : Kokkos::Experimental::finite_max_v<T>;
-                                bounds(leaves + i, d + 3) =
-                                        i < segments ? Kokkos::max(ref(i)[d], ref(i + 1)[d])
-                                                     : -Kokkos::Experimental::finite_max_v<T>;
-                            }
-                        }
-                        for (size_t i = leaves - 1; i > 0; --i) {
-                            for (unsigned d = 0; d < 3; ++d) {
-                                bounds(i, d) = Kokkos::min(bounds(2 * i, d), bounds(2 * i + 1, d));
-                                bounds(i, d + 3) =
-                                        Kokkos::max(bounds(2 * i, d + 3), bounds(2 * i + 1, d + 3));
-                            }
-                        }
-                    });
+        /// E_x at x = 2 m of two unit line charges at x = +-2 m on 0.5 m cells, from CIC weights.
+        double twoParticleField() {
+            double result = 0.0;
+            for (const double tx : {1.75, 2.25})
+                for (const double ty : {-0.25, 0.25})
+                    for (const double center : {-2.0, 2.0})
+                        for (const double sx : {center - 0.25, center + 0.25})
+                            for (const double sy : {-0.25, 0.25})
+                                result += (SlicePoisson::cellAveragedGreensFunction(
+                                                   tx - sx - 0.5, ty - sy, 0.5, 0.5)
+                                           - SlicePoisson::cellAveragedGreensFunction(
+                                                   tx - sx + 0.5, ty - sy, 0.5, 0.5))
+                                          / (16.0 * Physics::epsilon_0);
+            return result;
         }
 
         class FFT2D5AlgorithmTest : public ::testing::Test {
         protected:
-            using ParticleContainer = FFT2D5Algorithm::ParticleContainer;
-
             static void SetUpTestSuite() {
                 int argc    = 0;
                 char** argv = nullptr;
                 ippl::initialize(argc, argv);
             }
-
             static void TearDownTestSuite() { ippl::finalize(); }
 
             void SetUp() override {
-                pathFile_m = outputDirectory_m.create(
-                                     "opalx-fft2d5-algorithm", ippl::Comm->getCommunicator())
-                             / "fft2d5-design-path.dat";
-                if (ippl::Comm->rank() == 0) {
-                    std::ofstream path(pathFile_m);
-                    path << "s rx ry rz px py pz ex ey ez bx by bz ke t\n";
-                    path << "0 0 0 0 0 0 1 0 0 0 0 0 0 0 0\n";
-                    path << "1 0 0 1 0 0 1 0 0 0 0 0 0 0 0\n";
-                }
-                ippl::Comm->barrier();
-
-                ippl::NDIndex<3> domain;
-                for (unsigned dimension = 0; dimension < 3; ++dimension) {
-                    domain[dimension] = ippl::Index(4);
-                }
-                mesh_m = std::make_unique<Mesh_t<3>>(
-                        domain, Vector_t<double, 3>(0.25), Vector_t<double, 3>(-0.5));
+                if (ippl::Comm->size() != 1) GTEST_SKIP() << "TestFFT2D5Parallel covers ranks.";
+                path_m = directory_m.create("opalx-fft2d5-algorithm", MPI_COMM_WORLD) / "path.dat";
+                writePath({{0, 0, 0}, {0, 0, 6}});
+                const ippl::NDIndex<3> domain{4, 4, 4};
+                mesh_m   = std::make_unique<Mesh_t<3>>(domain, Vector(0.25), Vector(-0.5));
                 layout_m = std::make_unique<FieldLayout_t<3>>(
-                        MPI_COMM_WORLD, domain, std::array<bool, 3>{false, false, false}, false);
-                particles_m  = std::make_shared<ParticleContainer>(*mesh_m, *layout_m);
-                bunchState_m = std::make_shared<BunchStateHandler>();
-                particles_m->setBunchStateHandler(bunchState_m);
+                        MPI_COMM_WORLD, domain, std::array{false, false, false}, false);
+                state_m     = std::make_shared<BunchStateHandler>();
+                particles_m = makeContainer(false);
             }
 
-            void TearDown() override {
-                particles_m.reset();
-                layout_m.reset();
-                mesh_m.reset();
-                ippl::Comm->barrier();
-                outputDirectory_m.reset();
-                ippl::Comm->barrier();
+            /// The charge storage mode is read from Options::useQMAttributes at construction.
+            std::unique_ptr<Particles> makeContainer(bool perParticleCharge) const {
+                const bool previous      = Options::useQMAttributes;
+                Options::useQMAttributes = perParticleCharge;
+                auto container           = std::make_unique<Particles>(
+                        *mesh_m, *layout_m, false, Particles::LayoutType::Spatial, 0.0,
+                        ippl::BC::PERIODIC);
+                Options::useQMAttributes = previous;
+                container->setBunchStateHandler(state_m);
+                return container;
             }
 
-            FFT2D5Config config(FFT2D5LongitudinalFieldMode mode) const {
+            void writePath(const Vectors& points) const {
+                std::ofstream file(path_m);
+                file << std::setprecision(17) << "s rx ry rz px py pz ex ey ez bx by bz ke t\n";
+                for (const auto& p : points)
+                    file << "0 " << p[0] << " " << p[1] << " " << p[2]
+                         << " 0 0 1 0 0 0 0 0 0 0 0\n";
+            }
+
+            FFT2D5Config config(
+                    std::array<std::size_t, 3> cells = {12, 12, 12}, double pipe = 6,
+                    Mode mode = Mode::Open, bool closed = false) const {
                 FFT2D5Config values;
-                values.grid.meshSize         = {4, 4, 4};
+                values.grid.meshSize         = cells;
+                values.grid.decomposition    = {false, false, false};
+                values.pipeSizeX             = pipe;
+                values.pipeSizeY             = pipe;
+                values.beamRadius            = 0.5;
+                values.closedRing            = closed;
                 values.longitudinalFieldMode = mode;
-                values.pipeSizeX             = 1.0;
-                values.pipeSizeY             = 1.0;
-                values.beamRadius            = 0.1;
-                values.referencePathFile     = pathFile_m.string();
+                values.referencePathFile     = path_m.string();
                 return values;
             }
 
-            opalx::test::TemporaryDirectory outputDirectory_m;
-            using Vector                            = Vector_t<double, 3>;
-            static constexpr std::size_t sourceSize = 8;
-            using Vectors                           = std::array<Vector, sourceSize>;
-
-            static Vectors sourcePositions() {
-                return {
-                        {{-0.12, 0.03, 0.25},
-                         {0.08, -0.04, 0.25},
-                         {-0.06, -0.07, 0.40},
-                         {0.10, 0.05, 0.40},
-                         {-0.09, 0.06, 0.55},
-                         {0.07, -0.05, 0.55},
-                         {-0.04, -0.02, 0.70},
-                         {0.11, 0.04, 0.70}}};
-            }
-
-            void writePath(const CoordinateSystemTrafo& labRotation) const {
-                std::ofstream path(pathFile_m);
-                path << std::setprecision(17);
-                path << "s rx ry rz px py pz ex ey ez bx by bz ke t\n";
-                for (const double s : {0.0, 1.0}) {
-                    const Vector point = labRotation.transformTo(Vector(0.0, 0.0, s));
-                    path << s << " " << point[0] << " " << point[1] << " " << point[2]
-                         << " 0 0 1 0 0 0 0 0 0 0 0\n";
-                }
-            }
-
-            void setPhysicalSource(
-                    const Vectors& labPositions, const Vector& labMomentum,
-                    const CoordinateSystemTrafo& referenceToLab,
-                    ParticleContainer* container = nullptr) {
-                auto& particles = container == nullptr ? *particles_m : *container;
-                if (particles.getLocalNum() == 0) particles.createParticles(sourceSize);
-                particles.setQ(1.0e-12);
+            /// Lab positions and momenta stored in the reference frame of @p referenceToLab.
+            static void setSource(
+                    Particles& particles, const Vectors& lab, const Vectors& momenta,
+                    const CoordinateSystemTrafo& referenceToLab = CoordinateSystemTrafo(),
+                    double charge = 1.0, const std::vector<bool>& invalid = {}) {
+                if (particles.getLocalNum() < lab.size())
+                    particles.createParticles(lab.size() - particles.getLocalNum());
+                particles.setQ(charge);
                 particles.setM(Physics::m_e);
                 particles.setToLabTrafo(referenceToLab);
-                auto positions = particles.R.getHostMirror();
-                auto momenta   = particles.P.getHostMirror();
-                for (std::size_t i = 0; i < sourceSize; ++i) {
-                    positions(i) = referenceToLab.transformFrom(labPositions[i]);
-                    momenta(i)   = referenceToLab.rotateFrom(labMomentum);
+                auto r    = particles.R.getHostMirror();
+                auto p    = particles.P.getHostMirror();
+                auto mask = particles.InvalidMask.getHostMirror();
+                for (std::size_t n = 0; n < lab.size(); ++n) {
+                    r(n)    = referenceToLab.transformFrom(lab[n]);
+                    p(n)    = referenceToLab.rotateFrom(momenta[n % momenta.size()]);
+                    mask(n) = n < invalid.size() && invalid[n];
                 }
-                Kokkos::deep_copy(particles.R.getView(), positions);
-                Kokkos::deep_copy(particles.P.getView(), momenta);
-                Kokkos::deep_copy(particles.dt.getView(), 1.0e-12);
-                Kokkos::deep_copy(particles.InvalidMask.getView(), false);
+                Kokkos::deep_copy(particles.R.getView(), r);
+                Kokkos::deep_copy(particles.P.getView(), p);
+                Kokkos::deep_copy(particles.InvalidMask.getView(), mask);
+                Kokkos::deep_copy(particles.dt.getView(), TimeStep);
             }
 
-            SpaceChargeStepState alignedStep(const double originZ) const {
+            SpaceChargeSolveContext context(std::size_t containers = 1) {
+                activity_m.assign(containers, 1);
                 SpaceChargeStepState step;
-                step.timeStep = 1.0e-12;
-                const CoordinateSystemTrafo trackerToSolve(
-                        Vector(0.0, 0.0, originZ),
-                        getQuaternion(
-                                opalx::moments::compute(
-                                        *particles_m, opalx::moments::Moment::MeanMomentum)
-                                        .meanP(),
-                                Vector(0.0, 0.0, 1.0)));
-                step.frames = {trackerToSolve, trackerToSolve.inverted()};
-                return step;
+                step.timeStep = TimeStep;
+                return {activity_m, step};
             }
 
-            Vectors physicalFields(
-                    const bool electric, ParticleContainer* container = nullptr) const {
-                const auto& particles = container == nullptr ? *particles_m : *container;
-                const auto fields     = Kokkos::create_mirror_view_and_copy(
+            static Vectors labFields(const Particles& particles, bool electric) {
+                const auto fields = Kokkos::create_mirror_view_and_copy(
                         Kokkos::HostSpace(),
                         electric ? particles.E.getView() : particles.B.getView());
                 Vectors result;
-                for (std::size_t i = 0; i < sourceSize; ++i) {
-                    result[i] = particles.getToLabTrafo().rotateTo(fields(i));
-                }
+                for (std::size_t n = 0; n < particles.getLocalNum(); ++n)
+                    result.push_back(particles.getToLabTrafo().rotateTo(fields(n)));
                 return result;
             }
 
-            void expectDepositedCharge(
-                    const FFT2D5Algorithm& solver, const double sourceCopies = 1.0) const {
-                const auto* rho = solver.getRho();
-                const auto host =
-                        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), rho->getView());
-                const auto spacing = rho->get_mesh().getMeshSpacing();
-                const auto ng      = static_cast<std::size_t>(rho->getNghost());
-                double densitySum  = 0.0;
-                for (std::size_t i = ng; i < host.extent(0) - ng; ++i) {
-                    for (std::size_t j = ng; j < host.extent(1) - ng; ++j) {
-                        for (std::size_t k = ng; k < host.extent(2) - ng; ++k) {
-                            densitySum += host(i, j, k);
-                        }
-                    }
-                }
-                const double charge = densitySum * spacing[0] * spacing[1] * spacing[2];
-                const double expected =
-                        sourceCopies * sourceSize * particles_m->getChargePerParticle();
-                EXPECT_NEAR(charge, expected, std::abs(expected) * 1.0e-13);
+            static double depositedCharge(const FFT2D5Algorithm& solver) {
+                const auto rho = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), solver.grid().chargeDensity().getView());
+                const auto& h = solver.grid().spacing();
+                double sum    = 0.0;
+                for (std::size_t i = 1; i + 1 < rho.extent(0); ++i)
+                    for (std::size_t j = 1; j + 1 < rho.extent(1); ++j)
+                        for (std::size_t k = 1; k + 1 < rho.extent(2); ++k)
+                            sum += rho(i, j, k);
+                return sum * h[0] * h[1] * h[2];
             }
 
-            void expectSourceRestored(
-                    const Vectors& labPositions, const Vector& labMomentum,
-                    ParticleContainer* container = nullptr) const {
-                const auto& particles = container == nullptr ? *particles_m : *container;
-                const auto positions  = Kokkos::create_mirror_view_and_copy(
-                        Kokkos::HostSpace(), particles.R.getView());
-                const auto momenta = Kokkos::create_mirror_view_and_copy(
-                        Kokkos::HostSpace(), particles.P.getView());
-                const auto timeSteps = Kokkos::create_mirror_view_and_copy(
-                        Kokkos::HostSpace(), particles.dt.getView());
-                for (std::size_t i = 0; i < sourceSize; ++i) {
-                    const Vector r = particles.getToLabTrafo().transformTo(positions(i));
-                    const Vector p = particles.getToLabTrafo().rotateTo(momenta(i));
-                    for (unsigned d = 0; d < 3; ++d) {
-                        EXPECT_NEAR(r[d], labPositions[i][d], 1.0e-13);
-                        EXPECT_NEAR(p[d], labMomentum[d], 1.0e-13);
-                    }
-                    EXPECT_NEAR(timeSteps(i), 1.0e-12, 1.0e-26);
-                }
+            static void expectNear(const Vector& actual, const Vector& expected, double tolerance) {
+                for (unsigned d = 0; d < 3; ++d)
+                    EXPECT_NEAR(actual[d], expected[d], tolerance) << "component " << d;
             }
 
-            std::filesystem::path pathFile_m;
+            static constexpr double TimeStep = 0.5 / 12;
+            opalx::test::TemporaryDirectory directory_m;
+            std::filesystem::path path_m;
             std::unique_ptr<Mesh_t<3>> mesh_m;
             std::unique_ptr<FieldLayout_t<3>> layout_m;
-            std::shared_ptr<ParticleContainer> particles_m;
-            std::shared_ptr<BunchStateHandler> bunchState_m;
-            CoordinateSystemTrafo trackerToSolve_m;
-            CoordinateSystemTrafo solveToTracker_m;
+            std::shared_ptr<BunchStateHandler> state_m;
+            std::unique_ptr<Particles> particles_m;
+            std::vector<std::uint8_t> activity_m;
         };
 
-        TEST_F(FFT2D5AlgorithmTest, WarmupAndFirstPhysicalSolveHaveSeparateTimers) {
-            const int previousBatch  = Options::fft2d5BatchSize;
-            Options::fft2d5BatchSize = 8;
-            const auto positions     = sourcePositions();
-            const Vector momentum(0., 0., .4);
-            setPhysicalSource(positions, momentum, CoordinateSystemTrafo());
-            std::array containers{particles_m.get()};
-            auto settings          = config(FFT2D5LongitudinalFieldMode::Open);
-            settings.grid.meshSize = {16, 16, 16};
-            FFT2D5Algorithm solver(settings, containers, bunchState_m);
-            const auto count = [](const char* name) {
-                return IpplTimings::getMeasurementCount(IpplTimings::getTimer(name));
-            };
-            const auto warmup = count("2D5 Warmup");
-            const auto first  = count("2D5 First Solve");
-            const auto steady = count("2D5 Solve");
-            const auto fft    = count("2D5 FFT Rho");
-            solver.ensureInitialized();
-            EXPECT_EQ(count("2D5 Warmup"), warmup + 1);
-            EXPECT_EQ(count("2D5 FFT Rho"), fft);
-            EXPECT_EQ(count("2D5 First Solve"), first);
-            const auto rho = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), solver.getRho()->getView());
-            for (size_t i = 0; i < rho.extent(0); ++i)
-                for (size_t j = 0; j < rho.extent(1); ++j)
-                    for (size_t k = 0; k < rho.extent(2); ++k)
-                        EXPECT_DOUBLE_EQ(rho(i, j, k), 0.);
-            expectSourceRestored(positions, momentum);
-            const std::array<std::uint8_t, 1> activity{1};
-            ASSERT_NO_THROW(static_cast<void>(solver.solve({activity, alignedStep(0.)})));
-            EXPECT_EQ(count("2D5 First Solve"), first + 1);
-            EXPECT_EQ(count("2D5 Solve"), steady);
-            EXPECT_GT(count("2D5 FFT Rho"), fft);
-            ASSERT_NO_THROW(static_cast<void>(solver.solve({activity, alignedStep(0.)})));
-            EXPECT_EQ(count("2D5 First Solve"), first + 1);
-            EXPECT_EQ(count("2D5 Solve"), steady + 1);
-            const auto physicalFFT = count("2D5 FFT Rho");
-            // Warming another instance must not erase earlier physical measurements.
-            FFT2D5Algorithm another(settings, containers, bunchState_m);
-            another.ensureInitialized();
-            EXPECT_EQ(count("2D5 FFT Rho"), physicalFFT);
-            EXPECT_EQ(count("2D5 Warmup"), warmup + 2);
-            expectSourceRestored(positions, momentum);
-            Options::fft2d5BatchSize = previousBatch;
-        }
-
-        TEST_F(FFT2D5AlgorithmTest, LazyInitializationSkipsEmptySlices) {
-            std::array particles{particles_m.get()};
-            FFT2D5Algorithm solver(
-                    config(FFT2D5LongitudinalFieldMode::Open), particles, bunchState_m);
+        TEST_F(FFT2D5AlgorithmTest, InitializesOnFirstUseAndRejectsInvalidSetups) {
+            FFT2D5Algorithm solver(config({8, 9, 10}, 1), std::array{particles_m.get()}, state_m);
             EXPECT_FALSE(solver.initialized());
-
-            CoordinateFrameTransforms frames{trackerToSolve_m, solveToTracker_m};
-            SpaceChargeStepState step{
-                    0, 0.0, 1.0e-12, false, 1.0, ippl::Comm->size(), std::move(frames)};
-            const std::array<std::uint8_t, 1> activity{1};
-            SpaceChargeSolveContext solveContext(activity, std::move(step));
-
-            const SpaceChargeSolveResult result = solver.solve(solveContext);
+            EXPECT_THROW((void)solver.grid(), OpalException);
+            solver.initialize();
             EXPECT_TRUE(solver.initialized());
-            EXPECT_EQ(solver.sliceCount(), 4u);
-            EXPECT_EQ(solver.referencePathView().extent(0), 2u);
-            EXPECT_EQ(result.backendSolves, 0u);
+            EXPECT_EQ(solver.grid().cells()[2], 10u);
+            EXPECT_DOUBLE_EQ(solver.grid().spacing()[0], 0.125);
+            EXPECT_DOUBLE_EQ(solver.grid().spacing()[2], 0.6);
+            EXPECT_EQ(solver.path().pointCount(), 2u);
+            // The path is read on first use: the default design path is written after setup.
+            auto missing              = config();
+            missing.referencePathFile = path_m.string() + ".missing";
+            FFT2D5Algorithm unread(missing, std::array{particles_m.get()}, state_m);
+            EXPECT_THROW(unread.initialize(), OpalException);
+            EXPECT_FALSE(unread.initialized());
+            auto unbatched           = config();
+            unbatched.sliceBatchSize = 0;
+            EXPECT_THROW(
+                    FFT2D5Algorithm(unbatched, std::array{particles_m.get()}, state_m),
+                    OpalException);
+            setSource(*particles_m, {}, {Vector(0, 0, 1)});
+            EXPECT_EQ(solver.solve(context()).backendSolves, 0u);  // no charged slice
+            const std::array<std::uint8_t, 2> twoActive{1, 1};
+            EXPECT_THROW((void)solver.solve({twoActive, SpaceChargeStepState()}), OpalException);
+            SpaceChargeSolveContext noTimeStep(activity_m, SpaceChargeStepState());
+            EXPECT_THROW((void)solver.solve(noTimeStep), OpalException);
+            state_m->setFixedCartesianDomain({-1.0, -1.0, -1.0}, {1.0, 1.0, 1.0});
+            EXPECT_THROW((void)solver.solve(context()), OpalException);
         }
 
-        TEST_F(FFT2D5AlgorithmTest, RejectsFixedCartesianDomain) {
-            std::array particles{particles_m.get()};
-            FFT2D5Algorithm solver(
-                    config(FFT2D5LongitudinalFieldMode::Open), particles, bunchState_m);
-            bunchState_m->setFixedCartesianDomain({-1.0, -1.0, -1.0}, {1.0, 1.0, 1.0});
-            const std::array<std::uint8_t, 1> activity{1};
-            SpaceChargeSolveContext context(activity, {});
-            EXPECT_THROW(static_cast<void>(solver.solve(context)), OpalException);
-        }
-
-        TEST_F(FFT2D5AlgorithmTest, RestoresTrackerFrameMoments) {
-            particles_m->createParticles(2);
-            particles_m->setQ(1.0e-15);
-            particles_m->setM(Physics::m_e);
-            auto positions = particles_m->R.getHostMirror();
-            auto momenta   = particles_m->P.getHostMirror();
-            auto timeSteps = particles_m->dt.getHostMirror();
-            positions(0)   = Vector_t<double, 3>(0.0, 0.0, 0.25);
-            positions(1)   = Vector_t<double, 3>(0.0, 0.0, 0.75);
-            momenta(0)     = Vector_t<double, 3>(0.0, 0.0, 0.1);
-            momenta(1)     = Vector_t<double, 3>(0.0, 0.0, 0.1);
-            timeSteps(0)   = 1.0e-12;
-            timeSteps(1)   = 1.0e-12;
-            Kokkos::deep_copy(particles_m->R.getView(), positions);
-            Kokkos::deep_copy(particles_m->P.getView(), momenta);
-            Kokkos::deep_copy(particles_m->dt.getView(), timeSteps);
-
-            std::array particles{particles_m.get()};
-            FFT2D5Algorithm solver(
-                    config(FFT2D5LongitudinalFieldMode::Open), particles, bunchState_m);
-            const CoordinateSystemTrafo trackerToSolve(
-                    Vector_t<double, 3>(0.0, 0.0, 0.1), Quaternion(1.0, 0.0, 0.0, 0.0));
-            SpaceChargeStepState step;
-            step.timeStep = 1.0e-12;
-            step.frames   = {trackerToSolve, trackerToSolve.inverted()};
-            const std::array<std::uint8_t, 1> activity{1};
-            SpaceChargeSolveContext context(activity, step);
-
-            const SpaceChargeSolveResult result = solver.solve(context);
-            EXPECT_EQ(result.backendSolves, 4u);
-            const auto restored = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), particles_m->R.getView());
-            for (std::size_t index = 0; index < 2; ++index) {
-                for (unsigned dimension = 0; dimension < 3; ++dimension) {
-                    EXPECT_NEAR(restored(index)[dimension], positions(index)[dimension], 1.0e-14);
-                }
+        TEST_F(FFT2D5AlgorithmTest, DepositsChargeTimesTimeStepPerCellVolumeInBothChargeModes) {
+            for (const bool perParticle : {false, true}) {
+                SCOPED_TRACE(perParticle);
+                auto particles = makeContainer(perParticle);
+                setSource(*particles, {{0, 0, 3}, {0, 0, 3}}, {Vector(0, 0, 0)}, {}, 2.0);
+                if (perParticle) Kokkos::deep_copy(Kokkos::subview(particles->getQView(), 1), 6.0);
+                FFT2D5Algorithm solver(config(), std::array{particles.get()}, state_m);
+                (void)solver.solve(context());
+                const auto rho = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), solver.grid().chargeDensity().getView());
+                // Weights 1/8 of q dt / (dt 0.125 m^3) per cell; the closed form is exact.
+                const double expected = perParticle ? 8.0 : 4.0;
+                for (std::size_t i : {6, 7})
+                    for (std::size_t j : {6, 7})
+                        for (std::size_t k : {6, 7})
+                            EXPECT_DOUBLE_EQ(rho(i, j, k), expected);
+                EXPECT_EQ(rho(8, 7, 7), 0.0);
+                EXPECT_NEAR(depositedCharge(solver), perParticle ? 8.0 : 4.0, 1e-13);
             }
-            EXPECT_NEAR(
-                    opalx::moments::compute(*particles_m, opalx::moments::Moment::MeanPosition)
-                            .meanR()[2],
-                    0.5, 1.0e-14);
+            setSource(*particles_m, {{0, 0, 3}}, {Vector(0, 0, 0)}, {}, 0.0);
+            FFT2D5Algorithm solver(config(), std::array{particles_m.get()}, state_m);
+            EXPECT_THROW((void)solver.solve(context()), OpalException);
         }
 
-        TEST_F(FFT2D5AlgorithmTest, LabPathFieldsSurviveReferenceFrameChanges) {
-            const Vectors positions = sourcePositions();
-            const Vector momentum(0.0, 0.0, 0.4);
-            setPhysicalSource(positions, momentum, CoordinateSystemTrafo());
-            auto values          = config(FFT2D5LongitudinalFieldMode::Open);
-            values.grid.meshSize = {16, 16, 16};
-            std::array particles{particles_m.get()};
-            FFT2D5Algorithm solver(values, particles, bunchState_m);
-            const std::array<std::uint8_t, 1> activity{1};
-            ASSERT_NO_THROW(static_cast<void>(solver.solve({activity, alignedStep(0.0)})));
-            expectDepositedCharge(solver);
-            const Vectors expectedE = physicalFields(true);
-            const Vectors expectedB = physicalFields(false);
-            double electricNorm = 0.0, magneticNorm = 0.0, longitudinalNorm = 0.0;
-            for (std::size_t i = 0; i < sourceSize; ++i) {
-                electricNorm += expectedE[i].dot(expectedE[i]);
-                magneticNorm += expectedB[i].dot(expectedB[i]);
-                longitudinalNorm += expectedE[i][2] * expectedE[i][2];
-            }
-            ASSERT_GT(electricNorm, 0.0);
-            ASSERT_GT(magneticNorm, 0.0);
-            ASSERT_GT(longitudinalNorm, 0.0);
-
-            // The physical particles and lab path stay fixed; only their stored reference
-            // coordinates and the tracker's aligned solve frame change between calls.
-            for (const double angle : {0.0, 0.45, 1.1}) {
-                const CoordinateSystemTrafo referenceToLab(
-                        Vector(0.2, 0.0, -0.3),
-                        Quaternion(std::cos(angle / 2), 0.0, std::sin(angle / 2), 0.0));
-                setPhysicalSource(positions, momentum, referenceToLab);
-                ASSERT_NO_THROW(static_cast<void>(solver.solve({activity, alignedStep(-0.37)})));
-                expectSourceRestored(positions, momentum);
-                expectDepositedCharge(solver);
-                const Vectors actualE = physicalFields(true);
-                const Vectors actualB = physicalFields(false);
-                for (std::size_t i = 0; i < sourceSize; ++i) {
-                    for (unsigned d = 0; d < 3; ++d) {
-                        EXPECT_NEAR(actualE[i][d], expectedE[i][d], 1.0e-10);
-                        EXPECT_NEAR(actualB[i][d], expectedB[i][d], 1.0e-18);
+        TEST_F(FFT2D5AlgorithmTest, TwoParticleForceMagneticFieldAndInvalidParticles) {
+            const double field = twoParticleField();
+            for (const Mode mode : {Mode::Open, Mode::Cylindrical, Mode::Plates}) {
+                for (const double ps : {0.0, 1.0}) {
+                    SCOPED_TRACE(::testing::Message() << "mode " << int(mode) << ", ps " << ps);
+                    setSource(
+                            *particles_m, {{2, 0, 3}, {-2, 0, 3}, {-2, 0, 3}}, {Vector(0, 0, ps)},
+                            {}, 1.0, {false, false, true});
+                    FFT2D5Algorithm solver(
+                            config({12, 12, 12}, 6, mode), std::array{particles_m.get()}, state_m);
+                    (void)solver.solve(context());
+                    const double beta = ps / std::sqrt(1 + ps * ps);
+                    const auto e      = labFields(*particles_m, true),
+                               b      = labFields(*particles_m, false);
+                    for (int n : {0, 1}) {
+                        const double sign = n == 0 ? 1.0 : -1.0;
+                        expectNear(e[n], Vector(sign * field, 0, 0), 1e3);
+                        expectNear(b[n], Vector(0, sign * beta * field / Physics::c, 0), 1e-4);
                     }
+                    expectNear(e[2], Vector(0.0), 0.0);
+                    expectNear(b[2], Vector(0.0), 0.0);
                 }
             }
         }
 
-        TEST_F(FFT2D5AlgorithmTest, RigidPlanarRotationPreservesLocalFields) {
+        // A single particle feels no transverse self-force at its own position.
+        TEST_F(FFT2D5AlgorithmTest, SingleParticleHasNoTransverseSelfForce) {
+            setSource(*particles_m, {{0.1, 0, 3}}, {Vector(0, 0, 0)});
+            FFT2D5Algorithm solver(config(), std::array{particles_m.get()}, state_m);
+            (void)solver.solve(context());
+            expectNear(labFields(*particles_m, true)[0], Vector(0.0), 1e3);
+        }
+
+        TEST_F(FFT2D5AlgorithmTest, TransverseFieldIsLabFrameAndMagneticForceCancelsBetaSquared) {
+            Vectors staticE;
+            for (const double ps : {0.0, 0.4, 1.0}) {
+                SCOPED_TRACE(ps);
+                setSource(*particles_m, {{2, 0, 3}, {-2, 0, 3}}, {Vector(0, 0, ps)});
+                FFT2D5Algorithm solver(
+                        config({12, 12, 12}, 6, Mode::None), std::array{particles_m.get()},
+                        state_m);
+                (void)solver.solve(context());
+                const auto e = labFields(*particles_m, true), b = labFields(*particles_m, false);
+                const double gamma = std::sqrt(1.0 + ps * ps), beta = ps / gamma;
+                if (ps == 0.0) staticE = e;
+                for (std::size_t n = 0; n < 2; ++n) {
+                    for (unsigned d = 0; d < 2; ++d)
+                        EXPECT_NEAR(e[n][d], staticE[n][d], 1e-10 * std::abs(staticE[n][0]));
+                    EXPECT_NEAR(b[n][0], -beta * e[n][1] / Physics::c, 1e-10);
+                    EXPECT_NEAR(b[n][1], beta * e[n][0] / Physics::c, 1e-10);
+                    EXPECT_NEAR(
+                            e[n][0] - beta * Physics::c * b[n][1], staticE[n][0] / (gamma * gamma),
+                            1e-10 * std::abs(staticE[n][0]));
+                }
+            }
+        }
+
+        TEST_F(FFT2D5AlgorithmTest, UniformCylinderMatchesGaussLaw) {
+            constexpr double radius = 0.5;
+            constexpr int rings = 32, angles = 128, slices = 12;
+            Vectors positions;
+            for (int k = 0; k < slices; ++k)
+                for (int j = 0; j < rings; ++j)
+                    for (int i = 0; i < angles; ++i) {
+                        const double r   = radius * std::sqrt((j + 0.5) / rings);
+                        const double phi = 2 * Physics::pi * (i + 0.5) / angles;
+                        positions.emplace_back(
+                                r * std::cos(phi), r * std::sin(phi), (k + 0.5) * 0.5);
+                    }
+            setSource(*particles_m, positions, {Vector(0, 0, 0.4)});
+            FFT2D5Algorithm solver(
+                    config({128, 128, 12}, 2, Mode::None), std::array{particles_m.get()}, state_m);
+            (void)solver.solve(context());
+            const auto e = labFields(*particles_m, true), b = labFields(*particles_m, false);
+            const double lambda = positions.size() / 6.0;
+            const double slope  = lambda / (2 * Physics::pi * Physics::epsilon_0 * radius * radius);
+            const double beta   = 0.4 / std::sqrt(1.16);
+            double radiusSquared = 0, electricMoment = 0, forceMoment = 0;
+            for (std::size_t i = 0; i < positions.size(); ++i) {
+                const auto& r   = positions[i];
+                const double r2 = r[0] * r[0] + r[1] * r[1];
+                if (r[2] < 2 || r[2] > 4 || r2 > 0.16) continue;
+                radiusSquared += r2;
+                electricMoment += r[0] * e[i][0] + r[1] * e[i][1];
+                forceMoment += r[0] * (e[i][0] - beta * Physics::c * b[i][1])
+                               + r[1] * (e[i][1] + beta * Physics::c * b[i][0]);
+            }
+            ASSERT_GT(radiusSquared, 0);
+            // 2% allows CIC and finite-ring discretisation at 32 cells per edge radius.
+            EXPECT_NEAR(electricMoment / (slope * radiusSquared), 1.0, 0.02);
+            EXPECT_NEAR(forceMoment / (slope * radiusSquared / 1.16), 1.0, 0.02);
+        }
+
+        /// Replaces the deposited charge density, ghosts included, by @p density(i, j, k).
+        template <class Density>
+        void fillChargeDensity(FFT2D5Algorithm& solver, Density density) {
+            solver.initialize();
+            const auto view = solver.grid().chargeDensity().getView();
+            auto host       = Kokkos::create_mirror_view(view);
+            for (std::size_t i = 0; i < host.extent(0); ++i)
+                for (std::size_t j = 0; j < host.extent(1); ++j)
+                    for (std::size_t k = 0; k < host.extent(2); ++k)
+                        host(i, j, k) = density(i, j, k);
+            Kokkos::deep_copy(view, host);
+            Kokkos::deep_copy(solver.grid().chargedPlanes(), 1);
+        }
+
+        // Analytic density removes particle noise; straight and circular paths, mesh convergence.
+        TEST_F(FFT2D5AlgorithmTest, SmoothGaussianSlicesConvergeWithoutParticleNoise) {
+            constexpr double sigma = 1e-3, lambda = 1e-9, ps = 0.4;
+            constexpr double box = 12 * sigma, centerZ = 0.2, halfPath = 0.1;
+            const double beta      = ps / std::sqrt(1 + ps * ps);
+            const double fieldUnit = lambda / (4 * Physics::pi * Physics::epsilon_0 * sigma);
+            for (const double radius : {0.0, 1.0, 10.0, 100.0}) {
+                double previousError = 1;
+                Vectors path;
+                for (int j = 0, segments = radius == 0 ? 2 : 2000; j <= segments; ++j) {
+                    const double s     = -halfPath + 2 * halfPath * j / segments;
+                    const double theta = radius == 0 ? 0 : s / radius;
+                    path.emplace_back(
+                            radius == 0 ? 0 : radius * (std::cos(theta) - 1), 0,
+                            centerZ + (radius == 0 ? s : radius * std::sin(theta)));
+                }
+                writePath(path);
+                for (const int cells : {64, 128, 256, 512}) {
+                    SCOPED_TRACE(::testing::Message() << "mesh=" << cells << ", R=" << radius);
+                    Vectors probes;
+                    for (int j = -12; j <= 12; ++j)
+                        probes.emplace_back(j * 0.25 * sigma, 0.0, centerZ);
+                    setSource(*particles_m, probes, {Vector(0, 0, ps)});
+                    FFT2D5Algorithm solver(
+                            config({std::size_t(cells), std::size_t(cells), 4}, box, Mode::None),
+                            std::array{particles_m.get()}, state_m);
+                    const double h = box / cells;
+                    fillChargeDensity(solver, [&](std::size_t i, std::size_t j, std::size_t k) {
+                        const double x = -box / 2 + (i - 0.5) * h, y = -box / 2 + (j - 0.5) * h;
+                        const bool physical = i > 0 && j > 0 && i <= std::size_t(cells)
+                                              && j <= std::size_t(cells) && k > 0 && k <= 4;
+                        return physical ? lambda / (2 * Physics::pi * sigma * sigma)
+                                                  * std::exp(-(x * x + y * y) / (2 * sigma * sigma))
+                                        : 0.0;
+                    });
+                    solver.projectParticles(context());
+                    solver.solveFields();
+                    solver.gatherFields(context());
+                    const auto e  = labFields(*particles_m, true),
+                               b  = labFields(*particles_m, false);
+                    double error2 = 0, reference2 = 0;
+                    for (std::size_t i = 0; i < probes.size(); ++i) {
+                        const double x = probes[i][0] / sigma;
+                        const double reference =
+                                x == 0 ? 0 : 2 * fieldUnit * -std::expm1(-x * x / 2) / x;
+                        if (std::abs(x) <= 2) {
+                            error2 += std::pow(e[i][0] - reference, 2);
+                            reference2 += reference * reference;
+                        }
+                        EXPECT_NEAR(
+                                e[i][0] - beta * Physics::c * b[i][1], e[i][0] / (1 + ps * ps),
+                                1e-7 * fieldUnit);
+                        EXPECT_NEAR(e[i][2], 0.0, 1e-3 * fieldUnit);
+                    }
+                    const double error = std::sqrt(error2 / reference2);
+                    // About second order: 6.92/1.86/0.50% at 64/128/256 cells.
+                    if (cells > 64) EXPECT_LT(error, 0.35 * previousError);
+                    if (cells == 512) EXPECT_LT(error, 0.002);
+                    previousError = error;
+                }
+            }
+        }
+
+        TEST_F(FFT2D5AlgorithmTest, ParabolicLineDensityHasCentredLongitudinalForce) {
+            constexpr double lambda0 = 1e-9, halfLength = 3.0, dz = 0.5;
+            for (const bool cic : {false, true}) {
+                for (const double ps : {0.0, 0.4, 1.0}) {
+                    SCOPED_TRACE(::testing::Message() << "CIC=" << cic << ", ps=" << ps);
+                    const Vectors probes =
+                            cic ? Vectors{{0, 0, 2.1}, {0, 0, 3}, {0, 0, 3.9}}
+                                : Vectors{{0, 0, 2.25}, {0, 0, 2.75}, {0, 0, 3.25}, {0, 0, 3.75}};
+                    const auto particles = makeContainer(false);
+                    setSource(*particles, probes, {Vector(0, 0, ps)});
+                    auto values                  = config({4, 4, 12}, 2);
+                    values.scatterLongitudinally = cic;
+                    FFT2D5Algorithm solver(values, std::array{particles.get()}, state_m);
+                    // One transverse cell of 0.5 m x 0.5 m per slice carries lambda(s).
+                    fillChargeDensity(solver, [&](std::size_t i, std::size_t j, std::size_t k) {
+                        const double zeta = (k - 0.5) * dz - halfLength;
+                        return i == 1 && j == 1 && k > 0 && k <= 12
+                                       ? lambda0 * (1 - zeta * zeta / (halfLength * halfLength))
+                                                 / 0.25
+                                       : 0.0;
+                    });
+                    solver.projectParticles(context());
+                    solver.solveFields();
+                    solver.gatherFields(context());
+                    const auto e             = labFields(*particles, true);
+                    const double coefficient = 6.36 * lambda0
+                                               / (2 * Physics::pi * Physics::epsilon_0
+                                                  * (1 + ps * ps) * halfLength * halfLength);
+                    double total = 0;
+                    for (std::size_t i = 0; i < probes.size(); ++i) {
+                        EXPECT_NEAR(e[i][2], coefficient * (probes[i][2] - halfLength), 1e-9);
+                        total += e[i][2];
+                    }
+                    EXPECT_NEAR(total, 0.0, 1e-9);
+                }
+            }
+        }
+
+        // Without longitudinal scatter, charge symmetric about a slice centre gives a line
+        // density symmetric about that slice and longitudinal fields that cancel on average.
+        TEST_F(FFT2D5AlgorithmTest, SliceModeKeepsSymmetricChargeCentred) {
+            constexpr double dz = 0.25, centre = (12 + 0.5) * dz;
+            Vectors probes;
+            for (const double offset : {0.2, 0.4, 1.3, 2.1})
+                for (const double sign : {-1.0, 1.0})
+                    probes.emplace_back(0, 0, centre + sign * offset * dz);
+            setSource(*particles_m, probes, {Vector(0, 0, 0.4)});
+            auto values                  = config({4, 4, 24}, 2);
+            values.scatterLongitudinally = false;
+            FFT2D5Algorithm solver(values, std::array{particles_m.get()}, state_m);
+            (void)solver.solve(context());
+            const auto e = labFields(*particles_m, true);
+            double sum = 0.0, largest = 0.0;
+            for (const auto& field : e) {
+                sum += field[2];
+                largest = std::max(largest, std::abs(field[2]));
+            }
+            ASSERT_GT(largest, 0.0);
+            EXPECT_LE(std::abs(sum), 1e-12 * largest);
+        }
+
+        TEST_F(FFT2D5AlgorithmTest, LongitudinalFieldAcrossTheRingSeamAndAtOpenEnds) {
+            const double field = twoParticleField();
+            for (const bool closed : {true, false}) {
+                SCOPED_TRACE(closed);
+                setSource(*particles_m, {{2, 0, 5}, {-2, 0, 5}, {0, 0, 0}}, {Vector(0, 0, 1)});
+                FFT2D5Algorithm solver(
+                        config({12, 12, 12}, 6, Mode::Open, closed), std::array{particles_m.get()},
+                        state_m);
+                (void)solver.solve(context());
+                const auto e = labFields(*particles_m, true), b = labFields(*particles_m, false);
+                const double pair = closed ? -6.36 / (16 * Physics::pi * Physics::epsilon_0) : 0.0;
+                expectNear(e[0], Vector(field, 0, pair), 1e6);
+                expectNear(e[1], Vector(-field, 0, pair), 1e6);
+                expectNear(e[2], Vector(0, 0, closed ? 28.580515699e9 : 0.0), 1e6);
+                expectNear(b[0], Vector(0, field / (std::sqrt(2.0) * Physics::c), 0), 1e-4);
+                expectNear(b[1], Vector(0, -field / (std::sqrt(2.0) * Physics::c), 0), 1e-4);
+                expectNear(b[2], Vector(0.0), 1e-4);
+            }
+        }
+
+        TEST_F(FFT2D5AlgorithmTest, ParticlesOutsideTheTransverseBoxGetOnlyTheLongitudinalField) {
+            // The box is [-3, 3) m; x = 3.2 m is less than one cell outside it.
+            setSource(
+                    *particles_m, {{0.4, 0.3, 2.6}, {-0.3, 0.2, 3.1}, {3.2, 0, 3.1}, {0, -4, 3.1}},
+                    {Vector(0, 0, 1)});
+            FFT2D5Algorithm solver(config(), std::array{particles_m.get()}, state_m);
+            (void)solver.solve(context());
+            EXPECT_NEAR(depositedCharge(solver), 2.0, 1e-13);
+            const auto e = labFields(*particles_m, true), b = labFields(*particles_m, false);
+            ASSERT_NE(e[1][2], 0.0);
+            for (int n : {2, 3}) {
+                expectNear(e[n], Vector(0, 0, e[1][2]), 0.0);
+                expectNear(b[n], Vector(0.0), 0.0);
+            }
+        }
+
+        TEST_F(FFT2D5AlgorithmTest, OpenPathEndsRejectParticlesAndLeaveThemUntouched) {
+            for (const double z : {-0.1, 6.1}) {
+                SCOPED_TRACE(z);
+                const Vectors lab{{0.1, 0, 3}, {0, 0, z}};
+                const CoordinateSystemTrafo referenceToLab(
+                        Vector(0.1, 0.0, -0.2), Quaternion(std::cos(0.3), 0.0, std::sin(0.3), 0.0));
+                setSource(*particles_m, lab, {Vector(0, 0, 0.4)}, referenceToLab);
+                auto before = Kokkos::create_mirror(particles_m->R.getView());
+                Kokkos::deep_copy(before, particles_m->R.getView());
+                FFT2D5Algorithm solver(config(), std::array{particles_m.get()}, state_m);
+                EXPECT_THROW((void)solver.solve(context()), OpalException);
+                const auto after = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), particles_m->R.getView());
+                for (std::size_t n = 0; n < 2; ++n)
+                    for (unsigned d = 0; d < 3; ++d)
+                        EXPECT_EQ(after(n)[d], before(n)[d]);
+            }
+        }
+
+        /// Eight particles inside a 1 m x 1 m box along the path from (0,0,0) to (0,0,1).
+        Vectors sourcePositions() {
+            return {{-0.12, 0.03, 0.25},  {0.08, -0.04, 0.25}, {-0.06, -0.07, 0.40},
+                    {0.10, 0.05, 0.40},   {-0.09, 0.06, 0.55}, {0.07, -0.05, 0.55},
+                    {-0.04, -0.02, 0.70}, {0.11, 0.04, 0.70}};
+        }
+
+        TEST_F(FFT2D5AlgorithmTest, FieldsFollowRigidMotionsOfPathAndBunch) {
             const Vectors source = sourcePositions();
             Vectors expectedE, expectedB;
-            const std::array<std::uint8_t, 1> activity{1};
-            for (const double degrees : {0.0, 45.0, 75.0}) {
-                SCOPED_TRACE(degrees);
-                const double angle = degrees * Physics::pi / 180;
-                const CoordinateSystemTrafo labRotation(
-                        Vector(0.0),
-                        Quaternion(std::cos(angle / 2), 0.0, std::sin(angle / 2), 0.0));
-                writePath(labRotation);
-                Vectors positions;
-                for (std::size_t i = 0; i < sourceSize; ++i) {
-                    positions[i] = labRotation.transformTo(source[i]);
-                }
-                const Vector momentum = labRotation.rotateTo(Vector(0.0, 0.0, 0.4));
-                const CoordinateSystemTrafo referenceToLab =
-                        labRotation * CoordinateSystemTrafo(Vector(0.0, 0.0, -0.5), Quaternion());
-                setPhysicalSource(positions, momentum, referenceToLab);
-                auto values          = config(FFT2D5LongitudinalFieldMode::Open);
-                values.grid.meshSize = {16, 16, 16};
-                std::array particles{particles_m.get()};
-                FFT2D5Algorithm solver(values, particles, bunchState_m);
-                ASSERT_NO_THROW(static_cast<void>(solver.solve({activity, alignedStep(-0.5)})));
-                expectSourceRestored(positions, momentum);
-                expectDepositedCharge(solver);
-                const Vectors actualE = physicalFields(true);
-                const Vectors actualB = physicalFields(false);
-                double fieldNorm      = 0.0;
-                for (std::size_t i = 0; i < sourceSize; ++i) {
-                    const Vector e = labRotation.rotateFrom(actualE[i]);
-                    const Vector b = labRotation.rotateFrom(actualB[i]);
-                    fieldNorm += e.dot(e);
-                    if (degrees == 0.0) {
-                        expectedE[i] = e;
-                        expectedB[i] = b;
-                    } else {
-                        for (unsigned d = 0; d < 3; ++d) {
-                            EXPECT_NEAR(e[d], expectedE[i][d], 1.0e-10);
-                            EXPECT_NEAR(b[d], expectedB[i][d], 1.0e-18);
+            // Pose: rotate path and bunch together; frame: only the reference frame changes.
+            for (const bool movePath : {true, false}) {
+                for (const double angle : {0.0, 0.45, 1.1}) {
+                    SCOPED_TRACE(
+                            ::testing::Message()
+                            << "move path " << movePath << ", angle " << angle);
+                    const CoordinateSystemTrafo rotation(
+                            Vector(0.0),
+                            Quaternion(std::cos(angle / 2), 0.0, std::sin(angle / 2), 0.0));
+                    const CoordinateSystemTrafo pose =
+                            movePath ? rotation : CoordinateSystemTrafo();
+                    writePath(
+                            {pose.transformTo(Vector(0, 0, 0)), pose.transformTo(Vector(0, 0, 1))});
+                    Vectors lab;
+                    for (const auto& r : source)
+                        lab.push_back(pose.transformTo(r));
+                    const CoordinateSystemTrafo referenceToLab =
+                            movePath ? rotation
+                                               * CoordinateSystemTrafo(
+                                                       Vector(0, 0, -0.5), Quaternion())
+                                     : CoordinateSystemTrafo(
+                                               Vector(0.2, 0.0, -0.3), rotation.getRotation());
+                    setSource(
+                            *particles_m, lab, {pose.rotateTo(Vector(0, 0, 0.4))}, referenceToLab,
+                            1e-12);
+                    FFT2D5Algorithm solver(
+                            config({16, 16, 16}, 1), std::array{particles_m.get()}, state_m);
+                    (void)solver.solve(context());
+                    EXPECT_NEAR(depositedCharge(solver), 8e-12, 8e-25);
+                    const auto e = labFields(*particles_m, true),
+                               b = labFields(*particles_m, false);
+                    for (std::size_t n = 0; n < source.size(); ++n) {
+                        const Vector localE = pose.rotateFrom(e[n]), localB = pose.rotateFrom(b[n]);
+                        if (angle == 0.0 && movePath) {
+                            expectedE.push_back(localE);
+                            expectedB.push_back(localB);
                         }
+                        expectNear(localE, expectedE[n], 1e-10);
+                        expectNear(localB, expectedB[n], 1e-18);
                     }
                 }
-                EXPECT_GT(fieldNorm, 0.0);
             }
+            double norm = 0.0;
+            for (const auto& e : expectedE)
+                norm += e.dot(e);
+            EXPECT_GT(norm, 0.0);
         }
 
-        TEST_F(FFT2D5AlgorithmTest, ActiveContainersShareLabPathAcrossReferencePoses) {
-            const Vectors positions = sourcePositions();
-            const Vector momentum(0.0, 0.0, 0.4);
-            auto values          = config(FFT2D5LongitudinalFieldMode::Open);
-            values.grid.meshSize = {16, 16, 16};
-            setPhysicalSource(positions, momentum, CoordinateSystemTrafo());
-            particles_m->setQ(2.0e-12);
+        TEST_F(FFT2D5AlgorithmTest, ContainersInDifferentFramesShareOneSource) {
+            const Vectors lab = sourcePositions();
+            writePath({{0, 0, 0}, {0, 0, 1}});
+            setSource(*particles_m, lab, {Vector(0, 0, 0.4)}, {}, 2e-12);
             Vectors expectedE, expectedB;
             {
-                std::array particles{particles_m.get()};
-                FFT2D5Algorithm solver(values, particles, bunchState_m);
-                const std::array<std::uint8_t, 1> activity{1};
-                ASSERT_NO_THROW(static_cast<void>(solver.solve({activity, alignedStep(0.0)})));
-                expectDepositedCharge(solver);
-                expectedE = physicalFields(true);
-                expectedB = physicalFields(false);
+                FFT2D5Algorithm solver(
+                        config({16, 16, 16}, 1), std::array{particles_m.get()}, state_m);
+                (void)solver.solve(context());
+                expectedE = labFields(*particles_m, true);
+                expectedB = labFields(*particles_m, false);
             }
-
-            // Split the same physical source charge across two containers whose particles
-            // are stored in different reference frames. The combined source is unchanged.
-            ParticleContainer secondary(*mesh_m, *layout_m);
-            secondary.setBunchStateHandler(bunchState_m);
-            setPhysicalSource(
-                    positions, momentum,
-                    CoordinateSystemTrafo(Vector(0.0, 0.0, -0.1), Quaternion()));
-            setPhysicalSource(
-                    positions, momentum,
+            auto secondary = makeContainer(false);
+            setSource(
+                    *particles_m, lab, {Vector(0, 0, 0.4)},
+                    CoordinateSystemTrafo(Vector(0, 0, -0.1), Quaternion()), 1e-12);
+            setSource(
+                    *secondary, lab, {Vector(0, 0, 0.4)},
                     CoordinateSystemTrafo(
                             Vector(0.2, 0.0, -0.4),
                             Quaternion(std::cos(0.3), 0.0, std::sin(0.3), 0.0)),
-                    &secondary);
-            std::array particles{particles_m.get(), &secondary};
-            FFT2D5Algorithm solver(values, particles, bunchState_m);
-            const std::array<std::uint8_t, 2> activity{1, 1};
-            ASSERT_NO_THROW(static_cast<void>(solver.solve({activity, alignedStep(-0.4)})));
-            expectDepositedCharge(solver, 2.0);
-            for (auto* container : particles) {
-                expectSourceRestored(positions, momentum, container);
-                const Vectors actualE = physicalFields(true, container);
-                const Vectors actualB = physicalFields(false, container);
-                for (std::size_t i = 0; i < sourceSize; ++i) {
-                    for (unsigned d = 0; d < 3; ++d) {
-                        EXPECT_NEAR(actualE[i][d], expectedE[i][d], 1.0e-10);
-                        EXPECT_NEAR(actualB[i][d], expectedB[i][d], 1.0e-18);
-                    }
-                }
-            }
-        }
-
-        TEST_F(FFT2D5AlgorithmTest, CoverageFailureRestoresReferenceCoordinatesAndTimeSteps) {
-            Vectors positions = sourcePositions();
-            positions[0][2]   = 1.2;
-            const Vector momentum(0.0, 0.0, 0.4);
-            const CoordinateSystemTrafo referenceToLab(
-                    Vector(0.1, 0.0, -0.2), Quaternion(std::cos(0.3), 0.0, std::sin(0.3), 0.0));
-            setPhysicalSource(positions, momentum, referenceToLab);
-            std::array particles{particles_m.get()};
+                    1e-12);
             FFT2D5Algorithm solver(
-                    config(FFT2D5LongitudinalFieldMode::Open), particles, bunchState_m);
-            const std::array<std::uint8_t, 1> activity{1};
-            EXPECT_THROW(
-                    static_cast<void>(solver.solve({activity, alignedStep(-0.5)})), OpalException);
-            expectSourceRestored(positions, momentum);
-        }
-
-        TEST_F(FFT2D5AlgorithmTest, ExplicitBatchSizesMatchSerialFullSolveAndBoundaryModes) {
-            setPhysicalSource(sourcePositions(), Vector(0., 0., 0.4), CoordinateSystemTrafo());
-            const std::array<std::uint8_t, 1> activity{1};
-            SpaceChargeStepState step = alignedStep(0.);
-            SpaceChargeSolveContext context(activity, step);
-            for (bool closed : {false, true}) {
-                auto settings          = config(FFT2D5LongitudinalFieldMode::Open);
-                settings.grid.meshSize = {16, 12, 11};
-                settings.closedRing    = closed;
-                std::array containers{particles_m.get()};
-                FFT2D5Algorithm serial(settings, containers, bunchState_m);
-                ASSERT_EQ(Options::fft2d5BatchSize, 0);
-                const auto reference = serial.solve(context);
-                auto expectedE       = Kokkos::create_mirror(particles_m->E.getView());
-                auto expectedB       = Kokkos::create_mirror(particles_m->B.getView());
-                Kokkos::deep_copy(expectedE, particles_m->E.getView());
-                Kokkos::deep_copy(expectedB, particles_m->B.getView());
-                for (int batch : {1, 8, 32, 64}) {
-                    Options::fft2d5BatchSize = batch;
-                    FFT2D5Algorithm solver(settings, containers, bunchState_m);
-                    solver.ensureInitialized();
-                    Options::fft2d5BatchSize = 0;
-                    const auto result        = solver.solve(context);
-                    EXPECT_EQ(result.backendSolves, reference.backendSolves);
-                    const auto actualE = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), particles_m->E.getView());
-                    const auto actualB = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), particles_m->B.getView());
-                    double scaleE = 0., scaleB = 0.;
-                    for (size_t n = 0; n < sourceSize; ++n)
-                        for (unsigned d = 0; d < 3; ++d) {
-                            scaleE = std::max(scaleE, std::abs(expectedE(n)[d]));
-                            scaleB = std::max(scaleB, std::abs(expectedB(n)[d]));
-                        }
-                    for (size_t n = 0; n < sourceSize; ++n)
-                        for (unsigned d = 0; d < 3; ++d) {
-                            EXPECT_NEAR(actualE(n)[d], expectedE(n)[d], scaleE * 1e-12 + 1e-30);
-                            EXPECT_NEAR(actualB(n)[d], expectedB(n)[d], scaleB * 1e-12 + 1e-30);
-                        }
+                    config({16, 16, 16}, 1), std::array{particles_m.get(), secondary.get()},
+                    state_m);
+            const auto copy = [](const auto& view) {
+                auto host = Kokkos::create_mirror(Kokkos::HostSpace(), view);
+                Kokkos::deep_copy(host, view);
+                return host;
+            };
+            const auto positions = copy(secondary->R.getView());
+            const auto momenta   = copy(secondary->P.getView());
+            const auto steps     = copy(secondary->dt.getView());
+            (void)solver.solve(context(2));
+            const auto r = copy(secondary->R.getView()), p = copy(secondary->P.getView());
+            const auto t = copy(secondary->dt.getView());
+            for (std::size_t n = 0; n < lab.size(); ++n) {
+                EXPECT_EQ(t(n), steps(n));
+                for (unsigned d = 0; d < 3; ++d) {
+                    EXPECT_EQ(r(n)[d], positions(n)[d]);
+                    EXPECT_EQ(p(n)[d], momenta(n)[d]);
+                }
+            }
+            EXPECT_NEAR(depositedCharge(solver), 16e-12, 16e-25);
+            for (const Particles* container : {particles_m.get(), secondary.get()}) {
+                const auto e = labFields(*container, true), b = labFields(*container, false);
+                for (std::size_t n = 0; n < lab.size(); ++n) {
+                    expectNear(e[n], expectedE[n], 1e-10);
+                    expectNear(b[n], expectedB[n], 1e-18);
                 }
             }
         }
 
-        TEST_F(FFT2D5AlgorithmTest, HierarchyMatchesExhaustiveSegmentAndCoordinatesExactly) {
-            const std::array<std::uint8_t, 1> activity{1};
+        TEST_F(FFT2D5AlgorithmTest, RepeatedSolvesReplaceFieldsAndSkipInactiveContainers) {
+            writePath({{0, 0, 0}, {0, 0, 1}});
+            setSource(
+                    *particles_m, {{-0.1, 0, 0.25}, {0.1, 0, 0.75}}, {Vector(0, 0, 0.1)}, {},
+                    1e-15);
+            auto inactive = makeContainer(false);
+            setSource(*inactive, {{100, 100, 100}}, {Vector(0, 0, 1)});
+            Kokkos::deep_copy(inactive->E.getView(), Vector(7.0));
+            Kokkos::deep_copy(inactive->B.getView(), Vector(9.0));
+            FFT2D5Algorithm solver(
+                    config({4, 4, 4}, 1), std::array{particles_m.get(), inactive.get()}, state_m);
+            activity_m = {1, 0};
             SpaceChargeStepState step;
-            step.timeStep = 1e-12;
-            SpaceChargeSolveContext context(activity, step);
-            // Self-intersections, non-power-of-two leaf counts, repeated vertices,
-            // very large translations, tiny/large scales and equal-distance winners.
-            for (unsigned scenario = 0; scenario < 8; ++scenario) {
-                const double scale = scenario == 3   ? 1e-140
-                                     : scenario == 4 ? 1e140
-                                     : scenario == 6 ? 1e-160
-                                                     : 1.;
-                const Vector shift = scenario == 2 ? Vector(1e8, -1e8, 1e8) : Vector(0.);
-                std::vector<Vector> points;
-                if (scenario == 5) {
-                    points = {Vector(0, 0, 0), Vector(0, 0, 1), Vector(1, 0, 1), Vector(1, 0, 0),
-                              Vector(0, 0, 0), Vector(0, 0, 1), Vector(0, 0, 1), Vector(0, 0, 0)};
-                } else {
-                    const unsigned intervals = (scenario == 0 || scenario == 6) ? 1
-                                               : scenario == 7                  ? 2606
-                                                                                : 257;
-                    for (unsigned i = 0; i <= intervals; ++i) {
-                        const double angle = 2 * Physics::pi * i / intervals;
-                        points.push_back(
-                                shift + scale * Vector(std::sin(angle), 0., std::sin(2 * angle)));
+            step.timeStep = TimeStep;
+            const SpaceChargeSolveContext partial(activity_m, step);
+            // Each particle sits halfway between two slice centres and charges both slices.
+            EXPECT_EQ(solver.solve(partial).backendSolves, 4u);
+            const auto firstE      = labFields(*particles_m, true),
+                       firstB      = labFields(*particles_m, false);
+            const auto* allocation = particles_m->E.getView().data();
+            Kokkos::deep_copy(particles_m->E.getView(), Vector(123.0));
+            Kokkos::deep_copy(particles_m->B.getView(), Vector(456.0));
+            EXPECT_EQ(solver.solve(partial).backendSolves, 4u);
+            EXPECT_EQ(particles_m->E.getView().data(), allocation);
+            const auto e = labFields(*particles_m, true), b = labFields(*particles_m, false);
+            for (std::size_t n = 0; n < 2; ++n) {
+                expectNear(e[n], firstE[n], 0.0);
+                expectNear(b[n], firstB[n], 0.0);
+            }
+            expectNear(labFields(*inactive, true)[0], Vector(7.0), 0.0);
+            expectNear(labFields(*inactive, false)[0], Vector(9.0), 0.0);
+        }
+
+        // Exact comparisons: at most two deposits share a cell and two additions commute, so the
+        // fields do not depend on the order of the atomic adds.
+        TEST_F(FFT2D5AlgorithmTest, ReusedSolverEqualsFreshSolverAfterTheBunchMoves) {
+            const Vectors seam{{0.5, 0, 0.05}, {-0.5, 0.2, 5.98}, {0.1, -0.3, 0.2}};
+            const Vectors middle{{0.5, 0, 2.9}, {-0.5, 0.2, 3.3}, {0.1, -0.3, 3.1}};
+            for (const bool closed : {true, false}) {
+                for (const bool seamFirst : {true, false}) {
+                    SCOPED_TRACE(
+                            ::testing::Message()
+                            << "closed " << closed << ", seam first " << seamFirst);
+                    const auto values = config({12, 12, 12}, 6, Mode::Open, closed);
+                    FFT2D5Algorithm reused(values, std::array{particles_m.get()}, state_m);
+                    setSource(*particles_m, seamFirst ? seam : middle, {Vector(0, 0, 0.4)});
+                    (void)reused.solve(context());
+                    setSource(*particles_m, seamFirst ? middle : seam, {Vector(0, 0, 0.4)});
+                    (void)reused.solve(context());
+                    const auto e = labFields(*particles_m, true),
+                               b = labFields(*particles_m, false);
+                    FFT2D5Algorithm fresh(values, std::array{particles_m.get()}, state_m);
+                    (void)fresh.solve(context());
+                    const auto freshE = labFields(*particles_m, true),
+                               freshB = labFields(*particles_m, false);
+                    for (std::size_t n = 0; n < e.size(); ++n) {
+                        expectNear(e[n], freshE[n], 0.0);
+                        expectNear(b[n], freshB[n], 0.0);
                     }
-                    if (intervals == 1)
-                        points[1] = shift + scale * Vector(0, 0, 1);
-                    else
-                        points.insert(points.begin() + 80, points[79]);
-                }
-                {
-                    std::ofstream path(pathFile_m);
-                    path << std::setprecision(17) << "s rx ry rz px py pz ex ey ez bx by bz ke t\n";
-                    for (const auto& point : points)
-                        path << "0 " << point[0] << " " << point[1] << " " << point[2]
-                             << " 0 0 1 0 0 0 0 0 0 0 0\n";
-                }
-                std::array containers{particles_m.get()};
-                FFT2D5Algorithm solver(
-                        config(FFT2D5LongitudinalFieldMode::None), containers, bunchState_m);
-                solver.ensureInitialized();
-                for (unsigned repeat = 0; repeat < 3; ++repeat) {
-                    const size_t count = 2048 + 8 * scenario + (repeat == 2 ? 4 : 0);
-                    particles_m->createParticles(count - particles_m->getLocalNum());
-                    auto positions = particles_m->R.getHostMirror();
-                    auto invalid   = particles_m->InvalidMask.getHostMirror();
-                    for (size_t n = 0; n < count; ++n) {
-                        // Deterministic, broad probes; repeat changes/reorders the source.
-                        const size_t i = (n * 7919 + repeat * 104729) % 104729;
-                        positions(n)   = shift
-                                       + scale
-                                                 * Vector(
-                                                         2.4 * double(i % 997) / 996. - 1.2,
-                                                         0.1 * double(i % 89) / 88. - 0.05,
-                                                         2.4 * double(i % 991) / 990. - 1.2);
-                        invalid(n) = n + 1 == count;
-                    }
-                    positions(0)    = points[0];
-                    positions(1)    = points[1];
-                    positions(2)    = (points[0] + points[1]) * 0.5;
-                    positions(3)    = positions(2);
-                    positions(3)[0] = std::nextafter(
-                            positions(3)[0], std::numeric_limits<double>::infinity());
-                    Kokkos::deep_copy(particles_m->R.getView(), positions);
-                    Kokkos::deep_copy(particles_m->InvalidMask.getView(), invalid);
-                    solver.preparePathGeometryAndProjections(context);
-                    const auto r    = particles_m->R.getView();
-                    const auto mask = particles_m->InvalidMask.getView();
-                    const auto ref  = solver.getReferencePath();
-                    FFT2D5Algorithm::SegmentGeometryView_t serialGeometry(
-                            "serialGeometry", solver.getSegmentGeometry().extent(0));
-                    FFT2D5Algorithm::SegmentGeometryView_t serialBounds(
-                            "serialBounds", solver.getSegmentBounds().extent(0));
-                    launchSerialGeometryOracle(ref, serialGeometry, serialBounds);
-                    auto expectedGeometry = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), serialGeometry);
-                    auto expectedBounds =
-                            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), serialBounds);
-                    auto actualGeometry = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), solver.getSegmentGeometry());
-                    auto actualBounds = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), solver.getSegmentBounds());
-                    for (size_t i = 0; i < serialGeometry.extent(0); ++i)
-                        for (unsigned d = 0; d < 6; ++d)
-                            ASSERT_EQ(actualGeometry(i, d), expectedGeometry(i, d))
-                                    << scenario << " " << repeat << " segment=" << i
-                                    << " col=" << d;
-                    // Heap index zero is unused and intentionally uninitialized.
-                    for (size_t i = 1; i < serialBounds.extent(0); ++i)
-                        for (unsigned d = 0; d < 6; ++d)
-                            ASSERT_EQ(actualBounds(i, d), expectedBounds(i, d))
-                                    << scenario << " " << repeat << " node=" << i << " col=" << d;
-                    FFT2D5Algorithm::VectorView_t expected("exhaustiveCoordinates", count);
-                    FFT2D5Algorithm::SegmentIndexView_t winners("exhaustiveSegments", count);
-                    launchExhaustiveProjectionOracle(r, mask, ref, count, expected, winners);
-                    auto actualR = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), solver.getProjectedPositions());
-                    auto actualI = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), solver.getProjectedSegments());
-                    auto oracleR =
-                            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), expected);
-                    auto oracleI =
-                            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), winners);
-                    for (size_t n = 0; n < count; ++n) {
-                        ASSERT_EQ(actualI(n), oracleI(n)) << scenario << " " << repeat << " " << n;
-                        for (unsigned d = 0; d < 3; ++d)
-                            ASSERT_EQ(actualR(n)[d], oracleR(n)[d])
-                                    << scenario << " " << repeat << " " << n << " " << d;
-                    }
-                    if (scenario == 5) {
-                        EXPECT_EQ(actualI(2), 0u);  // Identical later segment loses the tie.
-                    }
+                    const auto grid = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(), reused.grid().electricField().getView());
+                    const auto freshGrid = Kokkos::create_mirror_view_and_copy(
+                            Kokkos::HostSpace(), fresh.grid().electricField().getView());
+                    std::size_t differing = 0;
+                    for (std::size_t i = 0; i < grid.extent(0); ++i)
+                        for (std::size_t j = 0; j < grid.extent(1); ++j)
+                            for (std::size_t k = 0; k < grid.extent(2); ++k)
+                                for (unsigned c = 0; c < 3; ++c)
+                                    differing += grid(i, j, k)[c] != freshGrid(i, j, k)[c];
+                    EXPECT_EQ(differing, 0u);
                 }
             }
         }
 
-        TEST_F(FFT2D5AlgorithmTest, PreparedProjectionsMatchUncachedStagesAfterSourceChanges) {
-            // Nonuniform segments, a repeated vertex and a closed seam exercise geometry
-            // and first-nearest selection. Both boundary modes use this same spatial path.
-            {
-                std::ofstream path(pathFile_m);
-                path << std::setprecision(17);
-                path << "s rx ry rz px py pz ex ey ez bx by bz ke t\n";
-                for (const auto& point : std::array<Vector, 8>{
-                             Vector(0, 0, 0), Vector(0, 0, 0.37), Vector(0, 0, 1), Vector(-1, 0, 1),
-                             Vector(-1, 0, 1), Vector(-1, 0, 0), Vector(-0.4, 0, 0),
-                             Vector(0, 0, 0)}) {
-                    path << "0 " << point[0] << " " << point[1] << " " << point[2]
-                         << " 0 0 1 0 0 0 0 0 0 0 0\n";
-                }
-            }
-            setPhysicalSource(sourcePositions(), Vector(0, 0, 0.4), CoordinateSystemTrafo());
-            const std::array<std::uint8_t, 1> activity{1};
-            SpaceChargeStepState step;
-            step.timeStep = 1.0e-12;
-            SpaceChargeSolveContext context(activity, step);
-            size_t iteration = 0;
+        // Exact comparisons, as above: at most two deposits share a cell.
+        TEST_F(FFT2D5AlgorithmTest, BatchSizesGiveIdenticalFields) {
+            writePath({{0, 0, 0}, {0, 0, 1}});
+            setSource(*particles_m, sourcePositions(), {Vector(0, 0, 0.4)}, {}, 1e-12);
             for (const bool closed : {false, true}) {
-                auto values          = config(FFT2D5LongitudinalFieldMode::Open);
-                values.grid.meshSize = {16, 16, 32};
-                values.closedRing    = closed;
-                std::array containers{particles_m.get()};
-                FFT2D5Algorithm solver(values, containers, bunchState_m);
-                for (unsigned repeat = 0; repeat < 2; ++repeat, ++iteration) {
-                    const size_t count = sourceSize + 4 * iteration;
-                    if (particles_m->getLocalNum() < count) {
-                        particles_m->createParticles(count - particles_m->getLocalNum());
-                    }
-                    particles_m->setQ(1.0e-12);
-                    particles_m->setM(Physics::m_e);
-                    auto positions = particles_m->R.getHostMirror();
-                    auto momenta   = particles_m->P.getHostMirror();
-                    auto mask      = particles_m->InvalidMask.getHostMirror();
-                    for (size_t n = 0; n < count; ++n) {
-                        // Reordering, movement and momentum changes must refresh every solve.
-                        positions(n) = sourcePositions()[(n + iteration) % sourceSize];
-                        positions(n)[0] += 0.002 * iteration;
-                        momenta(n) = Vector(0.002 * iteration, 0.001 * n, 0.4);
-                        mask(n)    = n + 1 == count;
-                    }
-                    positions(0) = Vector(-0.1, 0.01, 0);    // Last segment near periodic seam.
-                    positions(1) = Vector(0, -0.01, 0.001);  // First segment near periodic seam.
-                    positions(2) = Vector(0, 0, 1);          // Equal-distance corner tie.
-                    Kokkos::deep_copy(particles_m->R.getView(), positions);
-                    Kokkos::deep_copy(particles_m->P.getView(), momenta);
-                    Kokkos::deep_copy(particles_m->InvalidMask.getView(), mask);
-                    Kokkos::deep_copy(particles_m->dt.getView(), step.timeStep);
-                    ASSERT_NO_THROW(static_cast<void>(solver.solve(context)));
-                    // create_mirror always allocates; create_mirror_view could alias on CPU.
-                    auto expectedE   = Kokkos::create_mirror(particles_m->E.getView());
-                    auto expectedB   = Kokkos::create_mirror(particles_m->B.getView());
-                    auto expectedRho = Kokkos::create_mirror(solver.getRho()->getView());
-                    Kokkos::deep_copy(expectedE, particles_m->E.getView());
-                    Kokkos::deep_copy(expectedB, particles_m->B.getView());
-                    Kokkos::deep_copy(expectedRho, solver.getRho()->getView());
-                    solver.scatterToGrid(context);  // Uncached original conversion is the oracle.
-                    const auto actualRho = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), solver.getRho()->getView());
-                    double rhoScale = 0.0;
-                    for (size_t i = 0; i < actualRho.extent(0); ++i)
-                        for (size_t j = 0; j < actualRho.extent(1); ++j)
-                            for (size_t k = 0; k < actualRho.extent(2); ++k)
-                                rhoScale = std::max(rhoScale, std::abs(expectedRho(i, j, k)));
-                    for (size_t i = 0; i < actualRho.extent(0); ++i)
-                        for (size_t j = 0; j < actualRho.extent(1); ++j)
-                            for (size_t k = 0; k < actualRho.extent(2); ++k)
-                                EXPECT_NEAR(
-                                        actualRho(i, j, k), expectedRho(i, j, k),
-                                        rhoScale * 1e-12 + 1e-30);
-                    solver.solvePoissons();
-                    solver.calculateLineDensity();
-                    solver.gatherFromGrid(context);
-                    const auto actualE = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), particles_m->E.getView());
-                    const auto actualB = Kokkos::create_mirror_view_and_copy(
-                            Kokkos::HostSpace(), particles_m->B.getView());
-                    double eScale = 0.0, bScale = 0.0;
-                    for (size_t n = 0; n < count; ++n)
-                        for (unsigned d = 0; d < 3; ++d) {
-                            eScale = std::max(eScale, std::abs(expectedE(n)[d]));
-                            bScale = std::max(bScale, std::abs(expectedB(n)[d]));
-                        }
-                    for (size_t n = 0; n < count; ++n)
-                        for (unsigned d = 0; d < 3; ++d) {
-                            EXPECT_NEAR(actualE(n)[d], expectedE(n)[d], eScale * 1e-12 + 1e-25);
-                            EXPECT_NEAR(actualB(n)[d], expectedB(n)[d], bScale * 1e-12 + 1e-25);
-                        }
-                }
-            }
-        }
-
-        TEST_F(FFT2D5AlgorithmTest, RepeatedSolveReplacesFieldsAndPreservesInactiveContainer) {
-            particles_m->createParticles(2);
-            particles_m->setQ(1.0e-15);
-            particles_m->setM(Physics::m_e);
-            auto positions = particles_m->R.getHostMirror();
-            positions(0)   = Vector_t<double, 3>(-0.1, 0.0, 0.25);
-            positions(1)   = Vector_t<double, 3>(0.1, 0.0, 0.75);
-            Kokkos::deep_copy(particles_m->R.getView(), positions);
-            Kokkos::deep_copy(particles_m->P.getView(), Vector_t<double, 3>(0.0, 0.0, 0.1));
-            Kokkos::deep_copy(particles_m->dt.getView(), 1.0e-12);
-            ParticleContainer secondary(*mesh_m, *layout_m);
-            secondary.setBunchStateHandler(bunchState_m);
-            secondary.createParticles(1);
-            Kokkos::deep_copy(secondary.R.getView(), Vector_t<double, 3>(100.0));
-            Kokkos::deep_copy(secondary.E.getView(), Vector_t<double, 3>(7.0));
-            Kokkos::deep_copy(secondary.B.getView(), Vector_t<double, 3>(9.0));
-            std::array particles{particles_m.get(), &secondary};
-            FFT2D5Algorithm solver(
-                    config(FFT2D5LongitudinalFieldMode::Open), particles, bunchState_m);
-            SpaceChargeStepState step;
-            step.timeStep = 1.0e-12;
-            const std::array<std::uint8_t, 2> activity{1, 0};
-            SpaceChargeSolveContext context(activity, step);
-            EXPECT_EQ(solver.solve(context).backendSolves, 4u);
-            auto firstE = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), particles_m->E.getView());
-            auto firstB = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), particles_m->B.getView());
-            auto* fieldAllocation = particles_m->E.getView().data();
-            Kokkos::deep_copy(particles_m->E.getView(), Vector_t<double, 3>(123.0));
-            Kokkos::deep_copy(particles_m->B.getView(), Vector_t<double, 3>(456.0));
-            EXPECT_EQ(solver.solve(context).backendSolves, 4u);
-            EXPECT_EQ(particles_m->E.getView().data(), fieldAllocation);
-            auto repeatedE = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), particles_m->E.getView());
-            auto repeatedB = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), particles_m->B.getView());
-            auto otherE =
-                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), secondary.E.getView());
-            auto otherB =
-                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), secondary.B.getView());
-            for (unsigned d = 0; d < 3; ++d) {
-                EXPECT_DOUBLE_EQ(otherE(0)[d], 7.0);
-                EXPECT_DOUBLE_EQ(otherB(0)[d], 9.0);
-                for (std::size_t i = 0; i < 2; ++i) {
-                    EXPECT_TRUE(std::isfinite(repeatedE(i)[d]));
-                    EXPECT_NEAR(repeatedE(i)[d], firstE(i)[d], 1.0e-12);
-                    EXPECT_NEAR(repeatedB(i)[d], firstB(i)[d], 1.0e-12);
+                Vectors expected;
+                for (const int batch : {64, 1, 3}) {
+                    SCOPED_TRACE(
+                            ::testing::Message() << "closed " << closed << ", batch " << batch);
+                    auto values           = config({16, 12, 11}, 1, Mode::Open, closed);
+                    values.sliceBatchSize = batch;
+                    FFT2D5Algorithm solver(values, std::array{particles_m.get()}, state_m);
+                    (void)solver.solve(context());
+                    const auto e = labFields(*particles_m, true);
+                    if (batch == 64) expected = e;
+                    for (std::size_t n = 0; n < e.size(); ++n)
+                        expectNear(e[n], expected[n], 0.0);
                 }
             }
         }

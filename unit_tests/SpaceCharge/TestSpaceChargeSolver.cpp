@@ -13,7 +13,13 @@ namespace opalx::spacecharge {
 
         class RecordingAlgorithm final : public SpaceChargeAlgorithm {
         public:
-            explicit RecordingAlgorithm(SpaceChargeSolveResult result) : result_m(result) {}
+            explicit RecordingAlgorithm(
+                    SpaceChargeSolveResult result, bool requiresPopulation = true)
+                : result_m(result), requiresPopulation_m(requiresPopulation) {}
+
+            bool requiresEmissionPopulation() const noexcept override {
+                return requiresPopulation_m;
+            }
 
             SpaceChargeSolveResult solve(const SpaceChargeSolveContext& context) override {
                 ++calls;
@@ -24,6 +30,7 @@ namespace opalx::spacecharge {
             SpaceChargeSolveResult result_m;
             std::size_t calls = 0;
             std::vector<std::uint8_t> activity;
+            bool requiresPopulation_m;
         };
 
         class ThrowingAlgorithm final : public SpaceChargeAlgorithm {
@@ -41,8 +48,12 @@ namespace opalx::spacecharge {
 
             const std::vector<std::uint8_t> activity{1, 0};
             SpaceChargeSolveContext context(activity, {});
-            solver.solve(context);
-            solver.solve(context);
+            solver.solveForPopulation(11, 10, [&] {
+                return context;
+            });
+            solver.solveForPopulation(11, 10, [&] {
+                return context;
+            });
 
             EXPECT_EQ(observer->calls, 2u);
             EXPECT_EQ(observer->activity, activity);
@@ -52,7 +63,13 @@ namespace opalx::spacecharge {
 
             const std::vector<std::uint8_t> wrongActivity{1};
             SpaceChargeSolveContext wrongContext(wrongActivity, {});
-            EXPECT_THROW(solver.solve(wrongContext), OpalException);
+            EXPECT_THROW(
+                    solver.solveForPopulation(
+                            11, 10,
+                            [&] {
+                                return wrongContext;
+                            }),
+                    OpalException);
             EXPECT_EQ(observer->calls, 2u);
         }
 
@@ -64,11 +81,167 @@ namespace opalx::spacecharge {
                     OpalException);
         }
 
+        TEST(SpaceChargeSolverTest, EmissionGateDoesNotPrepareContextOrDispatchTooEarly) {
+            auto algorithm       = std::make_unique<RecordingAlgorithm>(SpaceChargeSolveResult{});
+            const auto* observer = algorithm.get();
+            SpaceChargeSolver solver(std::move(algorithm), 1);
+            const std::vector<std::uint8_t> activity{1};
+            unsigned preparations = 0;
+            const auto prepare    = [&] {
+                ++preparations;
+                return SpaceChargeSolveContext(activity, {});
+            };
+            EXPECT_FALSE(solver.solveForPopulation(0, 10, prepare));
+            EXPECT_FALSE(solver.solveForPopulation(10, 10, prepare));
+            EXPECT_EQ(preparations, 0u);
+            EXPECT_EQ(observer->calls, 0u);
+            EXPECT_TRUE(solver.solveForPopulation(11, 10, prepare));
+            EXPECT_EQ(preparations, 1u);
+            EXPECT_EQ(observer->calls, 1u);
+        }
+
         TEST(SpaceChargeSolverTest, PropagatesAlgorithmFailures) {
             SpaceChargeSolver solver(std::make_unique<ThrowingAlgorithm>(), 1);
             const std::vector<std::uint8_t> activity{1};
             SpaceChargeSolveContext context(activity, {});
-            EXPECT_THROW(solver.solve(context), std::runtime_error);
+            EXPECT_THROW(
+                    solver.solveForPopulation(
+                            11, 10,
+                            [&] {
+                                return context;
+                            }),
+                    std::runtime_error);
+            EXPECT_EQ(solver.backendSolveCount(), 0u);
+        }
+
+        TEST(SpaceChargeSolverTest, OptionalHookRunsAfterGateAndFallsBackExactlyOnce) {
+            auto algorithm       = std::make_unique<RecordingAlgorithm>(SpaceChargeSolveResult{
+                          .backendSolves = 2, .redistributions = 1, .reportedBins = 3});
+            const auto* observer = algorithm.get();
+            SpaceChargeSolver solver(std::move(algorithm), 1);
+            const std::vector<std::uint8_t> activity{1};
+            unsigned preparations = 0, hooks = 0;
+            const auto prepare = [&] {
+                ++preparations;
+                return SpaceChargeSolveContext(activity, {});
+            };
+            const auto handle = [&](const SpaceChargeSolveContext& context) {
+                EXPECT_EQ(preparations, 1u);
+                EXPECT_EQ(observer->calls, 0u);
+                EXPECT_EQ(context.trackingActive().data(), activity.data());
+                ++hooks;
+                return false;
+            };
+            EXPECT_FALSE(solver.solveForPopulation(10, 10, prepare, handle));
+            EXPECT_EQ(preparations, 0u);
+            EXPECT_EQ(hooks, 0u);
+            EXPECT_TRUE(solver.solveForPopulation(11, 10, prepare, handle));
+            EXPECT_EQ(hooks, 1u);
+            EXPECT_EQ(observer->calls, 1u);
+            EXPECT_EQ(solver.backendSolveCount(), 2u);
+            EXPECT_EQ(solver.redistributionCount(), 1u);
+            EXPECT_EQ(solver.reportedBinCount(), 3);
+        }
+
+        TEST(SpaceChargeSolverTest, HandledStepDoesNotInventBackendWork) {
+            auto algorithm       = std::make_unique<RecordingAlgorithm>(SpaceChargeSolveResult{});
+            const auto* observer = algorithm.get();
+            SpaceChargeSolver solver(std::move(algorithm), 1);
+            const std::vector<std::uint8_t> activity{1};
+            EXPECT_TRUE(solver.solveForPopulation(
+                    11, 10,
+                    [&] {
+                        return SpaceChargeSolveContext(activity, {});
+                    },
+                    [](const SpaceChargeSolveContext&) {
+                        return true;
+                    }));
+            EXPECT_EQ(observer->calls, 0u);
+            EXPECT_EQ(solver.backendSolveCount(), 0u);
+            EXPECT_EQ(solver.redistributionCount(), 0u);
+        }
+
+        TEST(SpaceChargeSolverTest, InteractionOwnedSolvesCountWithoutExtraDefaultSolve) {
+            auto algorithm       = std::make_unique<RecordingAlgorithm>(SpaceChargeSolveResult{
+                          .backendSolves = 1, .redistributions = 2, .reportedBins = 4});
+            const auto* observer = algorithm.get();
+            SpaceChargeSolver solver(std::move(algorithm), 1);
+            const std::vector<std::uint8_t> activity{1};
+            unsigned hooks = 0;
+            EXPECT_TRUE(solver.solveForPopulation(
+                    11, 10,
+                    [&] {
+                        return SpaceChargeSolveContext(activity, {});
+                    },
+                    [&](const SpaceChargeSolveContext& context) {
+                        ++hooks;
+                        solver.solve(context);
+                        solver.solve(context);
+                        return true;
+                    }));
+            EXPECT_EQ(hooks, 1u);
+            EXPECT_EQ(observer->calls, 2u);
+            EXPECT_EQ(solver.backendSolveCount(), 2u);
+            EXPECT_EQ(solver.redistributionCount(), 4u);
+            EXPECT_EQ(solver.reportedBinCount(), 4);
+        }
+
+        TEST(SpaceChargeSolverTest, AnalyticPopulationBypassIsPreservedWithAndWithoutHook) {
+            auto algorithm = std::make_unique<RecordingAlgorithm>(SpaceChargeSolveResult{}, false);
+            const auto* observer = algorithm.get();
+            SpaceChargeSolver solver(std::move(algorithm), 1);
+            const std::vector<std::uint8_t> activity{1};
+            const auto prepare = [&] {
+                return SpaceChargeSolveContext(activity, {});
+            };
+            EXPECT_TRUE(solver.solveForPopulation(0, 10, prepare));
+            unsigned hooks = 0;
+            EXPECT_TRUE(
+                    solver.solveForPopulation(0, 10, prepare, [&](const SpaceChargeSolveContext&) {
+                        ++hooks;
+                        return false;
+                    }));
+            EXPECT_EQ(hooks, 1u);
+            EXPECT_EQ(observer->calls, 2u);
+        }
+
+        TEST(SpaceChargeSolverTest, InvalidContextIsRejectedBeforeOptionalHook) {
+            auto algorithm       = std::make_unique<RecordingAlgorithm>(SpaceChargeSolveResult{});
+            const auto* observer = algorithm.get();
+            SpaceChargeSolver solver(std::move(algorithm), 2);
+            const std::vector<std::uint8_t> activity{1};
+            unsigned hooks = 0;
+            EXPECT_THROW(
+                    solver.solveForPopulation(
+                            11, 10,
+                            [&] {
+                                return SpaceChargeSolveContext(activity, {});
+                            },
+                            [&](const SpaceChargeSolveContext&) {
+                                ++hooks;
+                                return true;
+                            }),
+                    OpalException);
+            EXPECT_EQ(hooks, 0u);
+            EXPECT_EQ(observer->calls, 0u);
+        }
+
+        TEST(SpaceChargeSolverTest, HookFailureDoesNotTriggerFallbackOrCounters) {
+            auto algorithm       = std::make_unique<RecordingAlgorithm>(SpaceChargeSolveResult{});
+            const auto* observer = algorithm.get();
+            SpaceChargeSolver solver(std::move(algorithm), 1);
+            const std::vector<std::uint8_t> activity{1};
+            EXPECT_THROW(
+                    solver.solveForPopulation(
+                            11, 10,
+                            [&] {
+                                return SpaceChargeSolveContext(activity, {});
+                            },
+                            [](const SpaceChargeSolveContext&) -> bool {
+                                throw std::runtime_error("deliberate hook failure");
+                            }),
+                    std::runtime_error);
+            EXPECT_EQ(observer->calls, 0u);
             EXPECT_EQ(solver.backendSolveCount(), 0u);
         }
 

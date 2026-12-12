@@ -67,7 +67,12 @@ class ElementBase;
  *
  * advance() resolves field-support transitions independently for each ray. A trial
  * is accepted only when support sets at the start, every field-evaluation stage,
- * diagnostic midpoint and end agree. Otherwise it is bisected, advancing the first
+ * diagnostic midpoint and end agree. For RK methods, bilinear cyclotron-map
+ * interpolation cells must also agree: their field values are continuous at grid
+ * edges but their derivatives need not be. Unresolved cell crossings otherwise
+ * contaminate finite-difference maps even with tiny single-ray energy drift.
+ * This does not change interpolation, fields, containment or Boris stepping.
+ * A crossing trial is bisected, advancing the first
  * half before recomputing the second. Transition-containing substeps terminate at
  * \f[
  * c|h|\leq\max(10^{-12}c|\Delta t|,
@@ -120,7 +125,20 @@ public:
 
     ExternalFieldRayTracker(
             OpalBeamline& beamline, const PartData& reference,
-            IntegrationMethod method = IntegrationMethod::BORIS);
+            IntegrationMethod method   = IntegrationMethod::BORIS,
+            bool requireIsolatedFields = false);
+
+    /** @brief Sample external E/B in laboratory axes at one reference state.
+     * Clears outputs; uses the same element selection, reference-field evaluation and
+     * frame rotation as advance(). Material hits throw. With requireIsolatedFields,
+     * reject RF and simultaneous non-diagnostic field/body contributors wherever sampled.
+     * A conventional aligned exit/entrance pair within 64 epsilon times the lab
+     * position scale is an unresolved half-open seam, not a resolved overlap.
+     * This guard-only exception does not change field selection or summation.
+     * This is a sampled restriction, not a certificate of unresolved geometry.
+     */
+    void sampleExternalFields(
+            const State&, Vector_t<double, 3>& electric, Vector_t<double, 3>& magnetic) const;
 
     /// Conservative geometry-based time-step cap [s]. Support events may refine further.
     double maximumTimeStep() const { return maximumStep_m; }
@@ -128,7 +146,7 @@ public:
     /// One numerical step with an explicit field evaluator (also supplies path-log data).
     Step step(const State& initial, double dt, const FieldEvaluator& fields) const;
 
-    /// Advance through support events; optionally record accepted substeps in time order.
+    /// Advance through support events and RK interpolation cells; optionally record substeps.
     State advance(const State& initial, double dt, std::vector<Step>* accepted = nullptr) const;
 
     /**
@@ -146,9 +164,12 @@ private:
     const PartData& reference_m;
     BorisPusher integrator_m;
     IntegrationMethod integrationMethod_m;
+    bool requireIsolatedFields_m;
     double maximumStep_m{std::numeric_limits<double>::max()};
     Step borisStep(const State& initial, double dt, const FieldEvaluator& fields) const;
     Step rungeKuttaStep(const State& initial, double dt, const FieldEvaluator& fields) const;
+    bool evaluateFields(
+            const State&, const ElementSet&, Vector_t<double, 3>&, Vector_t<double, 3>&) const;
     /** Reuse only membership evaluated at the identical recursive start or an
      * accepted endpoint. Containment must remain a fixed function of position
      * during advance(). No field values, rejected endpoints, or states from a

@@ -30,7 +30,16 @@
 
 #include "Ippl.h"
 
-enum class FieldSolverCmdType : short { NONE = -1, FFT = 0, OPEN = 1, CG = 2, P3M = 3, FFT2D5 = 4 };
+enum class FieldSolverCmdType : short {
+    NONE         = -1,
+    FFT          = 0,
+    OPEN         = 1,
+    CG           = 2,
+    P3M          = 3,
+    FFT2D5       = 4,
+    KV           = 5,
+    AXISYMMETRIC = 6
+};
 
 // The attributes of class FieldSolverCmd.
 namespace FIELDSOLVER {
@@ -61,11 +70,22 @@ namespace FIELDSOLVER {
         PIPESIZEY,      // Size of the pipe in meters in the vertical direction [FFT2D5 only]
         REFPATHFNAME,   // Reference path file name [FFT2D5 only]
         SCATTERLONGITUDINALLY,  // Scatter charge between longitudinal slices [FFT2D5 only]
+        CURRENT,                // Explicit coasting current magnitude [A], KV only.
+        NR,                     // Radial cell count [AXISYMMETRIC only].
+        MIN_GRID,               // Minimum longitudinal cell length [m], AXISYMMETRIC only.
+        REUSE_FIELDS,           // Reuse previously solved fields [AXISYMMETRIC only].
+        REUSE_MAXSTEPS,         // Limit on steps since the last full solve [AXISYMMETRIC only].
+        REUSE_MAXTIME,          // Limit on time since the last full solve [s], AXISYMMETRIC only.
+        REUSE_TOL,              // Fractional tolerance for field reuse [AXISYMMETRIC only].
         SIZE
     };
 }
 
-/** @brief Parsed FIELDSOLVER attributes; solver compatibility is validated in SpaceCharge. */
+/** @brief Parsed FIELDSOLVER attributes; compatibility is validated in SpaceCharge.
+ * TYPE=KV selects the transverse infinite-coasting linear RMS closure. CURRENT is
+ * an explicit magnitude [A], equal to the source KV MATCH current. It is independent
+ * of BCHARGE and longitudinal sample widths. Mesh/PIC/pipe/image controls are rejected.
+ */
 class FieldSolverCmd : public Definition {
 public:
     /// Exemplar constructor.
@@ -80,6 +100,7 @@ public:
     static FieldSolverCmd* find(const std::string& name);
 
     std::string getType() const;
+    double getCoastingCurrent() const;
     std::string getBinsName() const;
     BinningCmd* getBinningCmd() const;
     std::string getGreensFunction() const;
@@ -105,6 +126,18 @@ public:
 
     /// Return meshsize
     double getNZ() const;
+
+    double getNR() const;
+    double getMinimumLongitudinalCellSize() const;
+
+    /// Whether AXISYMMETRIC may reuse a previously solved field grid.
+    bool getReuseFields() const;
+    /// Input step limit for field reuse, before integer validation.
+    double getReuseMaxSteps() const;
+    /// Elapsed tracker time limit [s] for field reuse.
+    double getReuseMaxTime() const;
+    /// Dimensionless fractional tolerance for field reuse.
+    double getReuseTolerance() const;
 
     void setNX(double);
 
