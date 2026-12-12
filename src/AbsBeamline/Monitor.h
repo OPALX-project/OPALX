@@ -57,6 +57,9 @@ public:
     virtual Plane getPlane() const = 0;
 
     virtual void apply(const std::shared_ptr<ParticleContainer_t>& pc) override;
+    void applyAtTime(
+            const std::shared_ptr<ParticleContainer_t>& pc,
+            const opalx::FieldEvaluationTime& time) override;
 
     virtual void apply(
             const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, const double& t,
@@ -87,6 +90,8 @@ public:
     virtual bool isInside(const Vector_t<double, 3>& r) const override;
 
 private:
+    void applySpatial(
+            const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime* time);
     void driftToCorrectPositionAndSave(const Vector_t<double, 3>& R, const Vector_t<double, 3>& P);
 
     Monitor& operator=(const Monitor&) = delete;

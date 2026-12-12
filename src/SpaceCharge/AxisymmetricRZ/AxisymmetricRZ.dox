@@ -271,14 +271,19 @@ at the next space-charge update.
 
 When a \c TRACK command selects \c TIMEINTEGRATOR="RK4", the tracker removes returning
 particles under the source-plane loss rule, inserts newborns at their birth
-positions, and gathers one self-field before the four stages. The reference
-particle uses the same RK4 stages for external-field transport. The bunch
-samples external fields at the common step fractions \f$0,1/2,1/2,1\f$,
-while particle \f$p\f$ advances over its own duration \f$\Delta t_p\f$ in
-seconds. This includes the shortened push for a newborn and zero push at the
-step endpoint. The held collective field is a first-order approximation in
-time even when the external-field update is fourth order on a smooth,
-full-duration step. \c SCFIELDUPDATE selects the LF2 solve point.
+positions, and gathers one self-field before the four stages. For a step
+beginning at lab time \f$t_n\f$ with duration \f$\Delta t\f$, particle \f$p\f$
+samples the external field at
+\f[
+ t_{p,i} = t_n + \Delta t - (1-c_i)\Delta t_p,
+ \qquad c_i \in \{0,1/2,1/2,1\}.
+\f]
+Here \f$\Delta t_p\f$ is its remaining duration in seconds. The reference
+and particles present at the step start use \f$\Delta t_p=\Delta t\f$.
+A newborn starts sampling at its birth time. An endpoint birth receives no
+push. The held collective field is a first-order approximation in time
+even when the external-field update is fourth order on a smooth step.
+\c SCFIELDUPDATE selects the LF2 solve point.
 
 If the context marks emission active and the global step duration
 \f$\Delta t\f$ is positive, the step weight of particle \f$p\f$ is

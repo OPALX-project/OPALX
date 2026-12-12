@@ -248,6 +248,11 @@ void ElementBase::goOffline() { online_m = false; }
 
 void ElementBase::apply(const std::shared_ptr<ParticleContainer_t>& /*pc*/) {}
 
+void ElementBase::applyAtTime(
+        const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime&) {
+    apply(pc);
+}
+
 void ElementBase::apply(
         const Vector_t<double, 3>& /*R*/, const Vector_t<double, 3>& /*P*/, const double& /*t*/,
         Vector_t<double, 3>& /*E*/, Vector_t<double, 3>& /*B*/) {

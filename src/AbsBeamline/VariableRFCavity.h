@@ -67,6 +67,9 @@ public:
      * are evaluated on the host; the additive field kernel runs on the device.
      */
     void apply(const std::shared_ptr<ParticleContainer_t>& pc) override;
+    void applyAtTime(
+            const std::shared_ptr<ParticleContainer_t>& pc,
+            const opalx::FieldEvaluationTime& time) override;
 
     /** Calculate the field at a given position
      *
@@ -237,7 +240,8 @@ namespace variable_rf_detail {
     struct FieldEvaluator {
         static void apply(
                 const VariableRFCavity&, const std::shared_ptr<ParticleContainer_t>&,
-                const CoordinateSystemTrafo* toLocal = nullptr);
+                const CoordinateSystemTrafo* toLocal        = nullptr,
+                const opalx::FieldEvaluationTime* stageTime = nullptr);
     };
 }  // namespace variable_rf_detail
 

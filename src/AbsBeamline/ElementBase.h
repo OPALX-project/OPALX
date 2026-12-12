@@ -15,6 +15,10 @@
 #ifndef OPALX_ElementBase_HH
 #define OPALX_ElementBase_HH
 
+namespace opalx {
+    struct FieldEvaluationTime;
+}
+
 #include "AbsBeamline/AttributeSet.h"
 #include "Algorithms/CoordinateSystemTrafo.h"
 #include "Algorithms/Quaternion.hpp"
@@ -388,6 +392,10 @@ public:
      * @brief Apply to all particles. Kernel launch moved inside the function.
      */
     virtual void apply(const std::shared_ptr<ParticleContainer_t>& pc);
+
+    /// Apply the field at an explicit RK stage time. Static elements reuse their ordinary kernel.
+    virtual void applyAtTime(
+            const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime& time);
 
     /**
      * @brief Apply to particle with position R and momentum P

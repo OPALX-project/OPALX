@@ -26,9 +26,10 @@ ENDTRACK;
 
 For collective RK4, set `TIMEINTEGRATOR="RK4"` on `TRACK` and omit
 `SCFIELDUPDATE` from `RUN`. The mover inserts newborns at their birth
-positions and holds one gathered self-field through the four stages. It
-evaluates the external fields at each stage. This mode uses a `LINE` with
-continuous external fields and unpolarized beams.
+positions and holds one gathered self-field through the four stages.
+Time-dependent external fields use stage times measured from each particle's
+birth or the step start, whichever is later, through the common endpoint.
+This mode uses a `LINE` with continuous external fields and unpolarized beams.
 
 | Setting | Meaning |
 | --- | --- |

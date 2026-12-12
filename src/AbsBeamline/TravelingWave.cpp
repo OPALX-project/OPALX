@@ -6,6 +6,7 @@
  *   - TW: Traveling Wave Cavity
  */
 #include "AbsBeamline/TravelingWave.h"
+#include "Utilities/FieldEvaluationTime.h"
 
 #include "AbsBeamline/BeamlineVisitor.h"
 #include "Fields/Astra1DDynamic.h"
@@ -64,6 +65,11 @@ void TravelingWave::accept(BeamlineVisitor& visitor) const { visitor.visitTravel
  * relationship between the fields.
  */
 void TravelingWave::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
+    applyAtTime(pc, {RefPartBunch_m->getT() + 0.5 * RefPartBunch_m->getdT()});
+}
+
+void TravelingWave::applyAtTime(
+        const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime& time) {
     // RF parameters (copied to device)
     const double freq       = frequency_m;
     const double scaleEntry = scale_m + scaleError_m;
@@ -78,9 +84,7 @@ void TravelingWave::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
     const double cellLength      = cellLength_m;
     const double fieldLength     = endField_m - startField_m;
 
-    // Reference particle time -> to be consistent with OPAL
-    const double t       = RefPartBunch_m->getT() + 0.5 * RefPartBunch_m->getdT();
-    const double omega_t = freq * t;
+    const double omega_t = freq * time.commonTime();
 
     const double cosEntry = std::cos(omega_t + phase_m + phaseError);
     const double sinEntry = std::sin(omega_t + phase_m + phaseError);
@@ -106,7 +110,7 @@ void TravelingWave::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
             pc, scaleEntry * cosEntry, -scaleEntry * sinEntry, scaleCore * cosCore1,
             -scaleCore * sinCore1, scaleCore * cosCore2, -scaleCore * sinCore2,
             scaleEntry * cosExit, -scaleEntry * sinExit, startField, startCoreField, startExitField,
-            mappedStartExit, periodLength, cellLength, fieldLength);
+            mappedStartExit, periodLength, cellLength, fieldLength, freq, time);
 }
 
 void TravelingWave::apply(

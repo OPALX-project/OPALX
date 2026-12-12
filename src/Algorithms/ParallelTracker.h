@@ -23,6 +23,10 @@
 #define OPALX_ParallelTracker_HH
 
 #include <optional>
+
+namespace tracking_timing {
+    class Region;
+}
 #include "Algorithms/BorisStepControl.h"
 #include "Algorithms/ClosedOrbitInitialState.h"
 #include "Algorithms/DeviceExternalField.h"
@@ -157,7 +161,9 @@ private:
     };
     bool collectiveRK4_m = false;
     collective_rk4::Stepper rk4Stepper_m;
-    void advanceCollectiveRK4(const std::vector<std::shared_ptr<OrbitThreader>>& oths);
+    void advanceCollectiveRK4(
+            const std::vector<std::shared_ptr<OrbitThreader>>& oths,
+            tracking_timing::Region& phaseProfile);
     void applySourcePlaneLoss();
     bool bareTracking_m =
             false;  ///< NONE backend; diagnostic eligibility is independent of retries.
@@ -400,7 +406,8 @@ public:
     /// @param oths Per-container orbit threaders (one per distinct species; same-species
     ///             containers share one) used for element queries.
     void computeExternalFields(
-            const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors = true);
+            const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors = true,
+            const opalx::FieldEvaluationTime* stageTime = nullptr);
 
     /// @brief Call func for each element intersecting each active container, with the
     ///        container transformed into the element-local frame.
@@ -441,7 +448,7 @@ public:
                     const std::shared_ptr<ElementBase>&,
                     const std::shared_ptr<ParticleContainer_t>&, const CoordinateSystemTrafo&)>&
                     apertureFunc  = {},
-            bool frameAwareFields = false);
+            bool frameAwareFields = false, const opalx::FieldEvaluationTime* stageTime = nullptr);
 
     /// @brief Mark particles outside the transverse aperture of each nearby element.
     /// @param oths Per-container orbit threaders used for element queries.

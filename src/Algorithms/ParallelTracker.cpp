@@ -61,6 +61,7 @@
 #include "Structure/BoundingBox.h"
 #include "Structure/CheckpointFile.h"
 #include "Utilities/ExternalFieldTiming.h"
+#include "Utilities/FieldEvaluationTime.h"
 #include "Utilities/LogicalError.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
@@ -837,8 +838,7 @@ void ParallelTracker::execute() {
             }
 
             if (collectiveRK4_m) {
-                phaseProfile.switchTo(Stage::Transport1);
-                advanceCollectiveRK4(oths);
+                advanceCollectiveRK4(oths, phaseProfile);
             } else if (boundaryControlled_m) {
                 phaseProfile.switchTo(Stage::Boundary);
                 prepareBoundaryStep(pusher, oths, *boundarySchedule);
@@ -1647,7 +1647,10 @@ void ParallelTracker::computeSpaceChargeFields(
 }
 
 void ParallelTracker::advanceCollectiveRK4(
-        const std::vector<std::shared_ptr<OrbitThreader>>& oths) {
+        const std::vector<std::shared_ptr<OrbitThreader>>& oths,
+        tracking_timing::Region& phaseProfile) {
+    using tracking_timing::Stage;
+    phaseProfile.switchTo(Stage::Control);
     const double time = itsBunch_m->getT();
     const double dt   = itsBunch_m->getdT();
     applySourcePlaneLoss();
@@ -1655,20 +1658,17 @@ void ParallelTracker::advanceCollectiveRK4(
     const auto population = itsBunch_m->getTotalNumAllContainers();
     emitFromEmissionSources(time, dt, true);
     const bool birthsIncluded = itsBunch_m->getTotalNumAllContainers() > population;
+    phaseProfile.switchTo(Stage::SpaceCharge);
     resetFields();
     computeSpaceChargeFields(birthsIncluded, progress);
 
-    try {
-        rk4Stepper_m.advance(*itsBunch_m, [&](double fraction, bool recordMonitors) {
-            // The existing element kernels sample RF at bunch time plus half dt.
-            itsBunch_m->setT(time + (fraction - 0.5) * dt);
-            computeExternalFields(oths, recordMonitors);
-        });
-    } catch (...) {
-        itsBunch_m->setT(time);
-        throw;
-    }
-    itsBunch_m->setT(time);
+    phaseProfile.switchTo(Stage::Transport1);
+    rk4Stepper_m.advance(*itsBunch_m, [&](double fraction, bool recordMonitors) {
+        const opalx::FieldEvaluationTime stageTime{time, dt, fraction, birthsIncluded};
+        phaseProfile.switchTo(Stage::External);
+        computeExternalFields(oths, recordMonitors, &stageTime);
+        phaseProfile.switchTo(Stage::Transport1);
+    });
 }
 
 void ParallelTracker::applySourcePlaneLoss() {
@@ -1685,7 +1685,8 @@ void ParallelTracker::applySourcePlaneLoss() {
  * @copybrief ParallelTracker::computeExternalFields
  */
 void ParallelTracker::computeExternalFields(
-        const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors) {
+        const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors,
+        const opalx::FieldEvaluationTime* stageTime) {
     // Event integration evaluates fields spatially at each substep, without the
     // coasting threader's path-length index. No continuous RF impulse is added.
     if (hasCyclotronGaps()) return;
@@ -1710,15 +1711,19 @@ void ParallelTracker::computeExternalFields(
         const Region timer(Stage::FieldPass);
         forEachElementInBunchFrame(
                 oths,
-                [this, recordMonitors](
+                [this, recordMonitors, stageTime](
                         const std::shared_ptr<ElementBase>& element,
                         const std::shared_ptr<ParticleContainer_t>& pc) {
                     // Trial steps must not append monitor records.
                     if (element->getType() != ElementType::MONITOR
-                        || (recordMonitors && !spatialRing_m))
-                        element->apply(pc);
+                        || (recordMonitors && !spatialRing_m)) {
+                        if (stageTime)
+                            element->applyAtTime(pc, *stageTime);
+                        else
+                            element->apply(pc);
+                    }
                 },
-                spatialRing_m, {}, true);
+                spatialRing_m, {}, true, stageTime);
     }
 
     if (recordMonitors && spatialRing_m && !boundaryControlled_m && hasMonitors_m) {
@@ -1754,7 +1759,7 @@ void ParallelTracker::forEachElementInBunchFrame(
         const std::function<void(
                 const std::shared_ptr<ElementBase>&, const std::shared_ptr<ParticleContainer_t>&,
                 const CoordinateSystemTrafo&)>& apertureFunc,
-        bool frameAwareFields) {
+        bool frameAwareFields, const opalx::FieldEvaluationTime* stageTime) {
     using external_field_timing::Region;
     using external_field_timing::Stage;
     const auto cyclotronSectors =
@@ -1869,7 +1874,8 @@ void ParallelTracker::forEachElementInBunchFrame(
             }
             if (frameAwareFields) {
                 const Region timer(Stage::ElementApply);
-                if (device_external::applyInBunchFrame(*element, pc, refToLocalCSTrafo)) continue;
+                if (device_external::applyInBunchFrame(*element, pc, refToLocalCSTrafo, stageTime))
+                    continue;
             }
             CoordinateSystemTrafo localToRefCSTrafo = refToLocalCSTrafo.inverted();
 

@@ -300,7 +300,7 @@ void Astra1DDynamic::applyField(std::shared_ptr<ParticleContainer_t> pc, double,
 
 void Astra1DDynamic::applyRFField(
         std::shared_ptr<ParticleContainer_t> pc, double electricScale, double magneticScale,
-        double startField, double endField) {
+        double startField, double endField, double frequency, opalx::FieldEvaluationTime time) {
     const double zbegin = zbegin_m;
     const double zend   = zend_m;
     const double length = length_m;
@@ -315,11 +315,15 @@ void Astra1DDynamic::applyRFField(
 
     const size_t nLocal = pc->getLocalNum();
 
+    const auto durations = pc->dt.getView();
     Kokkos::parallel_for(
             "Astra1DDynamic::applyRFField", nLocal, KOKKOS_LAMBDA(const size_t i) {
+                double electric = electricScale, magnetic = magneticScale;
+                if (time.variesByParticle() && durations(i) != time.stepDuration)
+                    opalx::rfPhaseRotation(time, frequency, durations(i)).apply(electric, magnetic);
                 computeRFField(
                         Rview(i), Eview(i), Bview(i), FourCoefs_device, zbegin, zend, length, xlrep,
-                        accuracy, electricScale, magneticScale, startField, endField);
+                        accuracy, electric, magnetic, startField, endField);
             });
 }
 
@@ -329,7 +333,7 @@ void Astra1DDynamic::applyTravelingWave(
         double core2ElectricScale, double core2MagneticScale, double exitElectricScale,
         double exitMagneticScale, double /*startField*/, double startCoreField,
         double startExitField, double mappedStartExitField, double periodLength, double cellLength,
-        double elementLength) {
+        double elementLength, double frequency, opalx::FieldEvaluationTime time) {
     const double zbegin = zbegin_m;
     const double zend   = zend_m;
     const double length = length_m;
@@ -343,14 +347,25 @@ void Astra1DDynamic::applyTravelingWave(
     auto Eview = pc->E.getView();
     auto Bview = pc->B.getView();
 
+    const auto durations = pc->dt.getView();
     Kokkos::parallel_for(
             "Astra1DDynamic::applyTravelingWave", nLocal, KOKKOS_LAMBDA(const size_t i) {
+                double entryE = entryElectricScale, entryB = entryMagneticScale;
+                double core1E = core1ElectricScale, core1B = core1MagneticScale;
+                double core2E = core2ElectricScale, core2B = core2MagneticScale;
+                double exitE = exitElectricScale, exitB = exitMagneticScale;
+                if (time.variesByParticle() && durations(i) != time.stepDuration) {
+                    const auto rotation = opalx::rfPhaseRotation(time, frequency, durations(i));
+                    rotation.apply(entryE, entryB);
+                    rotation.apply(core1E, core1B);
+                    rotation.apply(core2E, core2B);
+                    rotation.apply(exitE, exitB);
+                }
                 computeTravelingWaveField(
                         Rview(i), Eview(i), Bview(i), FourCoefs_device, zbegin, zend, length, xlrep,
-                        accuracy, entryElectricScale, entryMagneticScale, core1ElectricScale,
-                        core1MagneticScale, core2ElectricScale, core2MagneticScale,
-                        exitElectricScale, exitMagneticScale, startCoreField, startExitField,
-                        mappedStartExitField, periodLength, cellLength, elementLength);
+                        accuracy, entryE, entryB, core1E, core1B, core2E, core2B, exitE, exitB,
+                        startCoreField, startExitField, mappedStartExitField, periodLength,
+                        cellLength, elementLength);
             });
 }
 

@@ -5,6 +5,7 @@
 #include "PartBunch/PartBunch.h"
 #include "Steppers/CollectiveRK4.h"
 #include "Structure/Beam.h"
+#include "Utilities/FieldEvaluationTime.h"
 #include "Utility/Inform.h"
 
 #include <array>
@@ -61,12 +62,14 @@ namespace {
         stepper.advance(bunch, [&](double fraction, bool record) {
             sampledFractions.push_back(fraction);
             records.push_back(record);
-            const auto e =
-                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
-            for (std::size_t i = 0; i < durations.size(); ++i)
-                EXPECT_DOUBLE_EQ(e(i)[0], selfEx);
-            const double externalEx = externalAmplitude * fraction * fraction * fraction;
-            Kokkos::deep_copy(pc->E.getView(), Vector(selfEx + externalEx, 0.0, 0.0));
+            auto fields = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
+            const opalx::FieldEvaluationTime time{0.0, dt, fraction, true};
+            for (std::size_t i = 0; i < durations.size(); ++i) {
+                EXPECT_DOUBLE_EQ(fields(i)[0], selfEx);
+                const double s = time.at(durations[i]) / dt;
+                fields(i)[0] += externalAmplitude * s * s * s;
+            }
+            Kokkos::deep_copy(pc->E.getView(), fields);
         });
         EXPECT_EQ(sampledFractions, (std::vector<double>{0.0, 0.5, 0.5, 1.0}));
         EXPECT_EQ(records, (std::vector<bool>{false, true, false, false}));
@@ -76,11 +79,12 @@ namespace {
         const auto finishedDt =
                 Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->dt.getView());
         const auto* ref = pc->getReference();
-        // RK4 quadrature integrates the cubic external field exactly. The self-field is held.
-        const double rate =
-                ref->getQ() * Physics::c / ref->getM() * (selfEx + externalAmplitude / 4);
+        // Integrate the cubic drive over the actual subinterval [birth, dt].
         for (std::size_t i = 0; i < durations.size(); ++i) {
-            const double expected = rate * durations[i];
+            const double birth    = 1.0 - durations[i] / dt;
+            const double mean     = (1.0 + birth + birth * birth + birth * birth * birth) / 4.0;
+            const double expected = ref->getQ() * Physics::c / ref->getM()
+                                    * (selfEx + externalAmplitude * mean) * durations[i];
             EXPECT_NEAR(p(i)[0], expected, 2.0e-14 * std::abs(expected));
             EXPECT_DOUBLE_EQ(finishedDt(i), dt);
         }

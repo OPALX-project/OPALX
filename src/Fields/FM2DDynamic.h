@@ -2,6 +2,7 @@
 #define OPALX_FIELDMAP2DDYNAMIC_HH
 
 #include "Fields/Fieldmap.h"
+#include "Utilities/FieldEvaluationTime.h"
 
 #include <Kokkos_Core.hpp>
 #include <Kokkos_DualView.hpp>
@@ -155,7 +156,8 @@ public:
      */
     void applyRFField(
             std::shared_ptr<ParticleContainer_t> pc, double electricScale, double magneticScale,
-            double startField, double endField);
+            double startField, double endField, double frequency = 0.0,
+            opalx::FieldEvaluationTime time = {});
 
     virtual void getOnaxisEz(std::vector<std::pair<double, double> >& F) override;
 
