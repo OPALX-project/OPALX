@@ -6,6 +6,7 @@
 #ifndef OPALX_SPACE_CHARGE_SOLVER_H
 #define OPALX_SPACE_CHARGE_SOLVER_H
 
+#include "SpaceCharge/BeamBeamFieldServices.h"
 #include "SpaceCharge/SpaceChargeAlgorithm.h"
 #include "Utilities/OpalException.h"
 
@@ -46,24 +47,74 @@ namespace opalx::spacecharge {
         template <class PrepareContext>
         bool solveForPopulation(
                 std::size_t population, std::size_t minimumEmitted, PrepareContext&& prepare) {
+            return solveForPopulation(
+                    population, minimumEmitted, std::forward<PrepareContext>(prepare),
+                    [](const SpaceChargeSolveContext&) {
+                        return false;
+                    });
+        }
+
+        /**
+         * @brief Offer a population-ready context to an optional collective interaction.
+         *
+         * The population gate is identical to the ordinary overload, including the
+         * instantaneous analytic-solver bypass. Only after passing it is @p prepare
+         * called, followed by context validation and @p handle. Returning false from
+         * handle dispatches the ordinary algorithm exactly once; true means the
+         * interaction handled this step, so there is no additional default solve.
+         * An interaction may call solve() for each required prepared solve; only
+         * those completed backend calls contribute to solver counters. Exceptions
+         * propagate without a fallback solve. Context and activity storage must
+         * remain valid throughout handle; neither callback may retain the context.
+         * No MPI communication or device synchronization is added by this hook.
+         * @return False only when the emission-population gate delayed the step.
+         */
+        template <class PrepareContext, class HandleContext>
+        bool solveForPopulation(
+                std::size_t population, std::size_t minimumEmitted, PrepareContext&& prepare,
+                HandleContext&& handle) {
             if (population <= minimumEmitted && algorithm_m->requiresEmissionPopulation())
                 return false;
-            dispatch(std::forward<PrepareContext>(prepare)());
+            const auto context = std::forward<PrepareContext>(prepare)();
+            validateContext(context);
+            if (!std::forward<HandleContext>(handle)(context)) dispatchValidated(context);
             return true;
+        }
+
+        /** @brief Execute an interaction-owned solve after its population gate.
+         * The caller supplies a prepared context; the optional hook is not re-entered.
+         * This also supports an interaction re-solving after new witness emission.
+         */
+        void solve(const SpaceChargeSolveContext& context) {
+            validateContext(context);
+            dispatchValidated(context);
         }
 
         [[nodiscard]] int reportedBinCount() const { return reportedBinCount_m; }
         [[nodiscard]] std::size_t backendSolveCount() const { return backendSolveCount_m; }
         [[nodiscard]] std::size_t redistributionCount() const { return redistributionCount_m; }
 
+        /** @brief Borrow Cartesian field services, rejecting incompatible algorithms. */
+        [[nodiscard]] BeamBeamFieldServices& beamBeamFields() {
+            auto* services = algorithm_m->beamBeamFields();
+            if (services == nullptr) {
+                throw OpalException(
+                        "SpaceChargeSolver::beamBeamFields",
+                        "BeamBeam requires the CartesianPIC3D algorithm.");
+            }
+            return *services;
+        }
+
     private:
-        void dispatch(const SpaceChargeSolveContext& context) {
+        void validateContext(const SpaceChargeSolveContext& context) const {
             if (context.trackingActive().size() != particleContainerCount_m) {
                 throw OpalException(
                         "SpaceChargeSolver::solve",
                         "The container activity set does not match solver construction.");
             }
+        }
 
+        void dispatchValidated(const SpaceChargeSolveContext& context) {
             const SpaceChargeSolveResult result = algorithm_m->solve(context);
             backendSolveCount_m += result.backendSolves;
             redistributionCount_m += result.redistributions;

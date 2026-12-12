@@ -26,6 +26,7 @@
 #include "Algorithms/BorisStepControl.h"
 #include "Algorithms/ClosedOrbitInitialState.h"
 #include "Algorithms/DeviceExternalField.h"
+#include "Algorithms/ElementInteractionManager.h"
 #include "Algorithms/SpectralTunes.h"
 #include "Algorithms/StepSizeConfig.h"
 #include "Algorithms/Tracker.h"
@@ -45,6 +46,7 @@
 #include "Algorithms/IndexMap.h"
 #include "Algorithms/OrbitThreader.h"
 
+#include "AbsBeamline/BeamBeam.h"
 #include "AbsBeamline/Box.h"
 #include "AbsBeamline/Collimator.h"
 #include "AbsBeamline/ConstantEFieldCavity.h"
@@ -74,6 +76,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <vector>
 
@@ -216,9 +219,11 @@ private:
     bool axisymmetricSpaceCharge_m = false;
     std::vector<std::uint8_t> spaceChargeContainerActivity_m;
     OpalBeamline itsOpalBeamline_m;  ///< Cloned field elements and coordinate transforms.
-    bool globalEOL_m;                ///< End-of-line flag (e.g. orbit threader out of bounds).
-    double sStart_m;                 ///< Path-length start position for the track (m).
-    double ringPeriod_m;             ///< One-turn path length for RING, or zero for LINE.
+    /// Generic per-run behavior created by placed elements.
+    ElementInteractionManager elementInteractions_m;
+    bool globalEOL_m;     ///< End-of-line flag (e.g. orbit threader out of bounds).
+    double sStart_m;      ///< Path-length start position for the track (m).
+    double ringPeriod_m;  ///< One-turn path length for RING, or zero for LINE.
 
     /** Step-size segments: s-stop, dt, and steps per segment. */
     StepSizeConfig stepSizes_m;
@@ -303,6 +308,8 @@ public:
     /// @brief Apply the algorithm to a drift.
     void visitDrift(const Drift&) override;
 
+    /// @brief Apply the algorithm to a BeamBeam interaction element.
+    void visitBeamBeam(const BeamBeam&) override;
     /// @brief Apply the algorithm to a field-map-driven element.
     void visitFieldmapElement(const FieldmapElement&) override;
 
@@ -382,8 +389,12 @@ public:
     void evolveSpinHalfStep(PartBunch_t::ParticleContainer_t& pc);
 
     /** @brief Build the current tracker-frame context and dispatch the configured space-charge
-     * solve. */
-    void computeSpaceChargeFields(bool birthsIncluded = false);
+     * solve.
+     * @param sourceOth Source reference-orbit lookup supplied to optional element interactions.
+     * @param birthsIncluded New particles were emitted before this solve (axisymmetric midpoint
+     * path); retain the sampler's fractional birth-step charge weighting.
+     */
+    void computeSpaceChargeFields(OrbitThreader& sourceOth, bool birthsIncluded = false);
 
     /// @brief Apply external fields from elements intersecting each active container.
     /// @param oths Per-container orbit threaders (one per distinct species; same-species
@@ -551,6 +562,8 @@ private:
      */
     void computeInitialBounds(Vector_t<double, 3>& rmin, Vector_t<double, 3>& rmax);
 
+    void dumpSpaceChargePrimaryFieldH5() const;
+
     /**
      * @brief Log reference state for each container at track start.
      * @param m Inform stream for log output.
@@ -598,6 +611,10 @@ inline void ParallelTracker::visitCollimator(const Collimator& coll) {
 
 inline void ParallelTracker::visitDrift(const Drift& drift) {
     itsOpalBeamline_m.visit(drift, *this, *itsBunch_m);
+}
+
+inline void ParallelTracker::visitBeamBeam(const BeamBeam& beamBeam) {
+    itsOpalBeamline_m.visit(beamBeam, *this, *itsBunch_m);
 }
 
 inline void ParallelTracker::visitFieldmapElement(const FieldmapElement& fm) {

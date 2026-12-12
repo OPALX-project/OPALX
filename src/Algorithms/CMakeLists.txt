@@ -1,8 +1,10 @@
 set (_SRCS
     AbstractTimeDependence.cpp
     AbstractTracker.cpp
+    BeamBeamInteraction.cpp
     CavityAutophaser.cpp
     DefaultVisitor.cpp
+    ElementInteractionManager.cpp
     Flagger.cpp
     IndexMap.cpp
     ExternalFieldRayTracker.cpp
@@ -39,10 +41,13 @@ set (_SRCS
 set (HDRS
     AbstractTimeDependence.h
     AbstractTracker.h
+    BeamBeamInteraction.h
     CavityAutophaser.h
     CompensatedSum.h
     RungeKuttaTableau.h
     DefaultVisitor.h
+    ElementInteraction.h
+    ElementInteractionManager.h
     Flagger.h
     IndexMap.h
     ExternalFieldRayTracker.h
