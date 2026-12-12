@@ -59,6 +59,9 @@ public:
             const double& E0, const double& t0, const double& q, const double& m) override;
 
     virtual void apply(const std::shared_ptr<ParticleContainer_t>& pc) override;
+    void applyAtTime(
+            const std::shared_ptr<ParticleContainer_t>& pc,
+            const opalx::FieldEvaluationTime& time) override;
 
     virtual void apply(
             const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, const double& t,

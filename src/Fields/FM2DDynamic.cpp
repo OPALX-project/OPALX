@@ -239,7 +239,7 @@ void FM2DDynamic::applyField(std::shared_ptr<ParticleContainer_t> pc, double, do
 
 void FM2DDynamic::applyRFField(
         std::shared_ptr<ParticleContainer_t> pc, double electricScale, double magneticScale,
-        double startField, double endField) {
+        double startField, double endField, double frequency, opalx::FieldEvaluationTime time) {
     double zbegin  = zbegin_m;
     double zend    = zend_m;
     double rend    = rend_m;
@@ -258,6 +258,7 @@ void FM2DDynamic::applyRFField(
 
     const size_t nLocal = pc->getLocalNum();
 
+    const auto durations = pc->dt.getView();
     Kokkos::parallel_for(
             "FM2DDynamic::applyRFField", nLocal, KOKKOS_LAMBDA(const size_t i) {
                 const auto& R = Rview(i);
@@ -270,8 +271,12 @@ void FM2DDynamic::applyRFField(
                             R, tmpE, tmpB, Ez_device, Er_device, Bt_device, hr, hz, zbegin,
                             num_gridpr, num_gridpz);
 
-                    Eview(i) += electricScale * tmpE;
-                    Bview(i) += magneticScale * tmpB;
+                    double electric = electricScale, magnetic = magneticScale;
+                    if (time.variesByParticle() && durations(i) != time.stepDuration)
+                        opalx::rfPhaseRotation(time, frequency, durations(i))
+                                .apply(electric, magnetic);
+                    Eview(i) += electric * tmpE;
+                    Bview(i) += magnetic * tmpB;
                 }
             });
 }

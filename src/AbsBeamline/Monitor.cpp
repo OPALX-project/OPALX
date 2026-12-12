@@ -25,6 +25,7 @@
 #include "Physics/Units.h"
 #include "Structure/LossDataSink.h"
 #include "Structure/MonitorStatisticsWriter.h"
+#include "Utilities/FieldEvaluationTime.h"
 #include "Utilities/Options.h"
 #include "Utilities/Util.h"
 
@@ -56,7 +57,15 @@ Monitor::~Monitor() {}
 
 void Monitor::accept(BeamlineVisitor& visitor) const { visitor.visitMonitor(*this); }
 
-void Monitor::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
+void Monitor::apply(const std::shared_ptr<ParticleContainer_t>& pc) { applySpatial(pc, nullptr); }
+
+void Monitor::applyAtTime(
+        const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime& time) {
+    applySpatial(pc, &time);
+}
+
+void Monitor::applySpatial(
+        const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime* time) {
     if (!online_m || lossDs_m == nullptr || pc == nullptr || RefPartBunch_m == nullptr) {
         return;
     }
@@ -122,7 +131,9 @@ void Monitor::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
             const double frac = -R(2) / singleStep(2);
 
             const Vector_t<double, 3> crossingR = R + frac * singleStep;
-            const double crossingTime = bunchTime + 0.5 * RefPartBunch_m->getdT() + frac * dt;
+            const double sampleTime =
+                    time ? time->at(dt) : bunchTime + 0.5 * RefPartBunch_m->getdT();
+            const double crossingTime = sampleTime + frac * dt;
 
             const std::size_t id = static_cast<std::size_t>(hID(i));
             const double q       = qmAreAttributes ? hQ(i) : hQ(0);

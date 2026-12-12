@@ -86,6 +86,7 @@ public:
      * @param dt Time step size.
      */
     void emitParticles(double t, double dt) override;
+    void emitParticlesAtBirth(double t, double dt) override;
 
     /**
      * @brief Returns whether all precomputed particles have been emitted.
@@ -182,6 +183,7 @@ public:
     void setBirthTimesForTest(std::vector<double> birthTimes);
 
 private:
+    void emitParticles(double t, double dt, bool halfDrift);
     using size_type = ippl::detail::size_type;
 
     OpalFlatTopGeneratorPool rand_pool_m;  ///< Device random number generator pool.
@@ -290,9 +292,11 @@ public:
      * @param nNew Number of local particles to generate.
      * @param tStart Start time of the current tracker step.
      * @param dt Time step size.
+     * @param halfDrift Advance the new particle over half of its remaining duration.
      */
     void generateLocalParticles(
-            size_type nlocalBefore, size_t globalBegin, size_t nNew, double tStart, double dt);
+            size_type nlocalBefore, size_t globalBegin, size_t nNew, double tStart, double dt,
+            bool halfDrift = true);
 };
 
 #endif  // IPPL_OPAL_FLAT_TOP_H

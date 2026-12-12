@@ -111,8 +111,9 @@ TrackCmd::TrackCmd() : Action(SIZE, "TRACK", "The \"TRACK\" command initiates tr
             0.0);
 
     itsAttr[TIMEINTEGRATOR] = Attributes::makePredefinedString(
-            "TIMEINTEGRATOR", "Name of time integrator to be used.",
-            {"RK-4", "RK4", "LF-2", "LF2", "MTS"}, "RK4");
+            "TIMEINTEGRATOR",
+            "Bunch integrator. LF2 uses Boris; RK4 holds one self-field per step.",
+            {"RK-4", "RK4", "LF-2", "LF2", "MTS"}, "LF2");
 
     registerOwnership(AttributeHandler::COMMAND);
     AttributeHandler::addAttributeOwner("TRACK", AttributeHandler::COMMAND, "RUN");

@@ -19,6 +19,7 @@
 #define ABSBEAMLINE_MULTIPOLET_BASE_H
 
 #include "PartBunch/PartBunch.h"
+#include "Utilities/FieldEvaluationTime.h"
 
 /** ---------------------------------------------------------------------
  *
@@ -90,7 +91,8 @@ public:
     /** Return the field for an array of points */
     virtual void getField(
             Kokkos::View<Vector_t<double, 3>*> /*R*/, Kokkos::View<Vector_t<double, 3>*> /*E*/,
-            Kokkos::View<Vector_t<double, 3>*> /*B*/, double /*scaling*/, size_t /*count*/) = 0;
+            Kokkos::View<Vector_t<double, 3>*> /*B*/, opalx::FieldTimeSamples<double> /*scaling*/,
+            size_t /*count*/) = 0;
 
     /** Return the field for a single point */
     virtual bool getField(

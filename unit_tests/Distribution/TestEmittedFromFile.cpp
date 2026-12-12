@@ -196,6 +196,29 @@ TEST_F(EmittedFromFileTest, EmitsSortedRecordsWithFractionalDtAndHalfStepDrift) 
     EXPECT_EQ(globalParticleCount(), static_cast<size_t>(3));
 }
 
+TEST_F(EmittedFromFileTest, BirthPositionsRetainTheFractionalDurationWithoutADrift) {
+    writeCountHeaderDump();
+    allocate(4);
+
+    EmittedFromFile sampler(pc, tempFilename);
+    sampler.setEmissionOffsets(
+            Vector_t<double, 3>(0.0, 0.0, 0.3), Vector_t<double, 3>(0.0), 0.0, "NONE");
+    size_t requested = 0;
+    sampler.generateParticles(requested, nr);
+    ASSERT_EQ(requested, 3u);
+    sampler.emitParticlesAtBirth(-sampler.getGlobalTimeShift(), 1.0e-12);
+    EXPECT_EQ(globalParticleCount(), 2u);
+
+    const auto r  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+    const auto p  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
+    const auto dt = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->dt.getView());
+    for (std::size_t i = 0; i < pc->getLocalNum(); ++i) {
+        EXPECT_DOUBLE_EQ(r(i)[2], 0.3);
+        const double duration = p(i)[2] == 0.4 ? 1.0e-12 : 0.5e-12;
+        EXPECT_NEAR(dt(i), duration, 1.0e-18);
+    }
+}
+
 TEST_F(EmittedFromFileTest, ZeroRemainingTimePreservesPhysicalPosition) {
     allocate(4);
     pc->createParticles(1);

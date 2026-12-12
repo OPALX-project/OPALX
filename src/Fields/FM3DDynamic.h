@@ -2,6 +2,7 @@
 #define OPALX_FIELDMAP3DDYNAMIC_HH
 
 #include "Fields/Fieldmap.h"
+#include "Utilities/FieldEvaluationTime.h"
 
 #include <Kokkos_Core.hpp>
 #include <Kokkos_DualView.hpp>
@@ -128,7 +129,8 @@ public:
     /// @brief Apply separate electric and magnetic RF factors within the active z interval.
     void applyRFField(
             std::shared_ptr<ParticleContainer_t> particles, double electricScale,
-            double magneticScale, double startField, double endField);
+            double magneticScale, double startField, double endField, double frequency = 0.0,
+            opalx::FieldEvaluationTime time = {});
 
     void getOnaxisEz(std::vector<std::pair<double, double>>& field) override;
 
