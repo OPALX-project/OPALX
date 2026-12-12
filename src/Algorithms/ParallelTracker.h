@@ -161,6 +161,8 @@ private:
     };
     bool collectiveRK4_m = false;
     collective_rk4::Stepper rk4Stepper_m;
+    /// Prepared cavity occurrences to test against the particle bounds at each RK4 stage.
+    std::vector<std::shared_ptr<ElementBase>> rk4Cavities_m;
     void advanceCollectiveRK4(
             const std::vector<std::shared_ptr<OrbitThreader>>& oths,
             tracking_timing::Region& phaseProfile);
@@ -405,6 +407,9 @@ public:
     /// @brief Apply external fields from elements intersecting each active container.
     /// @param oths Per-container orbit threaders (one per distinct species; same-species
     ///             containers share one) used for element queries.
+    /// @param recordMonitors Enable spatial monitor sampling on the designated stage.
+    /// @param stageTime RK4 stage timing. Also supplement the path-index candidates with
+    ///                  cavities whose field extents intersect the stage bounds.
     void computeExternalFields(
             const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors = true,
             const opalx::FieldEvaluationTime* stageTime = nullptr);

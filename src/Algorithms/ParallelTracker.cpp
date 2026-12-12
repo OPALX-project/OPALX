@@ -77,6 +77,31 @@ extern Inform* gmsg;
 using opalx::moments::Moment;
 
 namespace {
+    /// Test the bunch-frame box against the cavity's local longitudinal field extent [m].
+    /// A rigid transform is affine, so its local z extrema are at two opposite box corners.
+    bool cavityMayIntersect(
+            const ElementBase& cavity, const CoordinateSystemTrafo& toLocal,
+            const Vector_t<double, 3>& minimum, const Vector_t<double, 3>& maximum) {
+        double begin = 0.0, end = 0.0;
+        cavity.getFieldExtent(begin, end);
+        const auto rotation = toLocal.getRotationMatrix();
+        const auto origin   = toLocal.getOrigin();
+        Vector_t<double, 3> lower, upper;
+        double scale = std::max({1.0, std::abs(begin), std::abs(end)});
+        for (unsigned dim = 0; dim < 3; ++dim) {
+            const bool forward = rotation(2, dim) >= 0.0;
+            lower(dim)         = forward ? minimum(dim) : maximum(dim);
+            upper(dim)         = forward ? maximum(dim) : minimum(dim);
+            scale              = std::max(
+                    {scale, std::abs(minimum(dim)), std::abs(maximum(dim)), std::abs(origin(dim))});
+        }
+        // Include boundary roundoff; the element kernel checks exact support per particle.
+        const double margin = 64 * std::numeric_limits<double>::epsilon() * scale;
+        return !(
+                toLocal.transformTo(upper)(2) < begin - margin
+                || toLocal.transformTo(lower)(2) > end + margin);
+    }
+
     std::string getRingProgressString(double pathLength, double circumference) {
         const double completedTurns = std::floor(pathLength / circumference);
         double pathInTurn           = std::fmod(pathLength, circumference);
@@ -1838,8 +1863,21 @@ void ParallelTracker::forEachElementInBunchFrame(
                 elements            = oths[ci]->query(centre, rmax(2) - rmin(2));
             } catch (IndexMap::OutOfBounds& e) {
                 globalEOL_m = true;
-                continue;
+                if (!stageTime) continue;
             }
+
+        if (stageTime && pc->getTotalNum() > 0) {
+            // The threaded midpoint orbit can miss support at an RK4 stage. Reuse the
+            // stage's global bounds so every rank selects the same additional cavities.
+            const Region timer(Stage::Candidates);
+            for (const auto& cavity : rk4Cavities_m) {
+                if (elements.contains(cavity)) continue;
+                const auto toLocal =
+                        itsOpalBeamline_m.getMisalignment(cavity)
+                        * (itsOpalBeamline_m.getCSTrafoLab2Local(cavity) * pc->getToLabTrafo());
+                if (cavityMayIntersect(*cavity, toLocal, rmin, rmax)) elements.insert(cavity);
+            }
+        }
 
         // The threader's measured first-turn period is not TRACK's orbit or
         // every physical particle's orbit. Select mapped sectors spatially at
@@ -2380,6 +2418,16 @@ void ParallelTracker::prepareSections() {
 
     // Cache after cloning each prepared beamline; no per-step scan or collective.
     hasMonitors_m = !itsOpalBeamline_m.getElementByType(ElementType::MONITOR).empty();
+    rk4Cavities_m.clear();
+    if (collectiveRK4_m) {
+        for (const auto& element : itsOpalBeamline_m.getElementByType(ElementType::ANY)) {
+            const auto type = element->getType();
+            if (type == ElementType::RFCAVITY || type == ElementType::TRAVELINGWAVE
+                || type == ElementType::CONSTANTEFIELDCAVITY
+                || dynamic_cast<const VariableRFCavity*>(element.get()))
+                rk4Cavities_m.push_back(element);
+        }
+    }
 
     // Computes the coordinate transformations for non-straight sections
     itsOpalBeamline_m.compute3DLattice();
