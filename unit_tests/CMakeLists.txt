@@ -41,3 +41,5 @@ add_subdirectory(Steppers)
 add_subdirectory(Track)
 
 add_subdirectory(tps)
+
+add_subdirectory(install)
