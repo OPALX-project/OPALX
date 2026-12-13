@@ -104,7 +104,27 @@ protected:
         }
     }
 
-    void checkMomentum(std::optional<double> expectedLongitudinal) {
+    void writeUniformElectricMap(const char* filename, double lengthMm) {
+        int ready = 0;
+        if (ippl::Comm->rank() == 0) {
+            std::ofstream map(filename);
+            map << "param current=1. gradient=1.\n"
+                << "grid X0=-20 Y0=-20 Z0=0 nX=2 nY=2 nZ=2 dX=40 dY=40 dZ=" << lengthMm
+                << "\ndata\n";
+            for (int x : {-20, 20})
+                for (int y : {-20, 20})
+                    for (double z : {0.0, lengthMm})
+                        map << x << ' ' << y << ' ' << z << " 0 0 0 0 0 -10\n";
+            map.close();
+            ready = map.good();
+        }
+        MPI_Bcast(&ready, 1, MPI_INT, 0, ippl::Comm->getCommunicator());
+        ASSERT_TRUE(ready);
+    }
+
+    void checkMomentum(
+            std::optional<double> expectedLongitudinal,
+            std::optional<double> expectedVertical = std::nullopt) {
         const auto properties = H5CreateFileProp();
         auto comm             = ippl::Comm->getCommunicator();
         H5SetPropFileMPIOCollective(properties, &comm);
@@ -123,6 +143,7 @@ protected:
                 EXPECT_NEAR(reference[2], *expectedLongitudinal, 1e-12);
             else
                 EXPECT_GT(std::abs(reference[0]), 1e-6);
+            if (expectedVertical) EXPECT_NEAR(reference[1], *expectedVertical, 1e-12);
             std::array<double, 4> momenta{};
             ASSERT_EQ(H5PartGetNumParticles(file), momenta.size());
             ASSERT_EQ(H5PartSetView(file, 0, momenta.size() - 1), H5_SUCCESS);
@@ -183,6 +204,61 @@ TEST_F(TrackRK4Test, ConstantElectricFieldIncludesEntrance) {
         LAT: LINE=(D, DC1);
     )opal"));
     checkMomentum(u0 + impulse);
+}
+
+TEST_F(TrackRK4Test, OffAxisConstantElectricFieldRespectsAperture) {
+    ASSERT_NO_FATAL_FAILURE(track(R"opal(
+        DC1: CONSTANTEFIELDCAVITY, L=0.4, X=1, Z=0, EZ=-10, APERTURE="RECTANGLE(0.1,0.1)";
+        LAT: LINE=(D, DC1);
+    )opal"));
+    checkMomentum(u0);
+}
+
+TEST_F(TrackRK4Test, AdjacentElectricMapsGiveTheFullUniformFieldKick) {
+    ASSERT_NO_FATAL_FAILURE(writeUniformElectricMap("first.map", 314.0));
+    ASSERT_NO_FATAL_FAILURE(writeUniformElectricMap("second.map", 320.0));
+    ASSERT_NO_FATAL_FAILURE(track(R"opal(
+        M1: FIELDMAP, Z=-0.3, FMAPFN="first.map";
+        M2: FIELDMAP, Z=0.014, FMAPFN="second.map";
+        LAT: LINE=(D, M1, M2);
+    )opal"));
+    // Both maps carry -10 MV/m, so the stage weights sum to the full uniform kick.
+    checkMomentum(u0 + impulse);
+}
+
+TEST_F(TrackRK4Test, SolenoidEntranceBetweenTheTwoMidpointStages) {
+    int ready = 0;
+    if (ippl::Comm->rank() == 0) {
+        std::ofstream map("solenoid.map");
+        map << "param normB=1. current=1.\n"
+            << "cylinder Z0=0 nZ=9 dZ=40 nR=3 dR=10\nBz\n";
+        for (int iz = 0; iz < 9; ++iz)
+            map << "0 0 0\n";
+        map << "Br\n";
+        for (int iz = 0; iz < 9; ++iz)
+            map << "0.03 0.03 0.03\n";
+        map.close();
+        ready = map.good();
+    }
+    MPI_Bcast(&ready, 1, MPI_INT, 0, ippl::Comm->getCommunicator());
+    ASSERT_TRUE(ready);
+    ASSERT_NO_FATAL_FAILURE(track(R"opal(
+        RF1: RFCAVITY, TYPE="IDEAL", L=0.314, Z=-0.3, VOLT=-10, FREQ=100,
+            LAG=0, APVETO=TRUE, APERTURE="RECTANGLE(0.1,0.1)";
+        S: SOLENOID, L=0.32, X=-0.001, Z=0.014, KS=1, FMAPFN="solenoid.map";
+        LAT: LINE=(D, RF1, S);
+    )opal"));
+    // The first two stages sample the RF field. Stages three and four sample only
+    // the synthetic radial field, which points along lab +x at both stage positions.
+    const double halfPhase = Physics::pi * 100e6 * dt;
+    const double uz3       = u0 + 0.5 * impulse * std::cos(halfPhase);
+    const double magnetic  = dt * Physics::c * Physics::c * 0.03 / (Physics::m_e * 1e9);
+    const double uy4       = -magnetic * uz3 / std::hypot(1.0, uz3);
+    const double gamma4    = std::hypot(1.0, uy4, u0);
+    const double uyEnd     = (2.0 * uy4 - magnetic * u0 / gamma4) / 6.0;
+    const double uzEnd =
+            u0 + (impulse * (1.0 + 2.0 * std::cos(halfPhase)) + magnetic * uy4 / gamma4) / 6.0;
+    checkMomentum(uzEnd, uyEnd);
 }
 
 TEST_F(TrackRK4Test, QuadrupoleEntranceBetweenTheTwoMidpointStages) {

@@ -161,7 +161,7 @@ private:
     };
     bool collectiveRK4_m = false;
     collective_rk4::Stepper rk4Stepper_m;
-    /// Prepared cavities and hard-edge multipoles to test against the bounds at each RK4 stage.
+    /// Prepared field elements to test against the global bunch bounds at each RK4 stage.
     std::vector<std::shared_ptr<ElementBase>> rk4StageElements_m;
     void advanceCollectiveRK4(
             const std::vector<std::shared_ptr<OrbitThreader>>& oths,
@@ -408,8 +408,9 @@ public:
     /// @param oths Per-container orbit threaders (one per distinct species; same-species
     ///             containers share one) used for element queries.
     /// @param recordMonitors Enable spatial monitor sampling on the designated stage.
-    /// @param stageTime RK4 stage timing. Also supplement the path-index candidates with
-    ///                  cavities and hard-edge multipoles overlapping the stage bounds.
+    /// @param stageTime RK4 stage timing. Select fields by spatial overlap with the stage's
+    ///                  bunch bounds in the element field frame. The path index supplies
+    ///                  monitor and end-of-line information.
     void computeExternalFields(
             const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors = true,
             const opalx::FieldEvaluationTime* stageTime = nullptr);

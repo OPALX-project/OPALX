@@ -7,8 +7,10 @@
  * @class ConstantEFieldCavity
  * @brief Component applying a constant accelerating electric field (Ex,Ey,Ez).
  *
- * Homogeneous electrostatic field E = (Ex, Ey, Ez) over local z in [0, L), in metres.
- * GPU-compatible apply() via Kokkos parallel_for.
+ * Homogeneous electrostatic field E = (Ex, Ey, Ez) in V/m. A particle receives
+ * the field inside the transverse aperture and the local longitudinal interval
+ * [0, L) in metres. The Kokkos bunch kernel uses the same aperture predicate
+ * as reference-particle tracking.
  */
 class ConstantEFieldCavity : public ElementBase {
 public:

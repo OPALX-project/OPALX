@@ -18,6 +18,7 @@
  * along with OPAL. If not, see https://www.gnu.org/licenses/.
  */
 #include "Algorithms/ParallelTracker.h"
+#include "AbsBeamline/ScalingFFAMagnet.h"
 #include "AbsBeamline/VariableRFCavity.h"
 
 #include <algorithm>
@@ -77,17 +78,15 @@ extern Inform* gmsg;
 using opalx::moments::Moment;
 
 namespace {
-    /// Test the bunch-frame box against the element's local longitudinal field extent [m].
-    /// A rigid transform is affine, so its local z extrema are at two opposite box corners.
-    bool fieldMayIntersect(
-            const ElementBase& element, const CoordinateSystemTrafo& toLocal,
-            const Vector_t<double, 3>& minimum, const Vector_t<double, 3>& maximum) {
-        double begin = 0.0, end = 0.0;
-        element.getFieldExtent(begin, end);
+    /// Project the bunch-frame box onto the local z axis [m], padding for boundary roundoff.
+    std::pair<double, double> longitudinalBounds(
+            const CoordinateSystemTrafo& toLocal, const Vector_t<double, 3>& minimum,
+            const Vector_t<double, 3>& maximum) {
         const auto rotation = toLocal.getRotationMatrix();
         const auto origin   = toLocal.getOrigin();
+        // A rigid transform is affine, so its local z extrema are at opposite corners.
         Vector_t<double, 3> lower, upper;
-        double scale = std::max({1.0, std::abs(begin), std::abs(end)});
+        double scale = 1.0;
         for (unsigned dim = 0; dim < 3; ++dim) {
             const bool forward = rotation(2, dim) >= 0.0;
             lower(dim)         = forward ? minimum(dim) : maximum(dim);
@@ -95,11 +94,39 @@ namespace {
             scale              = std::max(
                     {scale, std::abs(minimum(dim)), std::abs(maximum(dim)), std::abs(origin(dim))});
         }
-        // Include boundary roundoff; the element kernel checks exact support per particle.
         const double margin = 64 * std::numeric_limits<double>::epsilon() * scale;
-        return !(
-                toLocal.transformTo(upper)(2) < begin - margin
-                || toLocal.transformTo(lower)(2) > end + margin);
+        return {toLocal.transformTo(lower)(2) - margin, toLocal.transformTo(upper)(2) + margin};
+    }
+
+    /// Conservative overlap with a field's longitudinal support at one stage. Element
+    /// kernels enforce the exact support, including any transverse aperture.
+    bool fieldMayIntersect(
+            const ElementBase& element, const CoordinateSystemTrafo& toLocal,
+            const Vector_t<double, 3>& minimum, const Vector_t<double, 3>& maximum) {
+        if (element.getType() == ElementType::CYCLOTRONSECTOR)
+            return device_external::cyclotronSectorMayIntersect(
+                    element.getGeometry(), toLocal, minimum, maximum);
+
+        const auto [zMin, zMax] = longitudinalBounds(toLocal, minimum, maximum);
+        if (const auto* ffa = dynamic_cast<const ScalingFFAMagnet*>(&element)) {
+            // The FFA acceptance is cylindrical. Its maximum radius also bounds |local z|.
+            const double radius = ffa->getConfig().rMax_m;
+            return zMax >= -radius && zMin <= radius;
+        }
+        double begin = 0.0, end = 0.0;
+        element.getFieldExtent(begin, end);
+        const auto& geometry = element.getGeometry();
+        if (std::abs(geometry.getCurvature()) <= 1.0e-15) return zMax >= begin && zMin <= end;
+
+        // Sector field extents are in arc length, not entrance-frame z. Bound the
+        // upstream fringe, arc body and downstream fringe by their tangent planes.
+        const double length = geometry.getElementLength();
+        const auto [exitMin, exitMax] =
+                longitudinalBounds(geometry.getEdgeToEnd() * toLocal, minimum, maximum);
+        const bool entrance = begin <= 0.0 && zMax >= begin && zMin <= 0.0;
+        const bool body     = end >= 0.0 && zMax >= 0.0 && exitMin <= 0.0;
+        const bool exit = end >= length && zMax >= 0.0 && exitMax >= 0.0 && exitMin <= end - length;
+        return entrance || body || exit;
     }
 
     std::string getRingProgressString(double pathLength, double circumference) {
@@ -1809,7 +1836,8 @@ void ParallelTracker::forEachElementInBunchFrame(
         // Bunch bounds for this container; an empty container queries the path length itself.
         // The spatial candidate search reads them only to select cyclotron sectors.
         Vector_t<double, 3> rmin(0.0), rmax(0.0);
-        if (pc->getTotalNum() > 0 && (!spatialCandidates || !cyclotronSectors.empty())) {
+        if (pc->getTotalNum() > 0
+            && (stageTime || !spatialCandidates || !cyclotronSectors.empty())) {
             const Region timer(Stage::Bounds);
             const auto bounds = opalx::moments::compute(*pc, Moment::Bounds);
             rmin              = bounds.minR();
@@ -1821,7 +1849,7 @@ void ParallelTracker::forEachElementInBunchFrame(
         // approximation: local-Z adds linearly to the path length s (exact only for a straight
         // reference path).
         IndexMap::value_t elements;
-        if (spatialCandidates) {
+        if (spatialCandidates && !stageTime) {
             const Region candidateTimer(Stage::Candidates);
             // Conservative spatial candidate set for curved trajectories. The
             // existing per-element device kernels apply their exact support test.
@@ -1866,32 +1894,37 @@ void ParallelTracker::forEachElementInBunchFrame(
                 if (!stageTime) continue;
             }
 
-        if (stageTime && pc->getTotalNum() > 0) {
-            // The threaded midpoint orbit can miss support at an RK4 stage. Reuse the
-            // stage's global bounds so every rank selects the same additional field elements.
+        if (stageTime) {
+            // The path index still provides end-of-line and monitor lookup. Field candidates
+            // come from the actual stage box, identical on every rank after the bounds reduction.
             const Region timer(Stage::Candidates);
-            for (const auto& element : rk4StageElements_m) {
-                if (elements.contains(element)) continue;
-                const auto toLocal =
-                        itsOpalBeamline_m.getMisalignment(element)
-                        * (itsOpalBeamline_m.getCSTrafoLab2Local(element) * pc->getToLabTrafo());
-                if (fieldMayIntersect(*element, toLocal, rmin, rmax)) elements.insert(element);
+            std::erase_if(elements, [](const auto& element) {
+                return element->getType() != ElementType::MONITOR;
+            });
+            if (pc->getTotalNum() > 0) {
+                for (const auto& element : rk4StageElements_m) {
+                    const auto toLocal = itsOpalBeamline_m.getMisalignment(element)
+                                         * (itsOpalBeamline_m.getCSTrafoLab2Local(element)
+                                            * pc->getToLabTrafo());
+                    if (fieldMayIntersect(*element, toLocal, rmin, rmax)) elements.insert(element);
+                }
             }
         }
 
         // The threader's measured first-turn period is not TRACK's orbit or
         // every physical particle's orbit. Select mapped sectors spatially at
         // the current midpoint, even when their path-index membership differs.
-        if (!cyclotronSectors.empty())
+        if (!stageTime && !cyclotronSectors.empty())
             elements = device_external::selectCyclotronCandidates(
                     cyclotronSectors, pc->getToLabTrafo(), rmin, rmax, std::move(elements));
 
         // Frame round trips do not commute exactly in floating point. Use the
         // prepared occurrence order for spatial cyclotron callbacks as well as
-        // bare analytic rings; include apertures, which also transform live data.
+        // bare analytic rings. RK4 also uses the same order on every rank for field
+        // kernels that perform bunch-wide collectives.
         Region orderTimer(Stage::CandidateOrder);
         const auto ordered =
-                (!cyclotronSectors.empty() || (spatialRing_m && bareTracking_m))
+                (stageTime || !cyclotronSectors.empty() || (spatialRing_m && bareTracking_m))
                         ? device_external::orderedCandidates(itsOpalBeamline_m, elements)
                         : std::vector<std::shared_ptr<ElementBase>>(
                                   elements.begin(), elements.end());
@@ -2416,16 +2449,25 @@ void ParallelTracker::prepareSections() {
     // Sorts the elements in OpalBeamline::elements_m by starting position
     itsOpalBeamline_m.prepareSections();
 
-    // Cache after cloning each prepared beamline; no per-step scan or collective.
+    // Cache the occurrences after cloning each prepared beamline.
     hasMonitors_m = !itsOpalBeamline_m.getElementByType(ElementType::MONITOR).empty();
     rk4StageElements_m.clear();
     if (collectiveRK4_m) {
         for (const auto& element : itsOpalBeamline_m.getElementByType(ElementType::ANY)) {
-            const auto type = element->getType();
-            if (type == ElementType::RFCAVITY || type == ElementType::TRAVELINGWAVE
-                || type == ElementType::CONSTANTEFIELDCAVITY || type == ElementType::MULTIPOLE
-                || dynamic_cast<const VariableRFCavity*>(element.get()))
-                rk4StageElements_m.push_back(element);
+            switch (element->getType()) {
+                case ElementType::BOX:
+                case ElementType::COLLIMATOR:
+                case ElementType::DRIFT:
+                case ElementType::LASER:
+                case ElementType::MARKER:
+                case ElementType::MONITOR:
+                case ElementType::PROBE:
+                case ElementType::SOURCE:
+                case ElementType::VACUUM:
+                    break;  // Passive elements and diagnostics do not add a Lorentz force.
+                default:
+                    rk4StageElements_m.push_back(element);
+            }
         }
     }
 

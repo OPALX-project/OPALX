@@ -49,10 +49,15 @@ void ConstantEFieldCavity::apply(const std::shared_ptr<ParticleContainer_t>& pc)
     const double Ex         = Ex_m;
     const double Ey         = Ey_m;
     const double Ez         = Ez_m;
+    const auto aperture     = aperture_m.first;
+    const double xLimit     = aperture_m.second[0];
+    const double yLimit     = aperture_m.second[1];
 
     Kokkos::parallel_for(
             "ConstantEFieldCavity::apply()", nLocal, KOKKOS_LAMBDA(const size_t i) {
-                if (Rview(i)[2] >= 0.0 && Rview(i)[2] < elemLength) {
+                const auto& r = Rview(i);
+                if (r[2] >= 0.0 && r[2] < elemLength
+                    && ApertureHelper::isInsideAperture(r[0], r[1], aperture, xLimit, yLimit)) {
                     Eview(i)[0] += Ex;
                     Eview(i)[1] += Ey;
                     Eview(i)[2] += Ez;
