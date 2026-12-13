@@ -77,13 +77,13 @@ extern Inform* gmsg;
 using opalx::moments::Moment;
 
 namespace {
-    /// Test the bunch-frame box against the cavity's local longitudinal field extent [m].
+    /// Test the bunch-frame box against the element's local longitudinal field extent [m].
     /// A rigid transform is affine, so its local z extrema are at two opposite box corners.
-    bool cavityMayIntersect(
-            const ElementBase& cavity, const CoordinateSystemTrafo& toLocal,
+    bool fieldMayIntersect(
+            const ElementBase& element, const CoordinateSystemTrafo& toLocal,
             const Vector_t<double, 3>& minimum, const Vector_t<double, 3>& maximum) {
         double begin = 0.0, end = 0.0;
-        cavity.getFieldExtent(begin, end);
+        element.getFieldExtent(begin, end);
         const auto rotation = toLocal.getRotationMatrix();
         const auto origin   = toLocal.getOrigin();
         Vector_t<double, 3> lower, upper;
@@ -1868,14 +1868,14 @@ void ParallelTracker::forEachElementInBunchFrame(
 
         if (stageTime && pc->getTotalNum() > 0) {
             // The threaded midpoint orbit can miss support at an RK4 stage. Reuse the
-            // stage's global bounds so every rank selects the same additional cavities.
+            // stage's global bounds so every rank selects the same additional field elements.
             const Region timer(Stage::Candidates);
-            for (const auto& cavity : rk4Cavities_m) {
-                if (elements.contains(cavity)) continue;
+            for (const auto& element : rk4StageElements_m) {
+                if (elements.contains(element)) continue;
                 const auto toLocal =
-                        itsOpalBeamline_m.getMisalignment(cavity)
-                        * (itsOpalBeamline_m.getCSTrafoLab2Local(cavity) * pc->getToLabTrafo());
-                if (cavityMayIntersect(*cavity, toLocal, rmin, rmax)) elements.insert(cavity);
+                        itsOpalBeamline_m.getMisalignment(element)
+                        * (itsOpalBeamline_m.getCSTrafoLab2Local(element) * pc->getToLabTrafo());
+                if (fieldMayIntersect(*element, toLocal, rmin, rmax)) elements.insert(element);
             }
         }
 
@@ -2418,14 +2418,14 @@ void ParallelTracker::prepareSections() {
 
     // Cache after cloning each prepared beamline; no per-step scan or collective.
     hasMonitors_m = !itsOpalBeamline_m.getElementByType(ElementType::MONITOR).empty();
-    rk4Cavities_m.clear();
+    rk4StageElements_m.clear();
     if (collectiveRK4_m) {
         for (const auto& element : itsOpalBeamline_m.getElementByType(ElementType::ANY)) {
             const auto type = element->getType();
             if (type == ElementType::RFCAVITY || type == ElementType::TRAVELINGWAVE
-                || type == ElementType::CONSTANTEFIELDCAVITY
+                || type == ElementType::CONSTANTEFIELDCAVITY || type == ElementType::MULTIPOLE
                 || dynamic_cast<const VariableRFCavity*>(element.get()))
-                rk4Cavities_m.push_back(element);
+                rk4StageElements_m.push_back(element);
         }
     }
 

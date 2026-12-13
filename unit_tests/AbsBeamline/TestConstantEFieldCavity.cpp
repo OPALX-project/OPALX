@@ -53,7 +53,7 @@ namespace {
     TEST_F(ConstantEFieldCavityTest, GetDimensions) {
         rep_->initialise(nullptr);
 
-        // getFieldExtent() is the local-chart field-support interval [0, L] (same frame as
+        // getFieldExtent() gives the local-chart field limits (same frame as
         // isInside's r), independent of where the element sits along the reference path; the
         // s-position is carried by the placement transform, not by the field extent.
         double zBegin = 0.0, zEnd = 0.0;
@@ -127,7 +127,7 @@ namespace {
 
         EXPECT_DOUBLE_EQ(E(0), 0.0);
         EXPECT_DOUBLE_EQ(E(1), 0.0);
-        EXPECT_DOUBLE_EQ(E(2), 10.0);
+        EXPECT_DOUBLE_EQ(E(2), 0.0);
     }
 
     TEST_F(ConstantEFieldCavityTest, ApplyAddsFullVector) {

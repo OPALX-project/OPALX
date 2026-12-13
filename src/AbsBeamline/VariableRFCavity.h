@@ -67,6 +67,8 @@ public:
      * are evaluated on the host; the additive field kernel runs on the device.
      */
     void apply(const std::shared_ptr<ParticleContainer_t>& pc) override;
+
+    /// Evaluate the RK4 time models only for active particles in the local field region.
     void applyAtTime(
             const std::shared_ptr<ParticleContainer_t>& pc,
             const opalx::FieldEvaluationTime& time) override;
@@ -227,6 +229,12 @@ protected:
     Geometry geometry;
 
     /* The host/device compute function */
+    static KOKKOS_INLINE_FUNCTION bool supportsField(
+            const Vector_t<double, 3>& r, double halfWidth, double halfHeight, double length) {
+        return r[2] >= 0.0 && r[2] < length && Kokkos::abs(r[0]) <= halfWidth
+               && Kokkos::abs(r[1]) <= halfHeight;
+    }
+
     static KOKKOS_INLINE_FUNCTION bool computeField(
             const Vector_t<double, 3>& R, Vector_t<double, 3>& E, double E0, double integralF,
             double phi, double halfWidth, double halfHeight, double length);
@@ -249,13 +257,9 @@ KOKKOS_INLINE_FUNCTION bool VariableRFCavity::computeField(
         const Vector_t<double, 3>& R, Vector_t<double, 3>& E, const double E0,
         const double integralF, const double phi, const double halfWidth, const double halfHeight,
         const double length) {
-    if (R[2] < 0.0 || R[2] >= length) {
-        return false;
-    }
-    const bool outsideAperture = Kokkos::abs(R[0]) > halfWidth || Kokkos::abs(R[1]) > halfHeight;
-    if (outsideAperture) return true;
+    if (!supportsField(R, halfWidth, halfHeight, length)) return R[2] >= 0.0 && R[2] < length;
     E[2] += E0 * Kokkos::sin(Physics::two_pi * integralF + phi);
-    return outsideAperture;
+    return false;
 }
 
 #endif  // ABSBEAMLINE_VARIABLERFCAVITY_HH
