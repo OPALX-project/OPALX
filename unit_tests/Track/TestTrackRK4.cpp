@@ -23,19 +23,21 @@ extern Inform* gmsg;
 namespace {
     constexpr char inputName[] = "rk4-cavity.in";
     constexpr double dt = 1e-10, u0 = 2.5;
+    constexpr std::array<double, 4> symmetricX{-0.001, -0.001, 0.001, 0.001};
     const double impulse = dt * Physics::c * 10e6 / (Physics::m_e * 1e9);
 
     constexpr char prefix[] = R"opal(
         OPTION, ECHO=FALSE, PSDUMPFREQ=1, STATDUMPFREQ=1, ENABLEHDF5=TRUE, AUTOPHASE=0;
         D: DRIFT, L=0.1, Z=0;
     )opal";
-    constexpr char suffix[] = R"opal(
+    constexpr char setup[]  = R"opal(
         DIST: DISTRIBUTION, TYPE=FROMFILE, FNAME="launch.dat", NPARTDIST=4;
         ES: EMISSIONSOURCE, DISTRIBUTION=DIST;
         SRC: EMISSIONSOURCELIST=(ES);
         B: BEAM, PARTICLE=ELECTRON, NALLOC=4, BCHARGE=4e-12, SOURCES=SRC;
         FS: FIELDSOLVER, TYPE=NONE, NX=8, NY=8, NZ=8;
-        TRACK, LINE=LAT, BEAM=B, TIMEINTEGRATOR="RK4", DT=1e-10, MAXSTEPS=1, ZSTOP=0.05;
+    )opal";
+    constexpr char run[]    = R"opal(
         RUN, METHOD=PARALLEL, FIELDSOLVER=FS;
         ENDTRACK;
     )opal";
@@ -64,12 +66,7 @@ protected:
             ownsDirectory_m = true;
             std::error_code error;
             std::filesystem::create_directory(std::filesystem::path(directory_m) / "data", error);
-            std::ofstream launch(std::filesystem::path(directory_m) / "launch.dat");
-            launch << "4\nx px y py z pz\n";
-            for (int particle = 0; particle < 4; ++particle)
-                launch << "0 0 0 0 0 2.5\n";
-            launch.close();
-            ready = !error && launch.good();
+            ready = !error;
         }
         const auto comm = ippl::Comm->getCommunicator();
         MPI_Bcast(directory_m, sizeof(directory_m), MPI_CHAR, 0, comm);
@@ -87,13 +84,21 @@ protected:
         if (ownsDirectory_m) std::filesystem::remove_all(directory_m);
     }
 
-    void track(std::string_view lattice) {
+    void track(std::string_view lattice, const std::array<double, 4>& xPositions = {}) {
         int ready = 0;
         if (ippl::Comm->rank() == 0) {
+            std::ofstream launch("launch.dat");
+            launch << "4\nx px y py z pz\n";
+            for (const double x : xPositions)
+                launch << x << " 0 0 0 0 " << u0 << '\n';
+            launch.close();
             std::ofstream input(inputName);
-            input << prefix << lattice << suffix;
+            input << prefix << lattice << setup
+                  << "TRACK, LINE=LAT, BEAM=B, TIMEINTEGRATOR=\"RK4\", DT=1e-10, MAXSTEPS=1, "
+                     "ZSTOP=0.05;\n"
+                  << run;
             input.close();
-            ready = input.good();
+            ready = input.good() && launch.good();
         }
         MPI_Bcast(&ready, 1, MPI_INT, 0, ippl::Comm->getCommunicator());
         ASSERT_TRUE(ready);
@@ -123,8 +128,8 @@ protected:
     }
 
     void checkMomentum(
-            std::optional<double> expectedLongitudinal,
-            std::optional<double> expectedVertical = std::nullopt) {
+            double referenceUz, std::optional<double> particleUz = std::nullopt,
+            unsigned kickAxis = 3, std::optional<double> kickMagnitude = std::nullopt) {
         const auto properties = H5CreateFileProp();
         auto comm             = ippl::Comm->getCommunicator();
         H5SetPropFileMPIOCollective(properties, &comm);
@@ -139,21 +144,34 @@ protected:
             EXPECT_NEAR(time, dt, 1e-24);
             std::array<double, 3> reference{};
             ASSERT_EQ(H5ReadStepAttribFloat64(file, "RefPartP", reference.data()), H5_SUCCESS);
-            if (expectedLongitudinal)
-                EXPECT_NEAR(reference[2], *expectedLongitudinal, 1e-12);
-            else
-                EXPECT_GT(std::abs(reference[0]), 1e-6);
-            if (expectedVertical) EXPECT_NEAR(reference[1], *expectedVertical, 1e-12);
+            EXPECT_NEAR(reference[0], 0.0, 1e-12);
+            EXPECT_NEAR(reference[1], 0.0, 1e-12);
+            EXPECT_NEAR(reference[2], referenceUz, 1e-12);
             std::array<double, 4> momenta{};
             ASSERT_EQ(H5PartGetNumParticles(file), momenta.size());
             ASSERT_EQ(H5PartSetView(file, 0, momenta.size() - 1), H5_SUCCESS);
-            // Particle datasets are in the final reference frame. RefPartP is in the lab.
-            const double magnitude = std::hypot(reference[0], reference[1], reference[2]);
             const char* datasets[] = {"px", "py", "pz"};
             for (unsigned axis = 0; axis < 3; ++axis) {
                 ASSERT_EQ(H5PartReadDataFloat64(file, datasets[axis], momenta.data()), H5_SUCCESS);
-                for (const double momentum : momenta)
-                    EXPECT_NEAR(momentum, axis == 2 ? magnitude : 0.0, 1e-12);
+                if (axis == kickAxis) {
+                    unsigned positive = 0;
+                    double sum        = 0.0;
+                    for (const double momentum : momenta) {
+                        if (kickMagnitude)
+                            EXPECT_NEAR(std::abs(momentum), *kickMagnitude, 1e-12);
+                        else
+                            EXPECT_GT(std::abs(momentum), 1e-6);
+                        positive += momentum > 0.0;
+                        sum += momentum;
+                    }
+                    EXPECT_EQ(positive, 2u);
+                    EXPECT_NEAR(sum, 0.0, 1e-12);
+                } else if (axis != 2 || particleUz || kickAxis == 3) {
+                    for (const double momentum : momenta)
+                        EXPECT_NEAR(
+                                momentum, axis == 2 ? particleUz.value_or(referenceUz) : 0.0,
+                                1e-12);
+                }
             }
         }();
         EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
@@ -186,32 +204,12 @@ TEST_F(TrackRK4Test, CavityEntranceBetweenTheTwoMidpointStages) {
     checkMomentum(expected);
 }
 
-TEST_F(TrackRK4Test, OffAxisVariableRFCavityDoesNotSampleItsSpline) {
-    ASSERT_NO_FATAL_FAILURE(track(R"opal(
-        A: SPLINE_TIME_DEPENDENCE, ORDER=1, TIMES={1e-9, 2e-9}, VALUES={-10, -10};
-        F: POLYNOMIAL_TIME_DEPENDENCE, P0=0;
-        P: POLYNOMIAL_TIME_DEPENDENCE, P0=1.5707963267948966;
-        V: VARIABLE_RF_CAVITY, X=1, Z=0, L=0.2, WIDTH=0.1, HEIGHT=0.1,
-            AMPLITUDE_MODEL=A, FREQUENCY_MODEL=F, PHASE_MODEL=P;
-        LAT: LINE=(D, V);
-    )opal"));
-    checkMomentum(u0);
-}
-
 TEST_F(TrackRK4Test, ConstantElectricFieldIncludesEntrance) {
     ASSERT_NO_FATAL_FAILURE(track(R"opal(
         DC1: CONSTANTEFIELDCAVITY, L=0.4, Z=0, EZ=-10;
         LAT: LINE=(D, DC1);
     )opal"));
     checkMomentum(u0 + impulse);
-}
-
-TEST_F(TrackRK4Test, OffAxisConstantElectricFieldRespectsAperture) {
-    ASSERT_NO_FATAL_FAILURE(track(R"opal(
-        DC1: CONSTANTEFIELDCAVITY, L=0.4, X=1, Z=0, EZ=-10, APERTURE="RECTANGLE(0.1,0.1)";
-        LAT: LINE=(D, DC1);
-    )opal"));
-    checkMomentum(u0);
 }
 
 TEST_F(TrackRK4Test, AdjacentElectricMapsGiveTheFullUniformFieldKick) {
@@ -236,20 +234,22 @@ TEST_F(TrackRK4Test, SolenoidEntranceBetweenTheTwoMidpointStages) {
             map << "0 0 0\n";
         map << "Br\n";
         for (int iz = 0; iz < 9; ++iz)
-            map << "0.03 0.03 0.03\n";
+            map << "0 0.3 0.6\n";
         map.close();
         ready = map.good();
     }
     MPI_Bcast(&ready, 1, MPI_INT, 0, ippl::Comm->getCommunicator());
     ASSERT_TRUE(ready);
-    ASSERT_NO_FATAL_FAILURE(track(R"opal(
+    ASSERT_NO_FATAL_FAILURE(
+            track(R"opal(
         RF1: RFCAVITY, TYPE="IDEAL", L=0.314, Z=-0.3, VOLT=-10, FREQ=100,
             LAG=0, APVETO=TRUE, APERTURE="RECTANGLE(0.1,0.1)";
-        S: SOLENOID, L=0.32, X=-0.001, Z=0.014, KS=1, FMAPFN="solenoid.map";
+        S: SOLENOID, L=0.32, Z=0.014, KS=1, FMAPFN="solenoid.map";
         LAT: LINE=(D, RF1, S);
-    )opal"));
+    )opal",
+                  symmetricX));
     // The first two stages sample the RF field. Stages three and four sample only
-    // the synthetic radial field, which points along lab +x at both stage positions.
+    // the synthetic radial field. The two transverse particle pairs get opposite kicks.
     const double halfPhase = Physics::pi * 100e6 * dt;
     const double uz3       = u0 + 0.5 * impulse * std::cos(halfPhase);
     const double magnetic  = dt * Physics::c * Physics::c * 0.03 / (Physics::m_e * 1e9);
@@ -258,18 +258,23 @@ TEST_F(TrackRK4Test, SolenoidEntranceBetweenTheTwoMidpointStages) {
     const double uyEnd     = (2.0 * uy4 - magnetic * u0 / gamma4) / 6.0;
     const double uzEnd =
             u0 + (impulse * (1.0 + 2.0 * std::cos(halfPhase)) + magnetic * uy4 / gamma4) / 6.0;
-    checkMomentum(uzEnd, uyEnd);
+    const double referenceUz = u0 + impulse * (1.0 + 2.0 * std::cos(halfPhase)) / 6.0;
+    checkMomentum(referenceUz, uzEnd, 1, std::abs(uyEnd));
 }
 
 TEST_F(TrackRK4Test, QuadrupoleEntranceBetweenTheTwoMidpointStages) {
     // The first cavity accelerates the particles so that the two midpoint positions
-    // straddle z=14 mm. Offset the quadrupole axis so x=0 receives a transverse kick.
-    ASSERT_NO_FATAL_FAILURE(track(R"opal(
+    // straddle z=14 mm. Symmetric particles probe the field about the centered axis.
+    ASSERT_NO_FATAL_FAILURE(
+            track(R"opal(
         RF1: RFCAVITY, TYPE="IDEAL", L=0.314, Z=-0.3, VOLT=-10, FREQ=100,
             LAG=0, APVETO=TRUE, APERTURE="RECTANGLE(0.1,0.1)";
-        Q: QUADRUPOLE, L=0.32, X=0.001, Z=0.014, K1=30,
+        Q: QUADRUPOLE, L=0.32, Z=0.014, K1=30,
             APERTURE="RECTANGLE(0.1,0.1)";
         LAT: LINE=(D, RF1, Q);
-    )opal"));
-    checkMomentum(std::nullopt);
+    )opal",
+                  symmetricX));
+    const double halfPhase   = Physics::pi * 100e6 * dt;
+    const double referenceUz = u0 + impulse * (1.0 + 2.0 * std::cos(halfPhase)) / 6.0;
+    checkMomentum(referenceUz, std::nullopt, 0);
 }

@@ -60,12 +60,9 @@ namespace opalx {
         }
     };
 
-    /// Optional device mask gates host time sampling for particles with distinct stage times.
-    /// Callers requesting a common sample must first establish that it is needed.
     template <class Container, class Model>
     auto sampleFieldTimes(
-            const Container& particles, const FieldEvaluationTime& time, Model model,
-            const Kokkos::View<unsigned char*>& supported = {}) {
+            const Container& particles, const FieldEvaluationTime& time, Model model) {
         using Value = decltype(model(time.commonTime()));
         FieldTimeSamples<Value> samples{};
         if (!time.variesByParticle()) {
@@ -77,16 +74,11 @@ namespace opalx {
         const auto durations = Kokkos::create_mirror_view_and_copy(
                 Kokkos::HostSpace(),
                 Kokkos::subview(particles.dt.getView(), std::make_pair(std::size_t{0}, count)));
-        decltype(Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), supported)) support;
-        if (supported.data())
-            support = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), supported);
         samples.values = Kokkos::View<Value*>("external field time samples", count);
         auto host      = Kokkos::create_mirror_view(samples.values);
         for (std::size_t i = 0; i < count; ++i) {
             // Endpoint births have no kick and need no external-field sample.
-            host(i) = durations(i) != 0.0 && (!support.data() || support(i))
-                              ? model(time.at(durations(i)))
-                              : Value{};
+            host(i) = durations(i) == 0.0 ? Value{} : model(time.at(durations(i)));
         }
         Kokkos::deep_copy(samples.values, host);
         return samples;

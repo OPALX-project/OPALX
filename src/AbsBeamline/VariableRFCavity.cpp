@@ -131,53 +131,31 @@ void variable_rf_detail::FieldEvaluator::apply(
                     ? *stageTime
                     : opalx::FieldEvaluationTime{
                               cavity.RefPartBunch_m->getT() + 0.5 * cavity.RefPartBunch_m->getdT()};
+    const auto samples    = opalx::sampleFieldTimes(*pc, time, [&](double t) {
+        return Kokkos::Array<double, 3>{
+                cavity.amplitudeTD_m->getValue(t) * Units::MVpm2Vpm,
+                cavity.frequencyTD_m->getIntegral(t) * Units::MHz2Hz,
+                cavity.phaseTD_m->getValue(t)};
+    });
     const auto count      = pc->getLocalNum();
     const auto halfWidth  = cavity.halfWidth_m;
     const auto halfHeight = cavity.halfHeight_m;
     const auto length     = cavity.getGeometry().getElementLength();
     const bool framed     = toLocal != nullptr;
-    const auto frame      = framed ? toLocal->rigid() : RigidTransform{};
-    Kokkos::View<unsigned char*> supported;
-    if (stageTime) {
-        if (count == 0) return;
-        const auto durations = pc->dt.getView();
-        if (time.variesByParticle())
-            supported = Kokkos::View<unsigned char*>("VariableRFCavity::support", count);
-        std::size_t active = 0;
-        Kokkos::parallel_reduce(
-                "VariableRFCavity::stageSupport", count,
-                KOKKOS_LAMBDA(std::size_t i, std::size_t& localActive) {
-                    const Vector_t<double, 3> position = framed ? frame.pointTo(R(i)) : R(i);
-                    const bool inside                  = durations(i) != 0.0
-                                        && VariableRFCavity::supportsField(
-                                                position, halfWidth, halfHeight, length);
-                    if (supported.data()) supported(i) = inside;
-                    localActive += inside;
-                },
-                active);
-        if (active == 0) return;
-    }
-
-    const auto samples = opalx::sampleFieldTimes(
-            *pc, time,
-            [&](double t) {
-                return Kokkos::Array<double, 3>{
-                        cavity.amplitudeTD_m->getValue(t) * Units::MVpm2Vpm,
-                        cavity.frequencyTD_m->getIntegral(t) * Units::MHz2Hz,
-                        cavity.phaseTD_m->getValue(t)};
-            },
-            supported);
+    const auto origin     = framed ? toLocal->getOrigin() : Vector_t<double, 3>(0.);
+    const auto rotation   = framed ? toLocal->getRotationMatrix() : matrix3x3_t{};
     // Kernel launch over all particles
     Kokkos::parallel_for(
             "VariableRFCavity::computeField()", count, KOKKOS_LAMBDA(const size_t i) {
                 const auto sample = samples(i);
                 if (framed) {
-                    const auto local = frame.pointTo(R(i));
+                    const Vector_t<double, 3> local =
+                            prod_vector(rotation, Vector_t<double, 3>(R(i) - origin));
                     Vector_t<double, 3> contribution(0.);
                     VariableRFCavity::computeField(
                             local, contribution, sample[0], sample[1], sample[2], halfWidth,
                             halfHeight, length);
-                    E(i) += frame.vectorFrom(contribution);
+                    E(i) += prod_vector_transpose(rotation, contribution);
                 } else {
                     VariableRFCavity::computeField(
                             R(i), E(i), sample[0], sample[1], sample[2], halfWidth, halfHeight,
@@ -198,7 +176,8 @@ bool VariableRFCavity::applyToReferenceParticle(
 }
 
 bool VariableRFCavity::isInside(const Vector_t<double, 3>& r) const {
-    return supportsField(r, halfWidth_m, halfHeight_m, getGeometry().getElementLength());
+    return r[2] >= 0.0 && r[2] < getGeometry().getElementLength()
+           && Kokkos::abs(r[0]) <= halfWidth_m && Kokkos::abs(r[1]) <= halfHeight_m;
 }
 
 void VariableRFCavity::initialise(PartBunch_t* bunch) { RefPartBunch_m = bunch; }

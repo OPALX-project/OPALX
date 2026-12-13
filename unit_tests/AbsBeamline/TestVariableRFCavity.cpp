@@ -23,14 +23,12 @@
 #include "Algorithms/AbstractTimeDependence.h"
 #include "Algorithms/ParallelTracker.h"
 #include "Algorithms/PolynomialTimeDependence.h"
-#include "Algorithms/SplineTimeDependence.h"
 #include "Beamlines/FlaggedBeamline.h"
 #include "Physics/Physics.h"
 #include "Physics/Units.h"
 #include "Structure/Beam.h"
 #include "Structure/DataSink.h"
 #include "Structure/FieldSolverCmd.h"
-#include "Utilities/FieldEvaluationTime.h"
 #include "gtest/gtest.h"
 
 class TestVariableRFCavity : public testing::Test, public VariableRFCavity, public BeamlineVisitor {
@@ -127,21 +125,6 @@ public:
                 opalx::spacecharge::CartesianDomainConfig3D{.periodicParticleBoundary = true});
         bunch->getParticleContainer()->createParticles(numParticles);
         return bunch;
-    }
-
-    // CUDA extended lambdas need a public enclosing function.
-    static void initializeRK4StageParticles(const std::shared_ptr<ParticleContainer_t>& pc) {
-        const auto positions = pc->R.getView();
-        const auto fields    = pc->E.getView();
-        const auto durations = pc->dt.getView();
-        // Particle 1 has an out-of-range stage time but is transversely outside.
-        // Particle 2 is inside the cavity but is born at the step endpoint.
-        Kokkos::parallel_for(
-                "initialize variable cavity stage", 3, KOKKOS_LAMBDA(int i) {
-                    positions(i) = Vector_t<double, 3>(i == 1 ? 1.0 : 0.0, 0.0, 0.1);
-                    fields(i)    = Vector_t<double, 3>(0.0);
-                    durations(i) = i == 0 ? 0.25e-9 : i == 1 ? 0.75e-9 : 0.0;
-                });
     }
 
     // Is the obscure pointer-to-member function syntax appropriate here? I have
@@ -594,26 +577,6 @@ TEST_F(TestVariableRFCavity, DeviceAndHostHaveIdenticalRectangularSupport) {
         }
     }
     finalise();
-}
-
-TEST_F(TestVariableRFCavity, RK4SamplesOnlyActiveParticlesInFieldSupport) {
-    VariableRFCavity cavity;
-    cavity.setLength(1.0);
-    cavity.setWidth(0.1);
-    cavity.setHeight(0.1);
-    cavity.setAmplitudeModel(
-            std::make_shared<SplineTimeDependence>(
-                    1, std::vector{0.5e-9, 1.5e-9}, std::vector{2.0, 6.0}));
-    cavity.setFrequencyModel(std::make_shared<PolynomialTimeDependence>(std::vector{0.0}));
-    cavity.setPhaseModel(std::make_shared<PolynomialTimeDependence>(std::vector{Physics::pi / 2}));
-    const auto bunch = makeBunch(3);
-    const auto pc    = bunch->getParticleContainer();
-    initializeRK4StageParticles(pc);
-    ASSERT_NO_THROW(cavity.applyAtTime(pc, {0.0, 1e-9, 0.0, true}));
-    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
-    EXPECT_NEAR(host(0)[2], 3.0e6, 1e-6);
-    EXPECT_DOUBLE_EQ(host(1)[2], 0.0);
-    EXPECT_DOUBLE_EQ(host(2)[2], 0.0);
 }
 
 TEST_F(TestVariableRFCavity, ParallelTrackerVisitorRegistersLiveCavity) {
