@@ -132,7 +132,8 @@ public:
      * @param nNew Number of new particles to generate.
      * @param dt Global timestep; used to sample fractional per-particle dt.
      */
-    void generateUniformDisk(size_type nlocal, size_t nNew, double dt);
+    void emitParticles(double t, double dt, bool halfDrift);
+    void generateUniformDisk(size_type nlocal, size_t nNew, double dt, bool halfDrift = true);
 
     /**
      * @brief Generates particles with a given number and grid configuration.
@@ -185,6 +186,7 @@ public:
      * @param dt Time step.
      */
     void emitParticles(double t, double dt) override;
+    void emitParticlesAtBirth(double t, double dt) override;
 
     void setInternalVariables(
             bool emitting, double sigmaTFall, double sigmaTRise, Vector_t<double, 3> cutoff,

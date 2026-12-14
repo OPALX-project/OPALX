@@ -1,8 +1,10 @@
 set (_SRCS
+    CollectiveRK4.cpp
     )
 
 set (HDRS
     BorisPusher.h
+    CollectiveRK4.h
     LF2.h
     LF2.hpp
     RK4.h

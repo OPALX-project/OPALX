@@ -19,6 +19,7 @@
 #include "BeamlineVisitor.h"
 #include "MultipoleTCurvedConstRadius.h"
 #include "MultipoleTStraight.h"
+#include "Utilities/FieldEvaluationTime.h"
 
 #include "BeamlineGeometry/Geometry.h"
 #include "PartBunch/PartBunch.h"
@@ -52,10 +53,21 @@ double MultipoleT::getScaling(const double t) const {
 }
 
 void MultipoleT::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
+    applyAtTime(pc, {RefPartBunch_m->getT()});
+}
+
+void MultipoleT::applyAtTime(
+        const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime& time) {
     validateConfiguration();
+    const auto scaling = scalingTD_m ? opalx::sampleFieldTimes(
+                                               *pc, time,
+                                               [this](double t) {
+                                                   return getScaling(t);
+                                               })
+                                     : opalx::FieldTimeSamples<double>{1.0, {}};
     implementation_->getField(
-            pc->R.getView(), pc->E.getView(), pc->B.getView(), getScaling(RefPartBunch_m->getT()),
-            pc->getLocalNum());
+            pc->R.getView(), pc->E.getView(), pc->B.getView(), scaling, pc->getLocalNum());
+    if (scaling.values.data()) Kokkos::fence();
 }
 
 void MultipoleT::apply(
