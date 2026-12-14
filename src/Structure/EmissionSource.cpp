@@ -34,9 +34,10 @@ EmissionSource::EmissionSource()
             "SHIFTED_GREENS_FUNCTION",
             "Enforce Dirichlet BCs (0 potential) in xy plane at R0Z via a shifted Green's "
             "function instead of explicit image charges. Mutually exclusive with ZEROFACE_R0Z. "
-            "Requires TYPE=OPEN or TYPE=P3M with OPEN domain boundaries. P3M computes the image "
-            "field on the mesh with the STANDARD kernel, so near the plane it has OPEN-solver "
-            "accuracy. Active for ZEROFACE_MAXSTEPS steps (0 = unlimited).",
+            "Requires TYPE=OPEN, TYPE=AXISYMMETRIC, or TYPE=P3M with OPEN domain boundaries. "
+            "AXISYMMETRIC uses the reflected annular kernel for either cathode flag. P3M uses the "
+            "STANDARD mesh kernel for OPEN-solver accuracy near the plane. Active for "
+            "ZEROFACE_MAXSTEPS steps (0 = unlimited).",
             false);
 
     itsAttr[ZEROFACEPLANEDUMP] = Attributes::makeReal(

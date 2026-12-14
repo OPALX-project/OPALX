@@ -851,21 +851,31 @@ void ParallelTracker::execute() {
                 timeIntegration1(pusher);
                 m << level4 << "timeIntegration1 done at step " << step << "." << endl;
 
-                if (spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::MIDPOINT) {
+                const bool midpoint = spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::MIDPOINT;
+                const bool emitBeforeSolve = axisymmetricSpaceCharge_m && midpoint;
+                const auto emit            = [&] {
+                    phaseProfile.switchTo(Stage::Control);
+                    emitFromEmissionSources(itsBunch_m->getT(), itsBunch_m->getdT());
+                    m << level4 << "Emit particles from emission sources done at step " << step
+                      << "." << endl;
+                };
+                bool birthsIncluded = false;
+                if (emitBeforeSolve) {
+                    // Include new charge during the birth step, with the fractional source
+                    // weight and the shortened push already supplied by the native sampler.
+                    const auto before = itsBunch_m->getTotalNumAllContainers();
+                    emit();
+                    birthsIncluded = itsBunch_m->getTotalNumAllContainers() > before;
+                }
+                if (midpoint) {
                     phaseProfile.switchTo(Stage::SpaceCharge);
                     resetFields();
                     m << level4 << "E and B fields reset at step " << step << "." << endl;
-                    computeSpaceChargeFields();
+                    computeSpaceChargeFields(birthsIncluded);
                     m << level4 << "Midpoint space charge field computation done at step " << step
                       << "." << endl;
                 }
-
-                phaseProfile.switchTo(Stage::Control);
-                // Emit particles in the reference frame with their own fractional timesteps.
-                // They experience external fields in their creation step.
-                emitFromEmissionSources(itsBunch_m->getT(), itsBunch_m->getdT());
-                m << level4 << "Emit particles from emission sources done at step " << step << "."
-                  << endl;
+                if (!emitBeforeSolve) emit();
 
                 // External field computation
                 phaseProfile.switchTo(Stage::External);
@@ -1462,9 +1472,8 @@ void ParallelTracker::timeIntegration2(BorisPusher& pusher) {
         }
         return;
     }
-    // Legacy note: cathode transport/emission was sequenced after space charge so that
-    // the first step of newborn particles omits space-charges; multi-container emission
-    // is handled separately in execute().
+    // The sampler supplies each newborn's remaining time for the kick and half drift.
+    // execute() places emission relative to the configured space-charge update.
     Inform m("ParallelTracker::timeIntegration2");
 
     IpplTimings::startTimer(timeIntegrationTimer2_m);
@@ -1496,8 +1505,15 @@ void ParallelTracker::timeIntegration2(BorisPusher& pusher) {
 
 opalx::spacecharge::CoordinateFrameTransforms ParallelTracker::makeSpaceChargeFrameTransforms()
         const {
+    const auto primary = itsBunch_m->getParticleContainer();
+    if (axisymmetricSpaceCharge_m) {
+        // Keep the cylindrical axis and cathode plane in the same fixed beamline frame
+        // used to launch particles. A moving mean-momentum axis would tilt the plane.
+        const auto trackerToAxis =
+                itsOpalBeamline_m.getCSTrafoLab2Local() * primary->getToLabTrafo();
+        return {trackerToAxis, trackerToAxis.inverted()};
+    }
     constexpr double momentumTolerance = 1e-12;
-    const auto primary                 = itsBunch_m->getParticleContainer();
     Vector_t<double, 3> meanMomentum =
             opalx::moments::compute(*primary, Moment::MeanMomentum).meanP();
     double momentumLengthSquared = dot(meanMomentum, meanMomentum);
@@ -1574,7 +1590,7 @@ ParallelTracker::SpaceChargeEmissionProgress ParallelTracker::spaceChargeEmissio
  * - Inside the selected algorithm: temporary solver-specific frames are restored on success.
  * - After transform back: @f$R@f$, @f$E@f$, @f$B@f$ in the reference frame again.
  */
-void ParallelTracker::computeSpaceChargeFields() {
+void ParallelTracker::computeSpaceChargeFields(bool birthsIncluded) {
     Inform m("ParallelTracker::computeSpaceChargeFields");
     if (spaceChargeSolver_m == nullptr) {
         throw OpalException(
@@ -1605,7 +1621,7 @@ void ParallelTracker::computeSpaceChargeFields() {
                         step,
                         itsBunch_m->getT(),
                         itsBunch_m->getdT(),
-                        emission.active,
+                        emission.active || birthsIncluded,
                         emission.fraction,
                         ippl::Comm->size(),
                         frames};
@@ -2197,12 +2213,13 @@ void ParallelTracker::pushParticles(
     // (sampled during emission) are pushed proportionally to their sub-timestep fraction.
     pc.switchToUnitlessPositions();
 
-    auto Rview = pc.R.getView();
-    auto Pview = pc.P.getView();
-    // auto dtview = pc.dt.getView();
+    const auto Rview  = pc.R.getView();
+    const auto Pview  = pc.P.getView();
+    const auto dtview = pc.dt.getView();
 
     Kokkos::parallel_for(
             "pushParticles", pc.getLocalNum(), KOKKOS_LAMBDA(const size_t i) {
+                if (dtview(i) == 0.0) return;
                 // Half drift: x_{n+1/2} = x_n + (dt/2) * v; unitless form via pusher.push(..., 0).
                 // TODO: verify sign convention for half-step push.
                 Vector_t<double, 3> x = Rview(i);

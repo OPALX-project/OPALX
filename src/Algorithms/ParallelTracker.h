@@ -213,6 +213,7 @@ private:
     opalx::spacecharge::SpaceChargeSolver*
             spaceChargeSolver_m;  ///< Borrowed run-lifetime space-charge solver.
     opalx::spacecharge::DirichletPlaneConfig dirichletPlane_m;
+    bool axisymmetricSpaceCharge_m = false;
     std::vector<std::uint8_t> spaceChargeContainerActivity_m;
     OpalBeamline itsOpalBeamline_m;  ///< Cloned field elements and coordinate transforms.
     bool globalEOL_m;                ///< End-of-line flag (e.g. orbit threader out of bounds).
@@ -382,7 +383,7 @@ public:
 
     /** @brief Build the current tracker-frame context and dispatch the configured space-charge
      * solve. */
-    void computeSpaceChargeFields();
+    void computeSpaceChargeFields(bool birthsIncluded = false);
 
     /// @brief Apply external fields from elements intersecting each active container.
     /// @param oths Per-container orbit threaders (one per distinct species; same-species

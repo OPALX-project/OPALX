@@ -68,6 +68,8 @@ guide for Macs.
 
 [OPALX documentation](https://opalx-project.github.io/opalx-manual)
 
+[Axisymmetric space charge for photoinjectors](src/SpaceCharge/AxisymmetricRZ/README.md)
+
 
 ## Dependencies
 
