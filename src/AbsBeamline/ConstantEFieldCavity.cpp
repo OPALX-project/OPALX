@@ -52,7 +52,7 @@ void ConstantEFieldCavity::apply(const std::shared_ptr<ParticleContainer_t>& pc)
 
     Kokkos::parallel_for(
             "ConstantEFieldCavity::apply()", nLocal, KOKKOS_LAMBDA(const size_t i) {
-                if (Rview(i)[2] > 0.0 && Rview(i)[2] <= elemLength) {
+                if (Rview(i)[2] >= 0.0 && Rview(i)[2] < elemLength) {
                     Eview(i)[0] += Ex;
                     Eview(i)[1] += Ey;
                     Eview(i)[2] += Ez;
@@ -63,7 +63,7 @@ void ConstantEFieldCavity::apply(const std::shared_ptr<ParticleContainer_t>& pc)
 void ConstantEFieldCavity::apply(
         const Vector_t<double, 3>& R, const Vector_t<double, 3>& /*P*/, const double& /*t*/,
         Vector_t<double, 3>& E, Vector_t<double, 3>& /*B*/) {
-    if (R(2) < 0.0 || R(2) > getGeometry().getElementLength()) return;
+    if (R(2) < 0.0 || R(2) >= getGeometry().getElementLength()) return;
     if (!ApertureHelper::isInsideAperture(R, aperture_m)) {
         return;
     }
@@ -76,7 +76,7 @@ void ConstantEFieldCavity::apply(
 bool ConstantEFieldCavity::applyToReferenceParticle(
         const Vector_t<double, 3>& R, const Vector_t<double, 3>& /*P*/, const double& /*t*/,
         Vector_t<double, 3>& E, Vector_t<double, 3>& /*B*/) {
-    if (R(2) < 0.0 || R(2) > getGeometry().getElementLength()) return false;
+    if (R(2) < 0.0 || R(2) >= getGeometry().getElementLength()) return false;
     if (!ApertureHelper::isInsideAperture(R, aperture_m)) {
         return true;
     }

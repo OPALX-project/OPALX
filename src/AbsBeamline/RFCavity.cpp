@@ -6,6 +6,7 @@
  *   - SW: Standing Wave Cavity
  */
 #include "AbsBeamline/RFCavity.h"
+#include "Utilities/FieldEvaluationTime.h"
 
 #include <filesystem>
 #include "AbsBeamline/BeamlineVisitor.h"
@@ -124,6 +125,12 @@ void RFCavity::accept(BeamlineVisitor& visitor) const { visitor.visitRFCavity(*t
  */
 void RFCavity::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
     if (isCyclotronGap()) return;
+    applyAtTime(pc, {RefPartBunch_m->getT() + 0.5 * RefPartBunch_m->getdT()});
+}
+
+void RFCavity::applyAtTime(
+        const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime& time) {
+    if (isCyclotronGap()) return;
     // RF parameters (copied to device)
     double freq  = frequency_m;
     double scale = scale_m + scaleError_m;
@@ -132,12 +139,8 @@ void RFCavity::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
     const double startField = startField_m;
     const double endField   = endField_m;
 
-    // Reference particle time
-    const double t =
-            RefPartBunch_m->getT() + 0.5 * RefPartBunch_m->getdT();  // To be consistent with OPAL
-
-    // RF phase for all particles at this step
-    const double phi    = freq * t + phase;
+    // Precompute the full-duration phase. Newborns apply their individual phase offset.
+    const double phi    = freq * time.commonTime() + phase;
     const double cosphi = Kokkos::cos(phi);
     const double sinphi = Kokkos::sin(phi);
 
@@ -151,22 +154,31 @@ void RFCavity::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
         const auto apertureType = aperture_m.first;
         const auto ax           = aperture_m.second[0];
         const auto ay           = aperture_m.second[1];
-        const double ez         = electricScale * Units::MVpm2Vpm;
+        const auto durations    = pc->dt.getView();
         Kokkos::parallel_for(
                 "RFCavity::ideal", pc->getLocalNum(), KOKKOS_LAMBDA(size_t i) {
                     if (R(i)[2] >= 0.0 && R(i)[2] < length
-                        && ApertureHelper::isInsideAperture(R(i)[0], R(i)[1], apertureType, ax, ay))
-                        E(i)[2] += ez;
+                        && ApertureHelper::isInsideAperture(
+                                R(i)[0], R(i)[1], apertureType, ax, ay)) {
+                        double electric = electricScale, magnetic = magneticScale;
+                        if (time.variesByParticle() && durations(i) != time.stepDuration)
+                            opalx::rfPhaseRotation(time, freq, durations(i))
+                                    .apply(electric, magnetic);
+                        E(i)[2] += electric * Units::MVpm2Vpm;
+                    }
                 });
         return;
     }
 
     if (auto* dynamicFieldmap = dynamic_cast<FM2DDynamic*>(fieldmap_m)) {
-        dynamicFieldmap->applyRFField(pc, electricScale, magneticScale, startField, endField);
+        dynamicFieldmap->applyRFField(
+                pc, electricScale, magneticScale, startField, endField, freq, time);
     } else if (auto* dynamic3DFieldmap = dynamic_cast<FM3DDynamic*>(fieldmap_m)) {
-        dynamic3DFieldmap->applyRFField(pc, electricScale, magneticScale, startField, endField);
+        dynamic3DFieldmap->applyRFField(
+                pc, electricScale, magneticScale, startField, endField, freq, time);
     } else if (auto* astraFieldmap = dynamic_cast<Astra1DDynamic*>(fieldmap_m)) {
-        astraFieldmap->applyRFField(pc, electricScale, magneticScale, startField, endField);
+        astraFieldmap->applyRFField(
+                pc, electricScale, magneticScale, startField, endField, freq, time);
     } else {
         throw GeneralOpalException(
                 "RFCavity::apply",

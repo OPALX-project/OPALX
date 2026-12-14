@@ -71,7 +71,7 @@ void FlatTop::setInternalVariables(
     sigmaR_m = sigmaR;
 }
 
-void FlatTop::generateUniformDisk(size_type nlocal, size_t nNew, double dt) {
+void FlatTop::generateUniformDisk(size_type nlocal, size_t nNew, double dt, bool halfDrift) {
     if (nNew == 0) {
         return;
     }
@@ -137,6 +137,8 @@ void FlatTop::generateUniformDisk(size_type nlocal, size_t nNew, double dt) {
                 "unitDisk_P_none", range, KOKKOS_LAMBDA(const size_t j) { Pview(j) = P0; });
     }
     Kokkos::fence();
+
+    if (!halfDrift) return;
 
     // Correct z for the missed timeIntegration1 half-push.
     //
@@ -330,7 +332,11 @@ void FlatTop::allocateParticles(size_t numberOfParticles) {
     // limit in ParallelTracker.
 }
 
-void FlatTop::emitParticles(double t, double dt) {
+void FlatTop::emitParticles(double t, double dt) { emitParticles(t, dt, true); }
+
+void FlatTop::emitParticlesAtBirth(double t, double dt) { emitParticles(t, dt, false); }
+
+void FlatTop::emitParticles(double t, double dt, bool halfDrift) {
     Inform msgAll = Inform("FlatTop::emitParticles", INFORM_ALL_NODES);
 
     // Time profile uses (t - t0) so sampling begins at t0.
@@ -363,7 +369,7 @@ void FlatTop::emitParticles(double t, double dt) {
     // Generate new particles on uniform disc (sample into [nlocal, nlocal+nNew)).
     // Each particle receives a fractional per-particle dt for sub-timestep spreading.
     msgAll << level3 << "* generate particles on a disc" << endl;
-    generateUniformDisk(nlocal, nNew, dt);
+    generateUniformDisk(nlocal, nNew, dt, halfDrift);
 
     fillPolarization(nlocal, nNew);
 

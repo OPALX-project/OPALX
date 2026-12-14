@@ -20,6 +20,7 @@
 #include "AbsBeamline/BeamlineVisitor.h"
 #include "PartBunch.h"
 #include "Physics/Units.h"
+#include "Utilities/FieldEvaluationTime.h"
 #include "Utilities/GeneralOpalException.h"
 
 VariableRFCavity::VariableRFCavity(const std::string& name) : ElementBase(name) {
@@ -115,39 +116,53 @@ void VariableRFCavity::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
     variable_rf_detail::FieldEvaluator::apply(*this, pc);
 }
 
+void VariableRFCavity::applyAtTime(
+        const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime& time) {
+    variable_rf_detail::FieldEvaluator::apply(*this, pc, nullptr, &time);
+}
+
 void variable_rf_detail::FieldEvaluator::apply(
         const VariableRFCavity& cavity, const std::shared_ptr<ParticleContainer_t>& pc,
-        const CoordinateSystemTrafo* toLocal) {
+        const CoordinateSystemTrafo* toLocal, const opalx::FieldEvaluationTime* stageTime) {
     const auto R = pc->R.getView();
     const auto E = pc->E.getView();
-    // The ordinary Boris kick and host reference field both sample this
-    // physical midpoint. Match RFCavity's common-time convention.
-    const auto t           = cavity.RefPartBunch_m->getT() + 0.5 * cavity.RefPartBunch_m->getdT();
-    const double E0        = cavity.amplitudeTD_m->getValue(t) * Units::MVpm2Vpm;
-    const double integralF = cavity.frequencyTD_m->getIntegral(t) * Units::MHz2Hz;
-    const double phi       = cavity.phaseTD_m->getValue(t);
-    const auto count       = pc->getLocalNum();
-    const auto halfWidth   = cavity.halfWidth_m;
-    const auto halfHeight  = cavity.halfHeight_m;
-    const auto length      = cavity.getGeometry().getElementLength();
-    const bool framed      = toLocal != nullptr;
-    const auto origin      = framed ? toLocal->getOrigin() : Vector_t<double, 3>(0.);
-    const auto rotation    = framed ? toLocal->getRotationMatrix() : matrix3x3_t{};
+    const opalx::FieldEvaluationTime time =
+            stageTime
+                    ? *stageTime
+                    : opalx::FieldEvaluationTime{
+                              cavity.RefPartBunch_m->getT() + 0.5 * cavity.RefPartBunch_m->getdT()};
+    const auto samples    = opalx::sampleFieldTimes(*pc, time, [&](double t) {
+        return Kokkos::Array<double, 3>{
+                cavity.amplitudeTD_m->getValue(t) * Units::MVpm2Vpm,
+                cavity.frequencyTD_m->getIntegral(t) * Units::MHz2Hz,
+                cavity.phaseTD_m->getValue(t)};
+    });
+    const auto count      = pc->getLocalNum();
+    const auto halfWidth  = cavity.halfWidth_m;
+    const auto halfHeight = cavity.halfHeight_m;
+    const auto length     = cavity.getGeometry().getElementLength();
+    const bool framed     = toLocal != nullptr;
+    const auto origin     = framed ? toLocal->getOrigin() : Vector_t<double, 3>(0.);
+    const auto rotation   = framed ? toLocal->getRotationMatrix() : matrix3x3_t{};
     // Kernel launch over all particles
     Kokkos::parallel_for(
             "VariableRFCavity::computeField()", count, KOKKOS_LAMBDA(const size_t i) {
+                const auto sample = samples(i);
                 if (framed) {
                     const Vector_t<double, 3> local =
                             prod_vector(rotation, Vector_t<double, 3>(R(i) - origin));
                     Vector_t<double, 3> contribution(0.);
                     VariableRFCavity::computeField(
-                            local, contribution, E0, integralF, phi, halfWidth, halfHeight, length);
+                            local, contribution, sample[0], sample[1], sample[2], halfWidth,
+                            halfHeight, length);
                     E(i) += prod_vector_transpose(rotation, contribution);
                 } else {
                     VariableRFCavity::computeField(
-                            R(i), E(i), E0, integralF, phi, halfWidth, halfHeight, length);
+                            R(i), E(i), sample[0], sample[1], sample[2], halfWidth, halfHeight,
+                            length);
                 }
             });
+    if (samples.values.data()) Kokkos::fence();
 }
 
 bool VariableRFCavity::applyToReferenceParticle(
