@@ -324,6 +324,13 @@ get_filename_component(_H5HUT_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLU
 include(CMakeFindDependencyMacro)
 find_dependency(MPI COMPONENTS C CXX)
 find_dependency(HDF5 COMPONENTS C)
+# The HDF5 package config links ZLIB from its exported targets; resolve it
+# before defining H5hut::H5hut so static consumers link transitively.
+find_dependency(ZLIB)
+# HDF5 builds with sz compression reference libaec targets from their exported
+# interfaces. Resolve the package when present; environments without sz (the
+# common bundled build) simply do not need it.
+find_package(libaec QUIET)
 # H5hut's link interface uses the plain hdf5-static name; bridge it when the
 # found HDF5 only provides CMake's aggregate imported target.
 if(NOT TARGET hdf5-static AND TARGET HDF5::HDF5)
@@ -344,7 +351,12 @@ if(NOT TARGET H5hut::H5hut)
     endif()
     set_target_properties(H5hut::H5hut PROPERTIES
         IMPORTED_LOCATION "${_H5HUT_LIB}"
-        INTERFACE_INCLUDE_DIRECTORIES "${_H5HUT_PREFIX}/@_opalx_h5hut_incdir@")
+        INTERFACE_INCLUDE_DIRECTORIES "${_H5HUT_PREFIX}/@_opalx_h5hut_incdir@"
+        # H5hut itself links HDF5; a static H5hut exposes those symbols to every
+        # consumer, so the dependency must propagate through the target. The
+        # hdf5-static name resolves both to the alias of CMake's aggregate
+        # imported target and to the real target of an HDF5 package config.
+        INTERFACE_LINK_LIBRARIES "hdf5-static")
 endif()
 unset(_H5HUT_PREFIX)
 ]=] @ONLY)
