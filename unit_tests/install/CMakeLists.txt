@@ -17,9 +17,14 @@ if(DEFINED CUDAToolkit_LIBRARY_DIR AND CUDAToolkit_LIBRARY_DIR)
     set(_opalx_cuda_libdir "${CUDAToolkit_LIBRARY_DIR}")
 endif()
 
+# The driver is invoked through a plain `cmake` command name rather than
+# ${CMAKE_COMMAND}: ctest resolves it from PATH at runtime. CI systems that
+# configure and test in different environments (e.g. a uenv build stage and a
+# baremetal test stage) would otherwise record a configure-time path that does
+# not exist when the tests run.
 add_test(
     NAME opalx_install
-    COMMAND ${CMAKE_COMMAND}
+    COMMAND cmake
         -DOPALX_BUILD_DIR:PATH=${PROJECT_BINARY_DIR}
         -DOPALX_CONSUMER_SRC:PATH=${CMAKE_CURRENT_SOURCE_DIR}/consumer
         -DOPALX_CONSUMER_BUILD:PATH=${CMAKE_CURRENT_BINARY_DIR}/consumer-build
