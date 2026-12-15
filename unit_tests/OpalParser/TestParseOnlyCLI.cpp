@@ -1,0 +1,270 @@
+// CLI checks run OPALX in isolated processes: expected MPI_Abort failures must
+// not terminate the test driver. All decks/startup/include files are generated
+// here; no Python interpreter, external test script or fixture data is needed.
+#include <gtest/gtest.h>
+
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "TemporaryDirectory.h"
+
+extern char** environ;
+
+namespace {
+    namespace fs = std::filesystem;
+    std::string executable;
+    std::vector<std::string> launcher;
+
+    struct InputCase {
+        std::string name;
+        std::string input;
+        std::map<std::string, std::string> files;
+        std::string startup;
+        bool valid = true;
+        std::string diagnostic;
+        std::vector<std::string> arguments;
+    };
+
+    const std::vector<InputCase> cases = {
+            {.name  = "definitions_and_tracks",
+             .input = "REAL length = 1;\nD: DRIFT, L=length;\nL: LINE=(D);\nTRACK, LINE=L, "
+                      "BEAM=\"missing\";\nRUN, "
+                      "FIELDSOLVER=\"missing\";\nENDTRACK;\nTRACK;\nRUN;\nENDTRACK;\n"},
+            {.name  = "external_data_and_physics_are_not_validated",
+             .input = "C: RFCAVITY, L=-1, FMAPFN=\"missing.map\";\nD: DISTRIBUTION, TYPE=FROMFILE, "
+                      "FNAME=\"missing.dat\";\nB: BEAM, PARTICLE=ELECTRON;\nCOF, LINE=\"missing\", "
+                      "BEAM=\"missing\";\nDUMPEMFIELDS, FILE_NAME=\"forbidden.dat\";\nTRACK, "
+                      "LINE=\"missing\", BEAM=\"missing\"; RUN; ENDTRACK;\n"},
+            {.name       = "unknown_command",
+             .input      = "NOTACOMMAND;",
+             .valid      = false,
+             .diagnostic = "unknown"},
+            {.name       = "unknown_attribute",
+             .input      = "D: DRIFT, TYPO=1;",
+             .valid      = false,
+             .diagnostic = "TYPO"},
+            {.name = "expression", .input = "REAL x = 1 + ;", .valid = false},
+            {.name       = "run_attribute",
+             .input      = "TRACK; RUN, TYPO=1; ENDTRACK;",
+             .valid      = false,
+             .diagnostic = "TYPO"},
+            {.name  = "structured_statement_in_track",
+             .input = "TRACK; IF (TRUE) { RUN; } ENDTRACK;"},
+            {.name = "run_outside_track", .input = "RUN;", .valid = false},
+            {.name       = "unclosed_track",
+             .input      = "TRACK; RUN;",
+             .valid      = false,
+             .diagnostic = "ENDTRACK"},
+            {.name       = "quit_does_not_close_track",
+             .input      = "TRACK; QUIT;",
+             .valid      = false,
+             .diagnostic = "ENDTRACK"},
+            {.name       = "missing_semicolon",
+             .input      = "REAL x = 1",
+             .valid      = false,
+             .diagnostic = "terminated"},
+            {.name       = "missing_bracket",
+             .input      = "L: LINE=(D;",
+             .valid      = false,
+             .diagnostic = "bracket"},
+            {.name       = "missing_compound_brace",
+             .input      = "{ REAL x = 1;",
+             .valid      = false,
+             .diagnostic = "missing '}'"},
+            {.name       = "missing_if_body",
+             .input      = "IF (TRUE)",
+             .valid      = false,
+             .diagnostic = "requires a statement"},
+            {.name       = "missing_else_body",
+             .input      = "IF (TRUE) REAL x=1; ELSE",
+             .valid      = false,
+             .diagnostic = "requires a statement"},
+            {.name       = "missing_while_body",
+             .input      = "WHILE (FALSE)",
+             .valid      = false,
+             .diagnostic = "requires a statement"},
+            {.name  = "include",
+             .input = "CALL, FILE=\"child.in\"; REAL y=x+1;",
+             .files = {{"child.in", "REAL x=2;"}}},
+            {.name       = "include_error",
+             .input      = "CALL, FILE=\"child.in\";",
+             .files      = {{"child.in", "BOGUS;"}},
+             .valid      = false,
+             .diagnostic = "child.in"},
+            {.name = "missing_include", .input = "CALL, FILE=\"missing.in\";", .valid = false},
+            {.name    = "macro_and_condition",
+             .input   = "check(): MACRO { TRACK; RUN; ENDTRACK; };\nIF (x == 2) check(); ELSE "
+                        "BOGUS;\n",
+             .startup = "REAL x=2;"},
+            {.name = "macro_error", .input = "check(): MACRO { BOGUS; }; check();", .valid = false},
+            {.name    = "startup_simulation_suppressed",
+             .input   = "REAL x=1;",
+             .startup = "TRACK; RUN; ENDTRACK;"},
+            {.name  = "option_and_loop",
+             .input = "OPTION, ECHO=FALSE; REAL i=0; WHILE (i < 2) { i=i+1; TRACK; RUN; ENDTRACK; "
+                      "}"},
+            {.name      = "missing_input",
+             .input     = "",
+             .valid     = false,
+             .arguments = {"--parse-only", "missing.in"}},
+            {.name      = "restart_needs_no_checkpoint",
+             .input     = "TRACK; RUN; ENDTRACK;",
+             .arguments = {"--input", "input.in", "--parse-only", "--restart", "missing.h5"}},
+            {.name  = "shell_commands_suppressed",
+             .input = "SYSTEM, \"touch forbidden\"; PSYSTEM, \"touch forbidden2\";"},
+            {.name      = "positional_and_trailing_flag",
+             .input     = "TRACK; RUN; ENDTRACK;",
+             .arguments = {"input.in", "--parse-only"}}};
+
+    std::string readFile(const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        if (!input) throw std::runtime_error("Cannot read " + path.string());
+        return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    }
+
+    void writeFile(const fs::path& path, const std::string& text) {
+        std::ofstream output(path, std::ios::binary);
+        output << text;
+        output.close();
+        if (!output) throw std::runtime_error("Cannot write " + path.string());
+    }
+
+    struct Snapshot {
+        std::map<std::string, std::string> files;
+        std::set<std::string> directories;
+    };
+
+    Snapshot snapshot(const fs::path& root) {
+        Snapshot result;
+        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            const auto name = entry.path().lexically_relative(root).generic_string();
+            if (entry.is_regular_file()) result.files[name] = readFile(entry.path());
+            if (entry.is_directory()) result.directories.insert(name);
+        }
+        return result;
+    }
+
+    // POSIX process isolation matches OPALX's supported Linux/macOS test hosts.
+    // The parent never initializes MPI/Kokkos or embeds OPALX. Build argv and the
+    // environment before fork; the child only sets up descriptors/cwd and execs.
+    // In particular, use argv directly rather than shell-interpreting test paths.
+    bool runOPALX(const fs::path& work, const fs::path& log, const InputCase& test) {
+        std::vector<std::string> command = launcher;
+        command.push_back(executable);
+        const auto arguments =
+                test.arguments.empty()
+                        ? std::vector<std::string>{"--parse-only", "--input", "input.in"}
+                        : test.arguments;
+        command.insert(command.end(), arguments.begin(), arguments.end());
+        std::vector<char*> argv;
+        for (auto& argument : command)
+            argv.push_back(argument.data());
+        argv.push_back(nullptr);
+
+        // Only the child sees the generated startup directory. The caller's
+        // environment and real init.opal remain untouched, including on failure.
+        std::vector<std::string> environment;
+        for (char** item = environ; *item; ++item)
+            if (std::strncmp(*item, "HOME=", 5) != 0) environment.emplace_back(*item);
+        environment.push_back("HOME=" + (work / "home").string());
+        std::vector<char*> envp;
+        for (auto& item : environment)
+            envp.push_back(item.data());
+        envp.push_back(nullptr);
+
+        const int output = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (output < 0) throw std::runtime_error("Cannot open child output log");
+        const pid_t child = fork();
+        if (child == 0) {
+            if (setpgid(0, 0) != 0 || chdir(work.c_str()) != 0 || dup2(output, STDOUT_FILENO) < 0
+                || dup2(output, STDERR_FILENO) < 0)
+                _exit(127);
+            close(output);
+            environ = envp.data();
+            execvp(argv.front(), argv.data());
+            _exit(127);
+        }
+        const int forkError = errno;
+        close(output);
+        if (child < 0)
+            throw std::runtime_error("Cannot fork OPALX: " + std::string(std::strerror(forkError)));
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        int status          = 0;
+        for (;;) {
+            const pid_t finished = waitpid(child, &status, WNOHANG);
+            if (finished == child) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            if (finished < 0 && errno != EINTR) throw std::runtime_error("Cannot wait for OPALX");
+            if (std::chrono::steady_clock::now() >= deadline) {
+                // This group contains only the launcher/children from this case.
+                kill(-child, SIGKILL);
+                kill(child, SIGKILL);  // Also cover a child not yet scheduled into its group.
+                while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+                }
+                throw std::runtime_error("OPALX exceeded its 30 s timeout\n" + readFile(log));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    class ParseOnlyCLI : public ::testing::TestWithParam<InputCase> {};
+
+    TEST_P(ParseOnlyCLI, ValidatesWithoutFilesystemSideEffects) {
+        const auto& test = GetParam();
+        opalx::test::TemporaryDirectory directory("opalx-parse");
+        const auto work = directory.path() / "work";
+        fs::create_directories(work / "home");
+        writeFile(work / "home/init.opal", test.startup);
+        writeFile(work / "input.in", test.input);
+        writeFile(work / "errormsg.txt", "preserve me");
+        for (const auto& [name, content] : test.files)
+            writeFile(work / name, content);
+        const auto before = snapshot(work);
+        // Keep captured output outside the checked input tree.
+        const auto log     = directory.path() / "output.log";
+        const bool success = runOPALX(work, log, test);
+        const auto output  = readFile(log);
+        EXPECT_EQ(success, test.valid) << output;
+        EXPECT_EQ(output.find("Syntax validation succeeded") != std::string::npos, test.valid)
+                << output;
+        if (!test.diagnostic.empty())
+            EXPECT_NE(output.find(test.diagnostic), std::string::npos) << output;
+        const auto after = snapshot(work);
+        EXPECT_EQ(before.files, after.files) << output;
+        EXPECT_EQ(before.directories, after.directories) << output;
+    }
+
+    INSTANTIATE_TEST_SUITE_P(
+            InputDecks, ParseOnlyCLI, ::testing::ValuesIn(cases),
+            [](const ::testing::TestParamInfo<InputCase>& info) {
+                return info.param.name;
+            });
+}  // namespace
+
+int main(int argc, char** argv) {
+    ::testing::InitGoogleTest(&argc, argv);
+    if (argc < 2 || (argc > 2 && std::string(argv[2]) != "--launcher")) {
+        std::fprintf(stderr, "Usage: TestParseOnlyCLI OPALX_EXECUTABLE [--launcher COMMAND ...]\n");
+        return 2;
+    }
+    executable = fs::absolute(argv[1]).string();
+    for (int i = 3; i < argc; ++i)
+        launcher.emplace_back(argv[i]);
+    return RUN_ALL_TESTS();
+}
