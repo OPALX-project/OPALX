@@ -2,6 +2,8 @@ file(RELATIVE_PATH _relPath "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}
 message(STATUS "Adding unit tests found in ${_relPath}")
 
 add_opalx_test(TestDecayChain USE_GTEST_MAIN)
+add_opalx_test(TestTrackRK4 SINGLE_THREAD USE_GTEST_MAIN)
+add_opalx_test(TestTrackRK4MPI SOURCES TestTrackRK4.cpp NUM_PROCS 2 SINGLE_THREAD USE_GTEST_MAIN)
 
 # Keep independent COF/MATCH lifecycles in bounded targets through the standard
 # helper/launcher. Reserve two CPU slots per rank for the host/OpenMP work;

@@ -43,7 +43,8 @@ namespace device_external {
      */
     bool applyInBunchFrame(
             ElementBase&, const std::shared_ptr<ParticleContainer_t>&,
-            const CoordinateSystemTrafo& toLocal);
+            const CoordinateSystemTrafo& toLocal,
+            const opalx::FieldEvaluationTime* stageTime = nullptr);
 
     /** Return selected occurrences in the beamline's prepared order.
      * Host-only ordering for spatial analytic-ring and mapped cyclotron callbacks:

@@ -191,7 +191,7 @@ void FM3DDynamic::applyField(std::shared_ptr<ParticleContainer_t> particles, dou
 
 void FM3DDynamic::applyRFField(
         std::shared_ptr<ParticleContainer_t> particles, double electricScale, double magneticScale,
-        double startField, double endField) {
+        double startField, double endField, double frequency, opalx::FieldEvaluationTime time) {
     requireLoaded();
     const double xBegin = xbegin_m, xEnd = xend_m;
     const double yBegin = ybegin_m, yEnd = yend_m;
@@ -208,6 +208,7 @@ void FM3DDynamic::applyRFField(
     const auto electricFields = particles->E.getView();
     const auto magneticFields = particles->B.getView();
 
+    const auto durations = particles->dt.getView();
     Kokkos::parallel_for(
             "FM3DDynamic::applyRFField", particles->getLocalNum(),
             KOKKOS_LAMBDA(const std::size_t particle) {
@@ -220,8 +221,12 @@ void FM3DDynamic::applyRFField(
                             position, electricField, magneticField, fieldEx, fieldEy, fieldEz,
                             fieldBx, fieldBy, fieldBz, spacingX, spacingY, spacingZ, xBegin, yBegin,
                             zBegin, xEnd, yEnd, zEnd, pointsX, pointsY, pointsZ);
-                    electricFields(particle) += electricScale * electricField;
-                    magneticFields(particle) += magneticScale * magneticField;
+                    double electric = electricScale, magnetic = magneticScale;
+                    if (time.variesByParticle() && durations(particle) != time.stepDuration)
+                        opalx::rfPhaseRotation(time, frequency, durations(particle))
+                                .apply(electric, magnetic);
+                    electricFields(particle) += electric * electricField;
+                    magneticFields(particle) += magnetic * magneticField;
                 }
             });
 }

@@ -88,6 +88,9 @@ public:
     const Geometry& getGeometry() const override;
     /** Calculate the field for all particles */
     void apply(const std::shared_ptr<ParticleContainer_t>& pc) override;
+    void applyAtTime(
+            const std::shared_ptr<ParticleContainer_t>& pc,
+            const opalx::FieldEvaluationTime& time) override;
     /** Calculate the field at some arbitrary position \n
      *  \param R -> Position in the lab coordinate system of the multipole
      *  \param P -> Not used

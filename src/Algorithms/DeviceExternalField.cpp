@@ -13,7 +13,7 @@
 
 bool device_external::applyInBunchFrame(
         ElementBase& element, const std::shared_ptr<ParticleContainer_t>& pc,
-        const CoordinateSystemTrafo& toLocal) {
+        const CoordinateSystemTrafo& toLocal, const opalx::FieldEvaluationTime* stageTime) {
     // Exact dynamic types prevent bypassing a subclass's virtual apply contract.
     if (typeid(element) == typeid(ScalingFFAMagnet)) {
         const auto& magnet = static_cast<const ScalingFFAMagnet&>(element);
@@ -26,7 +26,7 @@ bool device_external::applyInBunchFrame(
     }
     if (typeid(element) == typeid(VariableRFCavity)) {
         variable_rf_detail::FieldEvaluator::apply(
-                static_cast<const VariableRFCavity&>(element), pc, &toLocal);
+                static_cast<const VariableRFCavity&>(element), pc, &toLocal, stageTime);
         return true;
     }
     return false;

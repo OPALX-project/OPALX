@@ -46,6 +46,7 @@ set (HDRS
     Timer.h
     ExternalFieldTiming.h
     ExternalFieldScratch.h
+    FieldEvaluationTime.h
     AbstractSpline.h
     LinearSpline.h
     CubicSpline.h

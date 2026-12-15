@@ -23,6 +23,10 @@
 #define OPALX_ParallelTracker_HH
 
 #include <optional>
+
+namespace tracking_timing {
+    class Region;
+}
 #include "Algorithms/BorisStepControl.h"
 #include "Algorithms/ClosedOrbitInitialState.h"
 #include "Algorithms/DeviceExternalField.h"
@@ -31,6 +35,7 @@
 #include "Algorithms/StepSizeConfig.h"
 #include "Algorithms/Tracker.h"
 #include "Steppers/BorisPusher.h"
+#include "Steppers/CollectiveRK4.h"
 #include "Steppers/SpinTBMTPusher.h"
 #include "Structure/DataSink.h"
 
@@ -153,6 +158,18 @@ public:
 private:
     std::vector<CyclotronProbeRecorder::Config> probeConfigs_m;
     friend class TrackRun;
+    struct SpaceChargeEmissionProgress {
+        bool active     = false;
+        double fraction = 1.0;
+    };
+    bool collectiveRK4_m = false;
+    collective_rk4::Stepper rk4Stepper_m;
+    /// Prepared field elements to test against the global bunch bounds at each RK4 stage.
+    std::vector<std::shared_ptr<ElementBase>> rk4StageElements_m;
+    void advanceCollectiveRK4(
+            const std::vector<std::shared_ptr<OrbitThreader>>& oths,
+            tracking_timing::Region& phaseProfile);
+    void applySourcePlaneLoss();
     bool bareTracking_m =
             false;  ///< NONE backend; diagnostic eligibility is independent of retries.
     bool allowBoundaryControl_m =
@@ -399,7 +416,13 @@ public:
     /// @brief Apply external fields from elements intersecting each active container.
     /// @param oths Per-container orbit threaders (one per distinct species; same-species
     ///             containers share one) used for element queries.
-    void computeExternalFields(const std::vector<std::shared_ptr<OrbitThreader>>& oths);
+    /// @param recordMonitors Enable spatial monitor sampling on the designated stage.
+    /// @param stageTime RK4 stage timing. Select fields by spatial overlap with the stage's
+    ///                  bunch bounds in the element field frame. The path index supplies
+    ///                  monitor and end-of-line information.
+    void computeExternalFields(
+            const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors = true,
+            const opalx::FieldEvaluationTime* stageTime = nullptr);
 
     /// @brief Call func for each element intersecting each active container, with the
     ///        container transformed into the element-local frame.
@@ -440,7 +463,7 @@ public:
                     const std::shared_ptr<ElementBase>&,
                     const std::shared_ptr<ParticleContainer_t>&, const CoordinateSystemTrafo&)>&
                     apertureFunc  = {},
-            bool frameAwareFields = false);
+            bool frameAwareFields = false, const opalx::FieldEvaluationTime* stageTime = nullptr);
 
     /// @brief Mark particles outside the transverse aperture of each nearby element.
     /// @param oths Per-container orbit threaders used for element queries.
@@ -450,7 +473,7 @@ public:
     /// @brief Emit macroparticles from configured samplers per container.
     /// @param t  Bunch time (s).
     /// @param dt Global time step (s).
-    void emitFromEmissionSources(double t, double dt);
+    void emitFromEmissionSources(double t, double dt, bool atBirth = false);
 
     /// @brief Mark particles moving backward behind an active source/cathode plane.
     size_t markBackwardParticlesAtSourcePlane();
@@ -468,11 +491,6 @@ public:
     void setTime();
 
 private:
-    struct SpaceChargeEmissionProgress {
-        bool active     = false;
-        double fraction = 1.0;
-    };
-
     /// @brief Build stable native particle and field identities once.
     void initializeSpaceChargeContainerActivity();
 
@@ -480,6 +498,11 @@ private:
     [[nodiscard]] opalx::spacecharge::CoordinateFrameTransforms makeSpaceChargeFrameTransforms()
             const;
     [[nodiscard]] SpaceChargeEmissionProgress spaceChargeEmissionProgress() const;
+
+    /// @brief Solve with the emission progress measured before birth when supplied by RK4.
+    void solveSpaceChargeFields(
+            OrbitThreader& sourceOth, bool birthsIncluded,
+            std::optional<SpaceChargeEmissionProgress> progressBeforeBirth);
 
     /// @brief Update reference trajectories and lab/reference coordinate transforms.
     void updateReference(const BorisPusher& pusher);

@@ -148,17 +148,12 @@ target_link_libraries(opalx PUBLIC
     TPS::tps
     MPI::MPI_CXX
     IPPL::ippl
-    H5hut
-    ${HDF5_LIBRARIES}
+    H5hut::H5hut
+    ${OPALX_HDF5_TARGET}
     ZLIB::ZLIB
 )
 target_link_libraries(opalx PRIVATE OPALX::lapacke)
 
-target_include_directories(opalx PRIVATE
-  ${HDF5_INCLUDE_DIR}
-  ${H5HUT_INCLUDE_DIR}
-  ZLIB::ZLIB
-)
 
 # CLI executable
 add_executable(opalx_exe Main.cpp)

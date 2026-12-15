@@ -75,6 +75,7 @@ public:
      * @param dt Time step size.
      */
     void emitParticles(double t, double dt) override;
+    void emitParticlesAtBirth(double t, double dt) override;
 
     /**
      * @brief Returns whether all file records in the inventory have been emitted.
@@ -161,11 +162,14 @@ public:
      * @param nNew Number of local particles to generate.
      * @param tStart Start time of the current tracker step.
      * @param dt Time step size.
+     * @param halfDrift Advance the new particle over half of its remaining duration.
      */
     void generateLocalParticles(
-            size_type nlocalBefore, size_t globalBegin, size_t nNew, double tStart, double dt);
+            size_type nlocalBefore, size_t globalBegin, size_t nNew, double tStart, double dt,
+            bool halfDrift = true);
 
 private:
+    void emitParticles(double t, double dt, bool halfDrift);
     /**
      * @brief Raw row parsed from a legacy or explicit emitted distribution.
      */
