@@ -13,6 +13,8 @@
 #include "Structure/H5BeamBeamDiagnosticsWriter.h"
 #include "Utilities/OpalException.h"
 
+#include <Kokkos_Array.hpp>
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -117,7 +119,7 @@ namespace opalx::spacecharge {
         const auto& field    = fieldStorage_m->accumulatedElectricField();
         const int ghosts     = field.getNghost();
         const auto view      = field.getView();
-        const std::array<std::size_t, 3> extents{view.extent(0), view.extent(1), view.extent(2)};
+        const Kokkos::Array<std::size_t, 3> extents{view.extent(0), view.extent(1), view.extent(2)};
         // 0: all in window; 1: an outside particle needs the masked gather;
         // 2: an invalid coordinate or an uncovered IN-window stencil. Every rank
         // makes the same decision before entering field-halo collectives.
