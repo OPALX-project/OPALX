@@ -172,7 +172,8 @@ namespace OPALXMAIN {
         *ippl::Info << "   --version-full           : Print the version of opal with additional "
                        "informations.\n";
         *ippl::Info << "   --git-revision           : Print the revision hash of the repository.\n";
-        *ippl::Info << "   --parse-only             : Validate input syntax without simulation.\n";
+        *ippl::Info << "   --parse-only             : Validate all input branches without "
+                       "simulation.\n";
         *ippl::Info << "   --input <fname>          : Specifies the input file <fname>.\n";
         *ippl::Info << "   --restart [<fname>]      : Restart from checkpoint file <fname>.\n";
         *ippl::Info << "   --2D5BatchSize <n>       : Batch n transverse FFT2D5 slices (positive "
@@ -487,7 +488,8 @@ int main(int argc, char* argv[]) {
                 parser.run(is);
                 *gmsg << "* End of input stream '" << fname << "'" << endl;
                 if (Options::parseOnly)
-                    std::cout << "Syntax validation succeeded (simulation commands skipped)."
+                    std::cout << "Syntax validation succeeded (all control-flow bodies checked; "
+                                 "simulation commands skipped)."
                               << std::endl;
             }
 

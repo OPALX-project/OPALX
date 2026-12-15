@@ -77,6 +77,10 @@ void WhileStatement::execute(const Parser& parser) {
 
     try {
         condition.parse(*this, false);
+        if (Options::parseOnly) {
+            parser.validate(*while_block);    // Also inspect zero-iteration bodies.
+            if (Options::syntaxOnly) return;  // Never iterate an inactive loop.
+        }
         OpalData::getInstance()->update();
 
         while (Attributes::getBool(condition)) {

@@ -58,6 +58,13 @@ struct OpalDataImpl {
     OpalDataImpl();
     ~OpalDataImpl();
 
+    struct SyntaxBindings {
+        std::map<std::string, Object*> names;
+        // Retain replaced objects too: aliases may still name them as parents.
+        std::vector<std::unique_ptr<Object>> owned;
+    };
+    std::vector<SyntaxBindings> syntaxBindings;
+
     // The main object directory.
     Directory mainDirectory;
 
@@ -402,6 +409,17 @@ void OpalData::apply(const ObjectFunction& fun) {
     }
 }
 
+OpalData::SyntaxScope::SyntaxScope()
+    : owner_m(*OpalData::getInstance()), previous_m(Options::syntaxOnly) {
+    owner_m.p->syntaxBindings.emplace_back();
+    Options::syntaxOnly = true;
+}
+
+OpalData::SyntaxScope::~SyntaxScope() {
+    owner_m.p->syntaxBindings.pop_back();
+    Options::syntaxOnly = previous_m;
+}
+
 void OpalData::create(Object* newObject) {
     // Test for existing node with same name.
     const std::string name = newObject->getOpalName();
@@ -416,6 +434,12 @@ void OpalData::create(Object* newObject) {
 }
 
 void OpalData::define(Object* newObject) {
+    if (!p->syntaxBindings.empty()) {
+        auto& scope                           = p->syntaxBindings.back();
+        scope.names[newObject->getOpalName()] = newObject;
+        scope.owned.emplace_back(newObject);
+        return;
+    }
     // Test for existing node with same name.
     const std::string name = newObject->getOpalName();
     Object* oldObject      = p->mainDirectory.find(name);
@@ -492,7 +516,23 @@ void OpalData::erase(const std::string& name) {
     }
 }
 
-Object* OpalData::find(const std::string& name) { return p->mainDirectory.find(name); }
+Object* OpalData::find(const std::string& name) {
+    for (auto scope = p->syntaxBindings.rbegin(); scope != p->syntaxBindings.rend(); ++scope) {
+        const auto found = scope->names.find(name);
+        if (found != scope->names.end()) return found->second;
+    }
+    return p->mainDirectory.find(name);
+}
+
+Object* OpalData::findForWrite(const std::string& name) {
+    Object* original = find(name);
+    if (!original || p->syntaxBindings.empty()) return original;
+    auto& scope = p->syntaxBindings.back();
+    if (scope.names.count(name)) return original;
+    auto copy = std::unique_ptr<Object>(original->clone(name));
+    define(copy.get());
+    return copy.release();
+}
 
 double OpalData::getP0() const { return p->referenceMomentum->getReal() * Units::GeV2eV; }
 

@@ -86,6 +86,11 @@ void IfStatement::execute(const Parser& parser) {
 
     try {
         condition.parse(*this, false);
+        if (Options::parseOnly) {
+            parser.validate(*then_block);
+            if (else_block) parser.validate(*else_block);
+            if (Options::syntaxOnly) return;  // No condition evaluation in inactive bodies.
+        }
         OpalData::getInstance()->update();
 
         if (Attributes::getBool(condition)) {

@@ -19,6 +19,8 @@
 // along with OPAL. If not, see <https://www.gnu.org/licenses/>.
 //
 #include "Track/TrackParser.h"
+#include "AbstractObjects/OpalData.h"
+#include "OpalParser/Statement.h"
 #include "Track/TrackEnd.h"
 #include "Track/TrackRun.h"
 #include "Utilities/Options.h"
@@ -36,7 +38,7 @@ Object* TrackParser::find(const std::string& name) const { return trackDirectory
 void TrackParser::execute(Object* object, const std::string& name) const {
     if (Options::parseOnly && dynamic_cast<TrackEnd*>(object)) {
         ended = true;
-        stop();
+        if (!syntaxBody_m) stop();
         return;
     }
     OpalParser::execute(object, name);
@@ -48,4 +50,10 @@ void TrackParser::runParseOnly() const {
     if (Options::parseOnly && !ended) {
         throw ParseError("TrackParser::runParseOnly", "TRACK block is missing ENDTRACK.");
     }
+}
+
+void TrackParser::validate(Statement& statement) const {
+    TrackParser checker;
+    checker.syntaxBody_m = true;
+    validateBody(statement, checker);
 }

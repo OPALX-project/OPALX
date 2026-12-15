@@ -30,6 +30,7 @@
 #include "OpalParser/CompoundStatement.h"
 #include "OpalParser/IfStatement.h"
 #include "OpalParser/MacroCmd.h"
+#include "OpalParser/MacroStream.h"
 #include "OpalParser/WhileStatement.h"
 #include "Track/TrackCmd.h"
 
@@ -120,7 +121,32 @@ void OpalParser::parse(Statement& stat) const {
     }
 }
 
+void OpalParser::validate(Statement& statement) const {
+    OpalParser checker;
+    validateBody(statement, checker);
+}
+
+void OpalParser::validateBody(Statement& statement, const OpalParser& checker) {
+    OpalData::SyntaxScope scope;
+    auto boundary = std::make_shared<MacroStream>("syntax body boundary");
+    boundary->start();
+    inputStack.push_back(boundary);
+    try {
+        statement.execute(checker);
+    } catch (...) {
+        inputStack.pop_back();
+        throw;
+    }
+    inputStack.pop_back();
+}
+
 void OpalParser::execute(Object* object, const std::string& name) const {
+    if (Options::syntaxOnly) {
+        // Expand known macros and consume TRACK blocks in their proper grammar.
+        // CALL and OPTION are parsed, but cannot read files or publish settings.
+        if (dynamic_cast<MacroCmd*>(object) || dynamic_cast<TrackCmd*>(object)) object->execute();
+        return;
+    }
     if (Options::parseOnly) {
         // Only input-processing commands may execute. In particular, do not update
         // simulation definitions: element updates can load maps and create output.
@@ -165,9 +191,9 @@ void OpalParser::parseAction(Statement& stat) const {
     std::string cmdName = parseString(stat, "Command name expected");
 
     if (cmdName == "STOP") {
-        stopFlag = true;
+        if (!Options::syntaxOnly) stopFlag = true;
     } else if (cmdName == "QUIT") {
-        stopFlag = true;
+        if (!Options::syntaxOnly) stopFlag = true;
     } else if (cmdName == "HELP" && stat.delimiter(',')) {
         cmdName = parseString(stat, "Object name expected");
         printHelp(cmdName);
@@ -238,13 +264,13 @@ void OpalParser::parseAssign(Statement& stat) const {
         if (code != 0) {
             throw ParseError(
                     "OpalParser::parseAssign()", "Invalid type specification for this value.");
-        } else if ((object = OpalData::getInstance()->find(objName)) == 0) {
+        } else if ((object = OpalData::getInstance()->findForWrite(objName)) == 0) {
             throw ParseError(
                     "OpalParser::parseAssign()", "The object \"" + objName + "\" is unknown.");
         }
     } else {
         // Assignment to variable-like object.
-        if ((object = OpalData::getInstance()->find(objName)) == 0) {
+        if ((object = OpalData::getInstance()->findForWrite(objName)) == 0) {
             Object* model = 0;
             switch (code) {
                 case 0x01:  // CONSTANT
@@ -279,7 +305,7 @@ void OpalParser::parseAssign(Statement& stat) const {
             } else {
                 throw ParseError("OpalParser::parseAssign()", "Invalid <type> field.");
             }
-        } else if (object->isTreeMember(realConstant)) {
+        } else if (object->isTreeMember(realConstant) && !Options::syntaxOnly) {
             throw ParseError(
                     "OpalParser::parseAssign()",
                     "You cannot redefine the constant \"" + objName + "\".");

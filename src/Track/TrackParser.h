@@ -30,12 +30,14 @@ public:
     virtual ~TrackParser();
     /// Read one validation-only TRACK block, requiring ENDTRACK.
     void runParseOnly() const;
+    /// Check a controlled body with TRACK commands and independent ENDTRACK/stop state.
+    void validate(Statement&) const override;
 
 protected:
     void execute(Object*, const std::string&) const override;
 
     /// Find object by name in the track command directory.
-    virtual Object* find(const std::string&) const;
+    Object* find(const std::string&) const override;
 
 private:
     // Not implemented.
@@ -45,6 +47,9 @@ private:
     // The sub-command directory.
     Directory trackDirectory;
     mutable bool ended = false;
+    // A controlled body is traversed to its end, even after an ENDTRACK token.
+    // A full TRACK stream instead stops there and returns to the outer grammar.
+    bool syntaxBody_m = false;
 };
 
 #endif  // OPAL_TrackParser_HH
