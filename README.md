@@ -165,8 +165,8 @@ For the release mode, use `Release` instead of `Debug` as the argument for `-DCM
 | Flag | Default | Description |
 |------|---------|-------------|
 | `OPALX_EMBED_BUILD_METADATA` | OFF | Embeds user, machine, and date metadata into `BuildInfo.h`; leave OFF to reduce rebuild churn. |
-| `OPALX_USE_INSTALLED_HDF5` | OFF | Disables the use of system-built HDF5 dependency. |
-| `OPALX_USE_INSTALLED_H5HUT` | OFF |  Disables the use of system-built H5hut dependency. |
+| `OPALX_USE_INSTALLED_HDF5` | OFF | Uses an existing HDF5 installation. |
+| `OPALX_USE_INSTALLED_H5HUT` | OFF | Uses an existing H5hut installation. |
 | `OPALX_USE_INSTALLED_GTEST` | OFF |  Disables the use of system-built GoogleTest dependency. |
 | `OPALX_ENABLE_UNIT_TESTS` | OFF | Disables building unit tests using GoogleTest. |
 | `OPALX_ENABLE_EXAMPLES` | OFF | Disables building the Example module. |
@@ -180,6 +180,13 @@ For the release mode, use `Release` instead of `Debug` as the argument for `-DCM
 | `OPALX_ENABLE_SCRIPTS` | OFF | Disables generation of job script templates for benchmarks/tests. |
 | `OPALX_FIELD_DEBUG` | OFF | Disables FieldSolver field-dump debug code; emits field dumps during simulation when enabled. |
 | `OPALX_USE_KOKKOS_MATH_CONSTANTS` | ON | Sources `Physics.h` mathematical constants such as `pi`, `e`, and `log10e` from `Kokkos::numbers`; turn OFF to use literal fallback values. |
+
+For an existing parallel H5hut installation, enable both installed dependency
+options and use the HDF5 and MPI installations that H5hut was built against.
+Add the dependency prefixes to `CMAKE_PREFIX_PATH`. For an H5hut installation
+without a CMake package, the finder also accepts the `H5HUT_INCLUDE_DIR` and
+`H5HUT_LIBRARY_DIR` environment variables. Set `H5hut_DIR` to the directory
+containing `H5hutConfig.cmake` if CMake cannot find the package in its prefix.
 
 IPPL options such as `IPPL_ENABLE_TESTS` and `IPPL_ENABLE_ALPINE` are not OPALX
 options: given on the command line or by a preset, they reach the IPPL build

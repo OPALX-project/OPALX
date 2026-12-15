@@ -162,10 +162,6 @@ message(STATUS "Project Name ${PROJECT_NAME}")
 # Print relevant paths
 message(STATUS "IPPL_INC: ${IPPL_INCLUDE_DIR}")
 message(STATUS "IPPL_LIB: ${IPPL_LIBRARY}")
-message(STATUS "HDF5 libraries: ${HDF5_LIBRARIES}")
-message(STATUS "HDF5 include dir: ${HDF5_INCLUDE_DIR}")
-message(STATUS "H5HUT libraries: ${H5HUT_LIBRARIES}")
-message(STATUS "H5HUT include dir: ${H5HUT_INCLUDE_DIR}")
 
 # API documentation from source comments.
 option(OPALX_BUILD_DOCS "Enable OPALX and focused TPS API Doxygen targets" OFF)
