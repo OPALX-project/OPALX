@@ -350,7 +350,10 @@ namespace Expressions {
 
     double parseRealConst(Statement& stat) {
         PtrToScalar<double> expr = parseReal(stat);
-        return expr->evaluate();
+        // EVAL, indices and TO_STRING still consume/validate their expression.
+        // A harmless positive placeholder avoids runtime lookup/domain errors;
+        // the containing syntax scope never executes commands or exports values.
+        return Options::syntaxOnly ? 1.0 : expr->evaluate();
     }
 
     std::string parseString(Statement& stat, const char msg[]) {
@@ -482,7 +485,8 @@ namespace Expressions {
     }
 
     PtrToArray<double> parseRealConstArray(Statement& stat) {
-        PtrToArray<double> arg    = parseRealArray(stat);
+        PtrToArray<double> arg = parseRealArray(stat);
+        if (Options::syntaxOnly) return arg;
         std::vector<double> value = arg->evaluate();
         ArrayOfPtrs<double> array;
 
@@ -926,7 +930,7 @@ namespace Expressions {
             BoolConstant* bc = 0;
             if (stat.word(name)
                 && (bc = dynamic_cast<BoolConstant*>(OpalData::getInstance()->find(name)))) {
-                return new SConstant<bool>(bc->getBool());
+                return new SConstant<bool>(Options::syntaxOnly ? false : bc->getBool());
             }
 
             stat.restore();
