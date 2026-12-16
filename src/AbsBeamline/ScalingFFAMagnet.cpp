@@ -53,6 +53,85 @@ ScalingFFAMagnet* ScalingFFAMagnet::clone() const {
     return magnet;
 }
 
+// Keep the CUDA extended lambdas in one translation unit so their host wrappers
+// use the same generated callbacks.
+void scaling_ffa_detail::FieldEvaluator::evaluate(
+        const ScalingFFAMagnetConfig& config,
+        const std::shared_ptr<endfieldmodel::EndFieldModel> endField,
+        const Kokkos::View<Vector_t<double, 3>*> R, const Kokkos::View<Vector_t<double, 3>*> B,
+        bool accumulate, ExternalFieldScratch* reusable, const CoordinateSystemTrafo* toLocal) {
+    using external_field_timing::Region;
+    using external_field_timing::Stage;
+    // Inclusive classes quantify zero-field work without removing it from the baseline.
+    const Region totalTimer(config.Bz_m == 0 ? Stage::FFAZero : Stage::FFANonzero);
+    const size_t count  = R.size();
+    const bool framed   = toLocal != nullptr;
+    const auto origin   = framed ? toLocal->getOrigin() : Vector_t<double, 3>(0.);
+    const auto rotation = framed ? toLocal->getRotationMatrix() : matrix3x3_t{};
+    ExternalFieldScratch temporary;
+    auto& workspace = reusable ? *reusable : temporary;
+    Kokkos::View<Vector_t<double, 5>*> Rcyl;
+    Kokkos::View<Vector_t<double, 3>*> Bcyl;
+    Kokkos::View<double**> derivatives;
+    Kokkos::View<double*> phiSpiral;
+    {
+        const Region timer(Stage::FFAAlloc);
+        auto views  = workspace.prepare(count, config.maxOrder_m + 1);
+        Rcyl        = views.cylindrical;
+        Bcyl        = views.field;
+        phiSpiral   = views.phi;
+        derivatives = views.derivatives;
+        // Preserve the old zero-initialized allocation, including generic fringe
+        // fallbacks which do not write every derivative column. Other scratch
+        // arrays are completely overwritten before their first read.
+        if (count) Kokkos::deep_copy(Kokkos::DefaultExecutionSpace{}, derivatives, 0.);
+    }
+    Region coordinateTimer(Stage::FFACoordinates);
+    Kokkos::parallel_for(
+            "ScalingFFAMagnet::getCylindricalCoordinates()", count, KOKKOS_LAMBDA(const size_t i) {
+                const Vector_t<double, 3> local =
+                        framed ? prod_vector(rotation, Vector_t<double, 3>(R(i) - origin)) : R(i);
+                ScalingFFAMagnet::getCylindricalCoordinates(config, local, Rcyl(i));
+            });
+    coordinateTimer.stop();
+    Region phiTimer(Stage::FFAPhi);
+    Kokkos::parallel_for(
+            "ScalingFFAMagnet::phiSpiral", count, KOKKOS_LAMBDA(const size_t i) {
+                phiSpiral(i) = Rcyl(i)[4];  // must be a way to get a subview
+            });
+    phiTimer.stop();
+    // The highest index read below is maxOrder, including odd transverse terms.
+    {
+        const Region timer(Stage::FFAFringe);
+        endField->function(phiSpiral, config.maxOrder_m, derivatives);
+    }
+    Region fieldTimer(Stage::FFAField);
+    Kokkos::parallel_for(
+            "ScalingFFAMagnet::getFieldValue()", count, KOKKOS_LAMBDA(const size_t i) {
+                auto derivatives_i = Kokkos::subview(derivatives, i, Kokkos::ALL);
+                ScalingFFAMagnet::getFieldValueCylindrical(config, derivatives_i, Rcyl(i), Bcyl(i));
+                Vector_t<double, 3> contribution;
+                ScalingFFAMagnet::rotateBfield(config, Rcyl(i), Bcyl(i), contribution);
+                if (framed) contribution = prod_vector_transpose(rotation, contribution);
+                if (accumulate) {
+                    B(i) += contribution;
+                } else {
+                    B(i) = contribution;
+                }
+            });
+    fieldTimer.stop();
+    if (external_field_timing::inExternalFields) {
+        // Cached storage survives the call; these borrowed views own no memory.
+        // Raw lookups still release their temporary workspace in this scope.
+        const Region timer(Stage::FFARelease);
+        phiSpiral   = {};
+        derivatives = {};
+        Bcyl        = {};
+        Rcyl        = {};
+        if (!reusable) temporary.release();
+    }
+}
+
 void ScalingFFAMagnet::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
     // This accumulating API contributes no field at B0=0. Keep the element
     // in geometry/aperture traversal; raw getters still overwrite their output.
