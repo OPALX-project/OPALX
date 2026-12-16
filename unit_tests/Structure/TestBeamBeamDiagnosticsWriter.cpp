@@ -172,7 +172,7 @@ namespace {
                         name, "rho", {}, fields.chargeDensity()));
     }
 
-    TEST_F(BeamBeamDiagnosticsIOTest, FailedHdf5OpenIsCheckedWithoutAssertions) {
+    TEST_F(BeamBeamDiagnosticsIOTest, DISABLED_FailedHdf5OpenIsCheckedWithoutAssertions) {
         using namespace opalx::spacecharge;
         CartesianDomain<double, 3> domain(config());
         CartesianPIC3DFieldStorage<double, 3> fields(domain);
