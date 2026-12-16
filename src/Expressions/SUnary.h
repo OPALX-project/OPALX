@@ -24,6 +24,7 @@
 #include "Expressions/SConstant.h"
 #include "Expressions/TFunction1.h"
 #include "Utilities/DomainError.h"
+#include "Utilities/Options.h"
 #include "Utilities/OverflowError.h"
 
 namespace Expressions {
@@ -121,7 +122,7 @@ namespace Expressions {
         ;
 
         if (function.precedence != -2) {
-            if (isConst) {
+            if (isConst && !Options::syntaxOnly) {
                 // Constant expression.
                 double value = result->evaluate();
                 result       = new SConstant<T>(value);

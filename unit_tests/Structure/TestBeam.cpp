@@ -114,6 +114,50 @@ namespace {
         EXPECT_THROW(beam.execute(), OpalException);
     }
 
+    TEST_F(BeamPhotonTest, IndependentOrbitThreaderIsEnabledByDefault) {
+        Beam beam;
+
+        EXPECT_TRUE(beam.usesIndependentOrbitThreader());
+    }
+
+    TEST_F(BeamPhotonTest, IndependentOrbitThreaderCanBeDisabled) {
+        Beam beam;
+        Attributes::setBool(*beam.findAttribute("ORBITTHREADER"), false);
+
+        EXPECT_FALSE(beam.usesIndependentOrbitThreader());
+    }
+
+    TEST_F(BeamPhotonTest, TuneInitialAndOrbitThreaderAttributesRemainIndependent) {
+        Beam beam;
+        const std::vector<double> launch{0.5, 1.2, 0.03};
+        ASSERT_NE(beam.findAttribute("TUNEINITIAL"), nullptr);
+        ASSERT_NE(beam.findAttribute("ORBITTHREADER"), nullptr);
+
+        EXPECT_TRUE(beam.getTuneInitial().empty());
+        Attributes::setRealArray(*beam.findAttribute("TUNEINITIAL"), launch);
+        EXPECT_TRUE(beam.usesIndependentOrbitThreader());
+        EXPECT_EQ(beam.getTuneInitial(), launch);
+
+        Attributes::setBool(*beam.findAttribute("ORBITTHREADER"), false);
+        EXPECT_FALSE(beam.usesIndependentOrbitThreader());
+        EXPECT_EQ(beam.getTuneInitial(), launch);
+    }
+
+    // A DAUGHTERBEAM has no GAMMA/ENERGY/PC and no SOURCES. Beam::execute must accept it;
+    // TrackRun requires SOURCES on every beam that is not a DAUGHTERBEAM.
+    TEST_F(BeamPhotonTest, BeamWithoutEnergyOrSourcesParses) {
+        Beam beam;
+        setParticle(beam, "ELECTRON");
+        setNALLOC(beam, 1.0);
+
+        EXPECT_NO_THROW(beam.execute());
+        EXPECT_FALSE(beam.hasExplicitEnergy());
+        EXPECT_FALSE(beam.hasEmissionSources());
+
+        setSources(beam, "src");
+        EXPECT_TRUE(beam.hasEmissionSources());
+    }
+
     class BeamPolarizationTest : public BeamPhotonTest {
     protected:
         void setPolarization(Beam& beam, const std::vector<double>& pol) {
@@ -216,6 +260,66 @@ namespace {
         setSources(beam, "src");
 
         EXPECT_NO_THROW(beam.execute());
+    }
+
+    class BeamReferenceDirectionTest : public BeamPhotonTest {
+    protected:
+        void setReferenceDirection(Beam& beam, const std::vector<double>& dir) {
+            Attributes::setRealArray(*beam.findAttribute("REFDIRECTION"), dir);
+        }
+        void makeMuonBeam(Beam& beam) {
+            setParticle(beam, "MUON");
+            setPC(beam, 0.028);
+            setNALLOC(beam, 1.0);
+            setSources(beam, "src");
+        }
+    };
+
+    TEST_F(BeamReferenceDirectionTest, DefaultIsZ) {
+        Beam beam;
+        makeMuonBeam(beam);
+
+        EXPECT_NO_THROW(beam.execute());
+        EXPECT_FALSE(beam.hasReferenceDirection());
+        EXPECT_EQ(beam.getReferenceDirection(), (std::vector<double>{0.0, 0.0, 1.0}));
+    }
+
+    TEST_F(BeamReferenceDirectionTest, IsNormalised) {
+        Beam beam;
+        makeMuonBeam(beam);
+        setReferenceDirection(beam, {3.0, 0.0, 4.0});
+
+        EXPECT_NO_THROW(beam.execute());
+        const std::vector<double> dir = beam.getReferenceDirection();
+        ASSERT_EQ(dir.size(), 3u);
+        EXPECT_DOUBLE_EQ(dir[0], 0.6);
+        EXPECT_DOUBLE_EQ(dir[1], 0.0);
+        EXPECT_DOUBLE_EQ(dir[2], 0.8);
+    }
+
+    TEST_F(BeamReferenceDirectionTest, WrongLengthIsRejected) {
+        Beam beam;
+        makeMuonBeam(beam);
+        setReferenceDirection(beam, {0.0, 1.0});
+
+        EXPECT_THROW(beam.execute(), OpalException);
+    }
+
+    TEST_F(BeamReferenceDirectionTest, ZeroIsRejected) {
+        Beam beam;
+        makeMuonBeam(beam);
+        setReferenceDirection(beam, {0.0, 0.0, 0.0});
+
+        EXPECT_THROW(beam.execute(), OpalException);
+    }
+
+    TEST_F(BeamReferenceDirectionTest, NeedsEnergy) {
+        Beam beam;
+        setParticle(beam, "MUON");
+        setNALLOC(beam, 1.0);
+        setReferenceDirection(beam, {0.0, 0.0, 1.0});
+
+        EXPECT_THROW(beam.execute(), OpalException);
     }
 
 }  // namespace

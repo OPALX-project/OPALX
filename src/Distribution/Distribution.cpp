@@ -19,15 +19,18 @@
 #include "AbstractObjects/BeamSequence.h"
 #include "AbstractObjects/Expressions.h"
 #include "AbstractObjects/OpalData.h"
+#include "Attributes/OpalString.h"
 #include "BasicActions/Option.h"
 #include "Distribution/LaserProfile.h"
 #include "Elements/OpalBeamline.h"
 #include "OPALTypes.h"
+#include "OpalParser/Statement.h"
 #include "Physics/Physics.h"
 #include "Physics/Units.h"
 #include "Structure/H5PartWrapper.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
+#include "Utilities/ParseError.h"
 #include "Utilities/Util.h"
 #include "Utility/IpplTimings.h"
 
@@ -43,6 +46,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <numeric>
 
@@ -85,21 +89,29 @@ namespace DISTRIBUTION {
         /// If <= 0, this distribution does not specify its own N and
         /// TrackRun/BEAM logic is used instead.
         NPARTDIST,
+        MOMENTS,
         SIZE
     };
 }
 
-/*
 namespace {
-    matrix6x6_t getUnit6x6() {
-        matrix6x6_t unit6x6(0.0);  // Initialize a 6x6 matrix with all elements as 0.0
-        for (unsigned int i = 0; i < 6u; ++i) {
-            unit6x6(i, i) = 1.0;  // Set diagonal elements to 1.0
+    // A distribution may precede its MATCH (COF itself can refer to the beam's
+    // source list). Parse the object name without evaluating/looking it up here.
+    class MomentsName : public Attributes::String {
+    public:
+        MomentsName()
+            : Attributes::String(
+                      "MOMENTS",
+                      "Named MATCH population moments; overrides transverse sigmas and all "
+                      "correlations.") {}
+        void parse(Attribute& attribute, Statement& statement, bool) const override {
+            std::string name;
+            if ((!statement.word(name) && !statement.str(name)) || name.empty())
+                throw ParseError("MOMENTS", "A nonempty MATCH object name is required.");
+            Attributes::setString(attribute, Util::toUpper(name));
         }
-        return unit6x6;
-    }
-}
-*/
+    };
+}  // namespace
 
 Distribution::Distribution()
     : Definition(
@@ -110,7 +122,7 @@ Distribution::Distribution()
       avrgpz_m(0.0) {
     itsAttr[DISTRIBUTION::TYPE] = Attributes::makePredefinedString(
             "TYPE", "Distribution type.",
-            {"UNIFORM", "GAUSS", "MULTIVARIATEGAUSS", "FLATTOP", "OPALFLATTOP", "FROMFILE",
+            {"UNIFORM", "GAUSS", "MULTIVARIATEGAUSS", "KV", "FLATTOP", "OPALFLATTOP", "FROMFILE",
              "EMITTEDFROMFILE"});
 
     itsAttr[DISTRIBUTION::FNAME] =
@@ -190,6 +202,7 @@ Distribution::Distribution()
             "If 0 or negative, this distribution does not specify its own count.",
             0.0);
 
+    itsAttr[DISTRIBUTION::MOMENTS] = Attribute(new MomentsName(), nullptr);
     registerOwnership(AttributeHandler::STATEMENT);
 }
 
@@ -255,6 +268,10 @@ Inform& Distribution::printInfo(Inform& os) const {
             case DistributionType::MULTIVARIATEGAUSS:
                 printDistMultiVariateGauss(os);
                 break;
+            case DistributionType::KV:
+                os << "* Distribution type: KV transverse shell; MOMENTS=" << getMomentsName()
+                   << "; prescribed longitudinal widths, no longitudinal match." << endl;
+                break;
             case DistributionType::FLATTOP:
             case DistributionType::OPALFLATTOP:
                 printDistFlatTop(os);
@@ -309,23 +326,36 @@ void Distribution::setDistParametersGauss() {
      * In case of DistributionType::MATCHEDGAUSS we only need to set the cutoff parameters
      */
 
-    cutoffR_m = 3.;
-    cutoffP_m = 3.;
-    /*
-    cutoffP_m = ippl::Vector<double, 3>(Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFPX]),
-                         Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFPY]),
-                         Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFPZ]));
+    // Cutoffs in units of sigma. As in OPAL, the transverse cutoffs define an
+    // ellipse in (x, y) and in (px, py) while the longitudinal cutoffs are
+    // applied per axis (see Gaussian sampler).
+    cutoffP_m = ippl::Vector<double, 3>(
+            std::abs(Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFPX])),
+            std::abs(Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFPY])),
+            std::abs(Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFPZ])));
 
+    cutoffR_m = ippl::Vector<double, 3>(
+            std::abs(Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFX])),
+            std::abs(Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFY])),
+            std::abs(Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFLONG])));
 
-    cutoffR_m = ippl::Vector<double, 3>(Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFX]),
-                         Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFY]),
-                         Attributes::getReal(itsAttr[DISTRIBUTION::CUTOFFLONG]));
-    */
-
-    // if (std::abs(Attributes::getReal(itsAttr[Attrib::Distribution::SIGMAR])) > 0.0) {
-    //     cutoffR_m[0] = Attributes::getReal(itsAttr[Attrib::Distribution::CUTOFFR]);
-    //     cutoffR_m[1] = Attributes::getReal(itsAttr[Attrib::Distribution::CUTOFFR]);
-    // }
+    // As in OPAL, a (numerically) zero cutoff means "no cut" for CUTOFFX, CUTOFFY,
+    // CUTOFFPX, CUTOFFPY and CUTOFFPZ. CUTOFFLONG is excluded: |z| <= 0 would reject
+    // every sample (OPAL loops forever in that case), so it must be positive.
+    constexpr double smallestCutoff = 1e-12;
+    for (unsigned d = 0; d < 3; ++d) {
+        if (d != 2 && cutoffR_m[d] < smallestCutoff) {
+            cutoffR_m[d] = std::numeric_limits<double>::max();
+        }
+        if (cutoffP_m[d] < smallestCutoff) {
+            cutoffP_m[d] = std::numeric_limits<double>::max();
+        }
+    }
+    if (cutoffR_m[2] < smallestCutoff) {
+        throw OpalException(
+                "Distribution::setDistParametersGauss",
+                "CUTOFFLONG must be greater than zero (a zero cutoff would reject all samples).");
+    }
 
     setSigmaR_m();
     setSigmaP_m();
@@ -349,7 +379,10 @@ void Distribution::setDistParametersMultiVariateGauss() {
     setSigmaR_m();
     setSigmaP_m();
 
-    std::vector<double> cr = Attributes::getRealArray(itsAttr[DISTRIBUTION::CORR]);
+    // MOMENTS resolves covariance per source. User correlations are deliberately
+    // not evaluated, so even an obsolete CORR shape cannot override that result.
+    const auto cr = getMomentsName().empty() ? Attributes::getRealArray(itsAttr[DISTRIBUTION::CORR])
+                                             : std::vector<double>{};
 
     if (!cr.empty()) {
         // read off-diagonal correlation coefficients from input file
@@ -448,6 +481,12 @@ void Distribution::printDistGauss(Inform& os) const {
     os << "* SIGMAPX    = " << sigmaP_m[0] << " [Beta Gamma]" << endl;
     os << "* SIGMAPY    = " << sigmaP_m[1] << " [Beta Gamma]" << endl;
     os << "* SIGMAPZ    = " << sigmaP_m[2] << " [Beta Gamma]" << endl;
+    os << "* CUTOFFX    = " << cutoffR_m[0] << " [units of SIGMAX]" << endl;
+    os << "* CUTOFFY    = " << cutoffR_m[1] << " [units of SIGMAY]" << endl;
+    os << "* CUTOFFLONG = " << cutoffR_m[2] << " [units of SIGMAZ]" << endl;
+    os << "* CUTOFFPX   = " << cutoffP_m[0] << " [units of SIGMAPX]" << endl;
+    os << "* CUTOFFPY   = " << cutoffP_m[1] << " [units of SIGMAPY]" << endl;
+    os << "* CUTOFFPZ   = " << cutoffP_m[2] << " [units of SIGMAPZ]" << endl;
 }
 
 void Distribution::printDistUniform(Inform& os) const {
@@ -458,6 +497,13 @@ void Distribution::printDistUniform(Inform& os) const {
 
 void Distribution::printDistMultiVariateGauss(Inform& os) const {
     os << "* Distribution type: MULTIVARIATEGAUSS" << endl;
+    if (!getMomentsName().empty()) {
+        os << "* MOMENTS = " << getMomentsName() << "; covariance resolved per source.\n"
+           << "* Transverse SIGMA and all correlation inputs are overwritten.\n"
+           << "* SIGMAZ = " << sigmaR_m[2] << " [m], SIGMAPZ = " << sigmaP_m[2]
+           << " [p/(mc)]; population widths after cutoff compensation." << endl;
+        return;
+    }
     os << "* " << endl;
     os << "* SIGMAX     = " << sigmaR_m[0] << " [m]" << endl;
     os << "* SIGMAY     = " << sigmaR_m[1] << " [m]" << endl;
@@ -513,6 +559,10 @@ std::string Distribution::getFilename() const {
     return Attributes::getString(itsAttr[DISTRIBUTION::FNAME]);
 }
 
+std::string Distribution::getMomentsName() const {
+    return Attributes::getString(itsAttr[DISTRIBUTION::MOMENTS]);
+}
+
 void Distribution::setAttributes() {
     // Set distribution type and shape-related parameters.
     setDist();
@@ -520,11 +570,19 @@ void Distribution::setAttributes() {
     // Cache per-distribution particle count, if provided.
     // A value <= 0 means \"unspecified\" and will be handled by TrackRun/BEAM.
     const double npartDist = Attributes::getReal(itsAttr[DISTRIBUTION::NPARTDIST]);
+    if (!getMomentsName().empty()
+        && (!std::isfinite(npartDist) || npartDist <= 0 || std::floor(npartDist) != npartDist
+            || npartDist >= static_cast<double>(std::numeric_limits<size_t>::max())))
+        throw OpalException("MOMENTS", "NPARTDIST must be an explicit positive integer.");
     totalNumberParticles_m =
             npartDist > 0.0 ? static_cast<size_t>(npartDist) : static_cast<size_t>(0);
 }
 
 void Distribution::setDist() {
+    // Most distribution types are injected. Reset this state on every setup so
+    // a reused definition cannot retain an earlier emitted configuration.
+    emitting_m = false;
+
     // set distribution type
     setDistType();
 
@@ -532,7 +590,25 @@ void Distribution::setDist() {
     // validation. Initialize it from the input before dispatching to the
     // type-specific setup; otherwise non-flat-top distributions leave it
     // indeterminate.
-    emitting_m = Attributes::getBool(itsAttr[DISTRIBUTION::EMITTED]);
+    emitting_m         = Attributes::getBool(itsAttr[DISTRIBUTION::EMITTED]);
+    const auto moments = getMomentsName();
+    if (!itsAttr[DISTRIBUTION::MOMENTS].defaultUsed() && moments.empty())
+        throw OpalException("MOMENTS", "Explicit MOMENTS must not be empty.");
+    if (!moments.empty()) {
+        if ((distrTypeT_m != DistributionType::MULTIVARIATEGAUSS
+             && distrTypeT_m != DistributionType::KV)
+            || emitting_m)
+            throw OpalException(
+                    "MOMENTS", "Requires TYPE=MULTIVARIATEGAUSS or KV and EMITTED=FALSE.");
+        for (const auto attribute : {DISTRIBUTION::SIGMAZ, DISTRIBUTION::SIGMAPZ}) {
+            const double value = Attributes::getReal(itsAttr[attribute]);
+            if (itsAttr[attribute].defaultUsed() || !std::isfinite(value) || value <= 0)
+                throw OpalException(
+                        "MOMENTS", "Explicit positive finite SIGMAZ and SIGMAPZ are required.");
+        }
+    }
+    if (distrTypeT_m == DistributionType::KV && moments.empty())
+        throw OpalException("KV", "TYPE=KV requires MOMENTS naming a completed MATCH.");
 
     // set distribution parameters
     switch (distrTypeT_m) {
@@ -544,6 +620,11 @@ void Distribution::setDist() {
             break;
         case DistributionType::MULTIVARIATEGAUSS:
             setDistParametersMultiVariateGauss();
+            break;
+        case DistributionType::KV:
+            setSigmaR_m();
+            setSigmaP_m();
+            avrgpz_m = 0;
             break;
         case DistributionType::FLATTOP:
         case DistributionType::OPALFLATTOP:
@@ -569,6 +650,7 @@ void Distribution::setDistType() {
             {"UNIFORM", DistributionType::UNIFORM},
             {"GAUSS", DistributionType::GAUSS},
             {"MULTIVARIATEGAUSS", DistributionType::MULTIVARIATEGAUSS},
+            {"KV", DistributionType::KV},
             {"FLATTOP", DistributionType::FLATTOP},
             {"OPALFLATTOP", DistributionType::OPALFLATTOP},
             {"FROMFILE", DistributionType::FROMFILE},

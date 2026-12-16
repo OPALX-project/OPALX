@@ -6,6 +6,34 @@
 #include "Algorithms/Quaternion.hpp"
 
 /**
+ * @brief Value copy of a CoordinateSystemTrafo for use inside Kokkos kernels.
+ *
+ * Same convention and arithmetic as the host class: pointTo() is transformTo(), vectorTo() is
+ * rotateTo(), and the *From() functions are their inverses. Default-constructed it is the
+ * identity.
+ */
+struct RigidTransform {
+    ippl::Vector<double, 3> origin = ippl::Vector<double, 3>(0.0);
+    matrix3x3_t rotation;
+
+    KOKKOS_INLINE_FUNCTION ippl::Vector<double, 3> pointTo(const ippl::Vector<double, 3>& r) const {
+        return prod_vector(rotation, ippl::Vector<double, 3>(r - origin));
+    }
+    KOKKOS_INLINE_FUNCTION ippl::Vector<double, 3> pointFrom(
+            const ippl::Vector<double, 3>& r) const {
+        return ippl::Vector<double, 3>(prod_vector_transpose(rotation, r) + origin);
+    }
+    KOKKOS_INLINE_FUNCTION ippl::Vector<double, 3> vectorTo(
+            const ippl::Vector<double, 3>& v) const {
+        return prod_vector(rotation, v);
+    }
+    KOKKOS_INLINE_FUNCTION ippl::Vector<double, 3> vectorFrom(
+            const ippl::Vector<double, 3>& v) const {
+        return prod_vector_transpose(rotation, v);
+    }
+};
+
+/**
  * @class CoordinateSystemTrafo
  * @brief Rigid spatial transform between a parent frame and a local frame.
  *
@@ -113,6 +141,8 @@ public:
     ippl::Vector<double, 3> getOrigin() const;
     Quaternion getRotation() const;
     matrix3x3_t getRotationMatrix() const;
+    /// Kernel copy of this transform.
+    RigidTransform rigid() const { return {origin_m, rotationMatrix_m}; }
     /* ========================================================================== */
     /* =============================== Print ==================================== */
     void print(std::ostream&) const;

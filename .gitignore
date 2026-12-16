@@ -22,6 +22,7 @@ src/opal
 tests/tools/gtest
 tests/opal_unit_tests
 tests/OpalSourcePath.h
+docs/
 doc/
 doc/user_guide/opal_user_guide.bcf
 doc/user_guide/opal_user_guide.idx
@@ -42,3 +43,10 @@ build_*
 *.json
 coverage_html/
 .idea
+__pycache__/
+*.pyc
+sandbox
+
+# TPS mathematical/API source documentation is versioned.
+!src/tps/docs/
+!src/tps/docs/**

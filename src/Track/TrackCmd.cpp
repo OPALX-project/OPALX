@@ -16,15 +16,21 @@
 // along with OPAL. If not, see <https://www.gnu.org/licenses/>.
 //
 #include "Track/TrackCmd.h"
+#include <cmath>
+#include "Track/CofCmd.h"
 
 #include "AbstractObjects/BeamSequence.h"
 #include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
+#include "Beamlines/Beamline.h"
+#include "Distribution/Distribution.h"
 #include "Lines/EmissionSourceList.h"
 #include "Structure/Beam.h"
+#include "Track/MatchedSource.h"
 #include "Track/Track.h"
 #include "Track/TrackParser.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/Options.h"
 
 namespace {
     // The attributes of class TrackCmd
@@ -48,7 +54,8 @@ namespace {
                    // particles passes
         STEPSPERTURN,    // Return the timsteps per revolution period. ONLY available for OPAL-cycl.
         TIMEINTEGRATOR,  // the name of time integrator
-        MAP_ORDER,       // Truncation order of maps for ThickTracker (default: 1 (linear))
+        EKINSTOP,        // Optional SINGLEGAP reference kinetic-energy target [GeV].
+        INITIALORBIT,
         SIZE
     };
 }  // namespace
@@ -61,6 +68,8 @@ const std::map<std::string, Steppers::TimeIntegrator> TrackCmd::stringTimeIntegr
         {"MTS", Steppers::TimeIntegrator::MTS}};
 
 TrackCmd::TrackCmd() : Action(SIZE, "TRACK", "The \"TRACK\" command initiates tracking.") {
+    itsAttr[INITIALORBIT] = Attributes::makeString(
+            "INITIALORBIT", "Named COF launch for orbit-local generated distributions.");
     itsAttr[LINE] = Attributes::makeString("LINE", "Name of lattice to be tracked.");
 
     itsAttr[SOURCES] = Attributes::makeString(
@@ -98,13 +107,14 @@ TrackCmd::TrackCmd() : Action(SIZE, "TRACK", "The \"TRACK\" command initiates tr
 
     itsAttr[STEPSPERTURN] = Attributes::makeReal(
             "STEPSPERTURN", "The time steps per revolution period, only for opal-cycl.", 720);
+    itsAttr[EKINSTOP] = Attributes::makeReal(
+            "EKINSTOP", "Stop after the first complete RF kick reaching this kinetic energy [GeV].",
+            0.0);
 
     itsAttr[TIMEINTEGRATOR] = Attributes::makePredefinedString(
-            "TIMEINTEGRATOR", "Name of time integrator to be used.",
-            {"RK-4", "RK4", "LF-2", "LF2", "MTS"}, "RK4");
-
-    itsAttr[MAP_ORDER] = Attributes::makeReal(
-            "MAP_ORDER", "Truncation order of maps for ThickTracker (default: 1, i.e. linear).", 1);
+            "TIMEINTEGRATOR",
+            "Bunch integrator. LF2 uses Boris; RK4 holds one self-field per step.",
+            {"RK-4", "RK4", "LF-2", "LF2", "MTS"}, "LF2");
 
     registerOwnership(AttributeHandler::COMMAND);
     AttributeHandler::addAttributeOwner("TRACK", AttributeHandler::COMMAND, "RUN");
@@ -175,6 +185,12 @@ Steppers::TimeIntegrator TrackCmd::getTimeIntegrator() {
 }
 
 void TrackCmd::execute() {
+    if (Options::parseOnly) {
+        TrackParser parser;
+        parser.runParseOnly();
+        return;
+    }
+
     // Find BeamSequence
     BeamSequence* theLineToTrack = BeamSequence::find(Attributes::getString(itsAttr[LINE]));
 
@@ -197,6 +213,45 @@ void TrackCmd::execute() {
             throw OpalException("TrackCmd::execute", "Empty beam name in \"BEAMS\".");
         }
         beams.push_back(Beam::find(name));  // fail fast
+    }
+
+    // Resolve MOMENTS for the actual source, not while a reusable Distribution is
+    // defined. Keep a value snapshot; a later MATCH rerun must not alter this TRACK.
+    std::optional<MatchCmd::Result> matchedMoments;
+    std::string matchedMomentsName;
+    for (auto* selectedBeam : beams) {
+        if (!selectedBeam->hasEmissionSources()) continue;
+        auto* list = dynamic_cast<EmissionSourceList*>(
+                OpalData::getInstance()->find(selectedBeam->getEmissionSourceListName()));
+        if (!list) continue;  // Ordinary source lookup keeps its existing RUN validation.
+        const auto& sources = list->fetchSources();
+        for (auto* source : sources) {
+            auto* distribution = dynamic_cast<Distribution*>(
+                    OpalData::getInstance()->find(source->getDistributionName()));
+            if (!distribution || distribution->getMomentsName().empty()) continue;
+            if (beams.size() != 1 || sources.size() != 1 || matchedMoments.has_value()
+                || OpalData::getInstance()->inRestartRun()
+                || OpalData::getInstance()->hasBunchAllocated()
+                || theLineToTrack->fetchLine()->getBeamlineTopology() != BeamlineTopology::RING)
+                throw OpalException(
+                        "MOMENTS",
+                        "Requires exactly one fresh beam and source in a RING; no restart or "
+                        "populated bunch.");
+            if (!selectedBeam->getGlobalProcessNames().empty()
+                || !selectedBeam->getDaughterBeamName().empty())
+                throw OpalException(
+                        "MOMENTS", "Global processes and decay chains are unsupported.");
+            distribution->execute();
+            validateMatchedSource(*source);
+            matchedMomentsName = distribution->getMomentsName();
+            matchedMoments     = MatchCmd::findResult(matchedMomentsName);
+            if (!selectedBeam->hasExplicitEnergy())
+                throw OpalException("MOMENTS", "BEAM requires explicit energy.");
+            matchedMoments->source.launch.validateLattice(*theLineToTrack->fetchLine());
+            matchedMoments->source.launch.validate(
+                    theLineToTrack->getOpalName(), selectedBeam->getParticleName(),
+                    selectedBeam->getReference());
+        }
     }
 
     // Current tracker supports only a single beam; use the first one for now.
@@ -232,11 +287,48 @@ void TrackCmd::execute() {
     /// \todo track block needs to be removed
     /// \todo here the tracker is constructed
 
+    const double kineticStop = Attributes::getReal(itsAttr[EKINSTOP]);
+    if (!itsAttr[EKINSTOP].defaultUsed() && (!std::isfinite(kineticStop) || kineticStop <= 0))
+        throw OpalException("TrackCmd::execute", "EKINSTOP must be finite and positive [GeV].");
+    std::optional<ClosedOrbitInitialState> initialOrbit;
+    if (matchedMoments) {
+        const auto& launch = matchedMoments->source.launch;
+        if (zstart != 0 || (!itsAttr[T0].defaultUsed() && t0 != launch.time))
+            throw OpalException(
+                    "MOMENTS", "ZSTART must be zero and TRACK T0 must agree with MATCH.");
+        initialOrbit = launch;
+        t0           = launch.time;
+    }
+    if (!itsAttr[INITIALORBIT].defaultUsed()) {
+        if (beams.size() != 1 || OpalData::getInstance()->inRestartRun() || zstart != 0)
+            throw OpalException("INITIALORBIT", "Requires one beam, a fresh run and ZSTART=0.");
+        const std::string initialOrbitName = Attributes::getString(itsAttr[INITIALORBIT]);
+        const auto& initial                = CofCmd::findResult(initialOrbitName);
+        if (matchedMoments) {
+            const auto& explicitOrbit = CofCmd::findOptics(initialOrbitName);
+            const auto& selected      = matchedMoments->source;
+            if (explicitOrbit.command != selected.command
+                || explicitOrbit.generation != selected.generation)
+                throw OpalException(
+                        "MOMENTS", "INITIALORBIT must reference the COF execution used by MATCH.");
+        }
+        if (!beam->hasExplicitEnergy())
+            throw OpalException("INITIALORBIT", "BEAM must specify the same energy as COF.");
+        initial.validateLattice(*theLineToTrack->fetchLine());
+        initial.validate(
+                theLineToTrack->getOpalName(), beam->getParticleName(), beam->getReference());
+        if (!itsAttr[T0].defaultUsed() && t0 != initial.time)
+            throw OpalException("INITIALORBIT", "TRACK T0 conflicts with the COF launch time.");
+        t0           = initial.time;
+        initialOrbit = initial;
+    }
     Track::block = new Track(
             theLineToTrack, beam->getReference(), dt, maxsteps, stepsperturn, zstart, zstop,
             timeintegrator, t0, dtScInit, deltaTau, emissionSourcesList, beamNames);
-
-    Track::block->truncOrder = (int)Attributes::getReal(itsAttr[MAP_ORDER]);
+    Track::block->kineticEnergyStopGeV = kineticStop;
+    Track::block->initialOrbit         = std::move(initialOrbit);
+    Track::block->matchedMoments       = std::move(matchedMoments);
+    Track::block->matchedMomentsName   = std::move(matchedMomentsName);
 
     Track::block->parser.run();
 

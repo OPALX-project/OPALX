@@ -17,16 +17,21 @@
 // along with OPAL. If not, see <https://www.gnu.org/licenses/>.
 //
 #include "Utilities/Options.h"
+#include "BuildInfo.h"
 #include "Utilities/ExpressionRandom.h"
 
 #include <string>
 
 namespace Options {
+    bool parseOnly  = false;
+    bool syntaxOnly = false;
+
     // The global program options.
     bool echo = false;
 
-    bool info     = true;
-    int infoLevel = 1;
+    bool info           = true;
+    int infoLevel       = 1;
+    int fft2d5BatchSize = 0;
 
     bool mtrace = false;
 
@@ -37,6 +42,8 @@ namespace Options {
     int seed = 123456789;
 
     int psDumpFreq = 10;
+
+    int c0PsDumpFreq = -1;
 
     int statDumpFreq = 10;
 
@@ -90,6 +97,11 @@ namespace Options {
 
     bool enableVTK = true;
 
+    bool enableLinearTransferMaps              = false;
+    unsigned linearTransferMapRichardsonLevels = 0;
+    std::array<double, 6> linearTransferMapSteps{1.e-3, 1.e-3, 1.e-3, 1.e-3, 1.e-3, 1.e-3};
+    std::string linearTransferMapIntegrator = "BORIS";
+
     bool asciidump = false;
 
     double boundpDestroy = 10;
@@ -102,7 +114,7 @@ namespace Options {
 
     bool writeBendTrajectories = false;
 
-    int version = 10000;
+    int version = (buildinfo::version_major * 100 + buildinfo::version_minor) * 100;
 
     bool memoryDump = false;
 
@@ -117,5 +129,7 @@ namespace Options {
     bool aggressiveStateSync = false;
 
     double loadBalancingThreshold = 0.05;  // Default threshold for triggering load balancing
+
+    double loadBalancingPairWeight = 0.0;
 
 }  // namespace Options

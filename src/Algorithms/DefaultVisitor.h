@@ -51,11 +51,23 @@ public:
     /// Apply the algorithm to a constant E-field cavity element.
     void visitConstantEFieldCavity(const ConstantEFieldCavity&) override;
 
+    /// Apply the algorithm to a box absorber.
+    void visitBox(const Box&) override;
+
     /// Apply the algorithm to a collimator.
     void visitCollimator(const Collimator&) override;
 
     /// Apply the algorithm to a drift space.
     void visitDrift(const Drift&) override;
+    void visitFieldmapElement(const FieldmapElement&) override;
+
+    /// Apply the algorithm to a beam-beam interaction element.
+    void visitBeamBeam(const BeamBeam&) override;
+
+    /// Apply the algorithm to a drift space.
+    void visitEnge(const endfieldmodel::Enge&) override;
+    void visitAsymmetricEnge(const endfieldmodel::AsymmetricEnge&) override;
+    void visitTanh(const endfieldmodel::Tanh&) override;
 
     /// Apply the algorithm to a laser.
     void visitLaser(const Laser&) override;

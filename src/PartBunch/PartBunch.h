@@ -1,38 +1,32 @@
 /**
  * @file PartBunch.h
- * @brief Template PIC bunch: IPPL PicManager, shared field mesh/solver, and multiple particle
- * containers.
+ * @brief Particle bunch state and multiple particle containers.
  */
 
 #ifndef PARTBUNCH_H
 #define PARTBUNCH_H
 
+#include <cstdint>
 #include <memory>
+#include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "Algorithms/CoordinateSystemTrafo.h"
-#include "Algorithms/Matrix.h"
 #include "Algorithms/PartData.h"
 #include "Attributes/Attributes.h"
-#include "BCHandler.hpp"
-#include "Manager/BaseManager.h"
-#include "Manager/PicManager.h"
-#include "PartBunch/Binning/AdaptBins.h"
+#include "Moments/BeamMoments.h"
 #include "PartBunch/BunchStateHandler.h"
-#include "PartBunch/FieldContainer.hpp"
-#include "PartBunch/FieldSolver.hpp"
-#include "PartBunch/LoadBalancer.hpp"
+#include "PartBunch/CartesianDomain.h"
+#include "PartBunch/CartesianDomainConfig.h"
 #include "PartBunch/ParticleContainer.hpp"
 #include "Physics/Physics.h"
 #include "Random/Distribution.h"
 #include "Random/InverseTransformSampling.h"
 #include "Random/NormalDistribution.h"
 #include "Random/Randn.h"
-#include "Structure/FieldSolverCmd.h"
 #include "Utilities/OpalException.h"
 
-class DataSink;  ///< Forward declaration; full definition only required in the .cpp translation
-                 ///< unit.
 class Beam;
 
 extern Inform* gmsg;
@@ -40,33 +34,20 @@ extern Inform* gmsg;
 using view_type = typename ippl::detail::ViewType<ippl::Vector<double, 3>, 1>::view_type;
 
 /**
- * @brief OPAL particle bunch: field container, solver, load balancer, and one or more beams.
+ * @brief OPAL particle bunch with one or more particle containers.
  *
  * @tparam T   Floating-point type for positions/fields (typically double).
  * @tparam Dim Spatial dimension (3 for OPALX).
  */
 template <typename T, unsigned Dim>
-class BinnedFieldSolver;
-
-template <typename T, unsigned Dim>
-class PartBunch
-    : public ippl::PicManager<
-              T, Dim, ParticleContainer<T, Dim>, FieldContainer<T, Dim>, LoadBalancer<T, Dim>> {
+class PartBunch {
 public:
     using ParticleContainer_t = ParticleContainer<T, Dim>;
-    using FieldContainer_t    = FieldContainer<T, Dim>;
-    using BinnedFieldSolver_t = BinnedFieldSolver<T, Dim>;
-    using LoadBalancer_t      = LoadBalancer<T, Dim>;
+    using CartesianDomain_t   = opalx::spacecharge::CartesianDomain<T, Dim>;
+    using binIndex_t          = typename ParticleContainer_t::bin_index_type;
     using Base                = ippl::ParticleBase<
                            ippl::ParticleSpatialLayout<T, Dim, ippl::UniformCartesian<T, Dim>>,
                            Kokkos::DefaultExecutionSpace::memory_space>;
-
-    using CoordinateSelector_t = typename ParticleBinning::CoordinateSelector<ParticleContainer_t>;
-    using GammaSelector_t      = typename ParticleBinning::GammaSelector<ParticleContainer_t>;
-    using AdaptBins_t          = typename ParticleBinning::AdaptBinsBase<ParticleContainer_t>;
-    using binIndex_t           = typename ParticleContainer_t::bin_index_type;
-
-    using BCHandler_t = BCHandler<Dim>;
 
 public:
     // --- Shared state (all containers / mesh) ---
@@ -74,15 +55,9 @@ public:
     double dt_m;                       ///< Global time step @f$\Delta t@f$ (s).
     int it_m;                          ///< Iteration counter (legacy / diagnostics).
     std::string integration_method_m;  ///< Integrator name (e.g. leapfrog).
-    std::string solver_m;              ///< Field solver type string from input.
     Vector_t<int, Dim> nr_m;           ///< Mesh cell count per dimension.
-    int nrZBase_m = 0;  ///< Base z grid count before any image-charge doubling; used to reset nr_m.
-    Vector_t<double, Dim> origin_m;  ///< Mesh origin (lab coordinates).
-    Vector_t<double, Dim> rmin_m;  ///< Current bunch spatial minimum (from primary container stats;
-                                   ///< see calcBeamParameters).
-    Vector_t<double, Dim>
-            rmax_m;              ///< Current bunch spatial maximum (from primary container stats).
-    Vector_t<double, Dim> hr_m;  ///< Mesh spacing (m).
+    Vector_t<double, Dim> origin_m;    ///< Mesh origin (lab coordinates).
+    Vector_t<double, Dim> hr_m;        ///< Mesh spacing (m).
 
     double lbt_m;                    ///< Load-balancer timescale parameter.
     ippl::NDIndex<Dim> domain_m;     ///< Global mesh index extent per dimension.
@@ -91,7 +66,11 @@ public:
 private:
     std::vector<bool> pcActive_m;   ///< Per-container: participate in this track segment.
     std::vector<bool> pcAtSStop_m;  ///< Per-container: frozen at current s-stop until next segment.
-    std::vector<std::string> particleNames_m;  ///< Per-container beam particle names.
+    std::vector<bool> independentOrbitThreader_m;  ///< Per-container reference-map ownership.
+    std::vector<std::string> particleNames_m;      ///< Per-container beam particle names.
+    /// Per-container index of the container whose reference particle it uses: its own index,
+    /// or for a decay daughter container the first container of its decay chain.
+    std::vector<size_t> pcRoot_m;
 
     std::vector<double> qi_m;  ///< Charge per macroparticle [C], one entry per container.
     std::vector<double> mi_m;  ///< Mass per macroparticle [GeV], one entry per container.
@@ -99,12 +78,15 @@ private:
     const PartData* reference_m = nullptr;  ///< Reference particle data (set by TrackRun::execute).
 
     std::shared_ptr<BunchStateHandler>
-            bunchState_m;  ///< Bunch state: unitless flag, repartition flag, etc.
+            bunchState_m;  ///< Shared per-container coordinate state and fixed bounds.
 
-    std::shared_ptr<BCHandler_t> bcHandler_m;  ///< Field boundary conditions.
-    std::shared_ptr<AdaptBins_t> bins_m;       ///< Adaptive velocity/gamma binning (optional).
-    FieldSolverCmd* OPALFieldSolver_m;         ///< Borrowed parsed FIELD_SOLVER command.
-    DataSink* dataSink_m;                      ///< Borrowed diagnostics and dump output sink.
+    std::unique_ptr<CartesianDomain_t>
+            cartesianDomain_m;  ///< Outlives every particle layout that borrows it.
+    std::shared_ptr<ParticleContainer_t> pcontainer_m;
+    std::vector<std::shared_ptr<ParticleContainer_t>> pcontainers_m;
+
+    double boundingBoxIncreasePercent_m;
+    std::string initialFieldLayout_m;
 
     double t_m;  ///< Current simulation time (s).
 
@@ -117,7 +99,7 @@ private:
 
 public:
     /**
-     * @brief Construct a multi-beam bunch: mesh, solver, containers, and capacity.
+     * @brief Construct a multi-beam bunch and its initial Cartesian particle layout.
      *
      * @param qi                     Macrocharge per container (C).
      * @param mi                     Macromass per container (GeV/c²).
@@ -125,106 +107,12 @@ public:
      * @param totalParticlesPerBeam  Target macroparticle count per beam (for local allocation).
      * @param lbt                    Load-balancer timescale.
      * @param integration_method     Integrator label (e.g. leapfrog).
-     * @param OPALFieldSolver        Borrowed field solver command (mesh, BCs, optional binning).
-     * @param dataSink               Borrowed non-null diagnostics output sink.
+     * @param domainConfig           Immutable Cartesian domain and particle-layout setup.
      */
     PartBunch(
             std::vector<double> qi, std::vector<double> mi, const std::vector<Beam*>& beams,
             std::vector<size_t> totalParticlesPerBeam, double lbt, std::string integration_method,
-            FieldSolverCmd* OPALFieldSolver, DataSink* dataSink);
-
-    /**
-     * @brief Refresh mesh from particle extents, update layouts, and recompute moments.
-     *
-     * @par Typical call sites
-     * - @c Track/TrackRun.cpp (initial layout)\n
-     * - @c PartBunch.cpp (space-charge path; review if still appropriate)\n
-     * - @c ParallelTracker.cpp (after position push / frame changes)
-     */
-    void bunchUpdate();
-
-    /**
-     * @brief Computes the spatial bounds for the field solver based on the current particle
-     * distribution.
-     *
-     * Determines the minimum and maximum coordinates (`lower`, `upper`) in each dimension that
-     * encompass all particles in the current container. Adjusts these bounds if image-charge
-     * boundary conditions are enabled to ensure the domain includes both the real and mirrored
-     * charge distributions. Guarantees a minimal span (e.g., 1e-6) in each dimension for validity
-     * and applies an additional extension based on the field solver's box increment percentage.
-     *
-     * @param[out] lower The lowest coordinate per dimension after considering all particles and any
-     *                   boundary extensions.
-     * @param[out] upper The highest coordinate per dimension after considering all particles and
-     * any boundary extensions.
-     */
-    void computeBoundsForFieldSolve(Vector_t<double, Dim>& lower, Vector_t<double, Dim>& upper);
-
-    /**
-     * @brief Updates the mesh/grid and internal data structures to match the given spatial bounds.
-     *
-     * Sets the mesh spacing and origin for the field container based on the difference between
-     * `lower` and `upper`, updates references to domain boundaries, and applies these updates to
-     * the underlying mesh and field layout. Triggers a reevaluation of particle container layouts
-     * to ensure the grid matches the computed domain.
-     *
-     * @param[in] lower The minimum coordinates (origin) for the domain in all dimensions.
-     * @param[in] upper The maximum coordinates for the domain in all dimensions.
-     */
-    void applyGridUpdate(const Vector_t<double, Dim>& lower, const Vector_t<double, Dim>& upper);
-
-    /**
-     * @brief Enable or disable old-OPAL emitting-beam longitudinal mesh stretching.
-     *
-     * Thin wrapper around @c BunchStateHandler::setEmissionMeshProgress. The stretch is used only
-     * for @c bunchUpdate calls where @c active is true.
-     *
-     * @param active Whether the emitting-beam mesh stretch is active.
-     * @param emittedFraction Fraction of the source inventory already emitted.
-     */
-    void setEmissionMeshProgress(bool active, double emittedFraction);
-
-    /**
-     * @brief Reinitialize the z dimension of the field grid to `nrZ` cells.
-     *
-     * Rebuilds the FieldLayout, refreshes all OPALX-owned fields and accumulation buffers, and
-     * refreshes layout-dependent IPPL solver scratch to match the new z extent. A no-op if `nrZ`
-     * equals the current z cell count. Called from `bunchUpdate` to double the z resolution while
-     * image charges are active.
-     *
-     * @param nrZ Target number of z grid cells.
-     */
-    void reinitializeGridZ(int nrZ);
-
-    /**
-     * @brief Set the image-charge configuration for the field solver.
-     *
-     * @param enabled Enable image-charge scatter mirror when true.
-     * @param zPlane Mirror plane position in z [m].
-     */
-    void setImageChargeConfiguration(bool enabled, double zPlane);
-
-    /**
-     * @brief Set the shifted Green's function Dirichlet-correction configuration.
-     *
-     * Alternative to @c setImageChargeConfiguration. Mutually exclusive with it.
-     * Requires the OPEN field solver (checked at runtime in the correction pass).
-     *
-     * @param enabled Enable the shifted-Green's-function correction when true.
-     * @param zPlane  Dirichlet plane position in z [m].
-     */
-    void setShiftedGreensConfiguration(bool enabled, double zPlane);
-
-    /**
-     * @brief Configure diagnostic dump frequency for the ZEROFACE plane potential.
-     *
-     * @param frequency Dump every n-th global timestep. `0` disables dumping.
-     */
-    void setZeroFacePlaneDumpFrequency(int frequency);
-
-    /// @brief Set the maximum number of timesteps for which image charges are active (0 =
-    /// unlimited).
-    void setZerofaceMaxSteps(int maxSteps);
+            opalx::spacecharge::CartesianDomainConfig<T, Dim> domainConfig);
 
     /**
      * @brief Sum of @c getTotalNum() over all particle containers.
@@ -239,21 +127,6 @@ public:
         return total;
     }
 
-    /// @brief Build field solver and load balancer from @c OPALFieldSolver_m.
-    void setSolver();
-
-    /// @brief Create adaptive bins from the binning command (VELOCITYZ / GAMMAZ).
-    void setBins();
-
-    /// @brief Warm-up: zero rho and run the field solver once (skip full dumps).
-    void pre_run() override;
-
-    /**
-     * @brief Validate BC handler, solver wiring, field pointers, and layout extents.
-     * @throw OpalException if initialization is inconsistent.
-     */
-    void performBunchSanityChecks() const;
-
     /// @brief At segment start: active if container is non-empty; inactive if empty.
     void resetPcActive();
 
@@ -261,10 +134,22 @@ public:
     /// @return Whether container @p i participates in the current segment.
     bool isPcActive(size_t i) const { return i < pcActive_m.size() && pcActive_m[i]; }
 
+    /// @return Whether container @p i constructs an independent reference-orbit threader.
+    bool usesIndependentOrbitThreader(size_t i) const {
+        return i < independentOrbitThreader_m.size() && independentOrbitThreader_m[i];
+    }
+
     /// @brief Force container @p i active (e.g. for containers with pending emission).
     void setPcActive(size_t i) {
         if (i < pcActive_m.size()) {
             pcActive_m[i] = true;
+        }
+    }
+
+    /// @brief Force particle container @p i inactive.
+    void setPcInactive(size_t i) {
+        if (i < pcActive_m.size()) {
+            pcActive_m[i] = false;
         }
     }
 
@@ -278,6 +163,37 @@ public:
     /// @brief After emission: reactivate non-empty containers not marked at s-stop.
     void refreshPcActiveAfterEmit();
 
+    /// @brief Make container @p i use the reference particle of container @p root.
+    void setPcRoot(size_t i, size_t root) {
+        if (i < pcRoot_m.size() && root < pcRoot_m.size()) {
+            pcRoot_m[i] = root;
+        }
+    }
+
+    /// @param i Container index.
+    /// @return Index of the container whose reference particle container @p i uses.
+    size_t getPcRoot(size_t i) const { return i < pcRoot_m.size() ? pcRoot_m[i] : i; }
+
+    /// @param i Container index.
+    /// @return Whether container @p i is a decay daughter container that uses another
+    ///   container's reference particle, frame, path length and orbit.
+    bool isFollower(size_t i) const { return getPcRoot(i) != i; }
+
+    /// @param i Container index.
+    /// @return Whether the reference particle of container @p i must be advanced: it is
+    ///   active, or a container that uses its reference particle is active.
+    bool referenceMoves(size_t i) const {
+        if (isPcActive(i)) {
+            return true;
+        }
+        for (size_t f = 0; f < pcRoot_m.size(); ++f) {
+            if (f != i && pcRoot_m[f] == i && isPcActive(f)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// @return True if any container is active.
     bool anyPcActive() const {
         for (bool a : pcActive_m) {
@@ -288,80 +204,30 @@ public:
         return false;
     }
 
-    /// @brief PicManager hook; throws (tracking does not use this path).
-    void advance() override {
-        throw OpalException(
-                "PartBunch::advance",
-                "Not used: just exists because ippl::PicManager wants it that way.");
-    }
-
-    /// @brief PicManager hook; throws (scatter handled elsewhere).
-    void par2grid() override {
-        throw OpalException(
-                "PartBunch::par2grid",
-                "Not used: just exists because ippl::PicManager wants it that way.");
-    }
-
-    /// @brief PicManager hook; throws (gather handled elsewhere).
-    void grid2par() override {
-        throw OpalException(
-                "PartBunch::grid2par",
-                "Not used: just exists because ippl::PicManager wants it that way.");
-    }
-
-    /// @brief Scratch E field used by the binned solver path.
-    std::shared_ptr<VField_t<T, Dim>> getTempEField() {
-        return this->fcontainer_m ? this->fcontainer_m->getTempEField() : nullptr;
-    }
-
-    /// @param Etmp Scratch E field matching the mesh layout.
-    void setTempEField(std::shared_ptr<VField_t<T, Dim>> Etmp) {
-        if (!this->fcontainer_m) {
-            throw OpalException("PartBunch::setTempEField", "FieldContainer is not initialized.");
-        }
-        this->fcontainer_m->setTempEField(Etmp);
-    }
-
-    /// @brief Scratch B field used by the binned solver path.
-    std::shared_ptr<VField_t<T, Dim>> getTempBField() {
-        return this->fcontainer_m ? this->fcontainer_m->getTempBField() : nullptr;
-    }
-
-    /// @param Btmp Scratch B field matching the mesh layout.
-    void setTempBField(std::shared_ptr<VField_t<T, Dim>> Btmp) {
-        if (!this->fcontainer_m) {
-            throw OpalException("PartBunch::setTempBField", "FieldContainer is not initialized.");
-        }
-        this->fcontainer_m->setTempBField(Btmp);
-    }
-
-    /// @brief Non-const access to adaptive binning state.
-    std::shared_ptr<AdaptBins_t> getBins() { return bins_m; }
-
-    /// @brief Const access to adaptive binning state.
-    std::shared_ptr<AdaptBins_t> getBins() const { return bins_m; }
-
-    /// @param bins Adaptive binning object (or nullptr to clear).
-    void setBins(std::shared_ptr<AdaptBins_t> bins) { bins_m = bins; }
-
-    /// @param bcHandler Boundary-condition handler for the mesh.
-    void setBCHandler(std::shared_ptr<BCHandler_t> bcHandler) { bcHandler_m = bcHandler; }
-
-    /// @brief Current boundary-condition handler.
-    std::shared_ptr<BCHandler_t> getBCHandler() const { return bcHandler_m; }
-
-    DataSink* getDataSink() const { return dataSink_m; }
-
     std::shared_ptr<BunchStateHandler> getBunchStateHandler() { return bunchState_m; }
     std::shared_ptr<const BunchStateHandler> getBunchStateHandler() const { return bunchState_m; }
 
-    void updateMoments() { this->pcontainer_m->updateMoments(); }
+    /** @brief Domain whose mesh and layout back every particle container in this bunch. */
+    [[nodiscard]] CartesianDomain_t& cartesianDomain() { return *cartesianDomain_m; }
+    [[nodiscard]] const CartesianDomain_t& cartesianDomain() const { return *cartesianDomain_m; }
 
-    /**
-     * @brief Update moments and set @c rmin_m / @c rmax_m from the primary (first) container.
-     * @note Space-charge and mesh updates currently use container 0 only.
-     */
-    void calcBeamParameters();
+    [[nodiscard]] std::shared_ptr<ParticleContainer_t> getParticleContainer() const {
+        return pcontainer_m;
+    }
+
+    [[nodiscard]] std::shared_ptr<ParticleContainer_t> getParticleContainer(size_t index) const {
+        if (index >= pcontainers_m.size()) {
+            throw std::out_of_range("PartBunch::getParticleContainer: index out of range");
+        }
+        return pcontainers_m[index];
+    }
+
+    [[nodiscard]] const std::vector<std::shared_ptr<ParticleContainer_t>>& getParticleContainers()
+            const {
+        return pcontainers_m;
+    }
+
+    [[nodiscard]] size_t getNumParticleContainers() const { return pcontainers_m.size(); }
 
     /**
      * @brief Set the per-particle charge for each particle container.
@@ -507,22 +373,10 @@ public:
         return mass;
     }
 
-    double getdE() {
-        return this->pcontainer_m->getStdKineticEnergy();  // Unit: MeV
-    }
-
     const PartData* getReference() const { return reference_m; }
 
     /// Set inside TrackRun::execute
-    void setReference(const PartData* ref) {
-        reference_m = ref;
-        if (reference_m && this->pcontainer_m) {
-            // Ensure mean/std kinetic energy in DistributionMoments are computed using reference
-            // mass. PartData mass is stored in eV; DistributionMoments expects GeV for its energy
-            // computation.
-            this->pcontainer_m->setEnergyReferenceMass(reference_m->getM() * Units::eV2GeV, true);
-        }
-    }
+    void setReference(const PartData* ref) { reference_m = ref; }
 
     void gatherLoadBalanceStatistics();
 
@@ -551,66 +405,15 @@ public:
     }
 
     /**
-     * @brief Compute the bunch self-fields (binned when available).
-     *
-     * The actual implementation lives in the solver object (see `BinnedFieldSolver`).
-     * `ParallelTracker` only orchestrates reference/beam-frame transforms and calls
-     * this delegator once per step.
+     * @brief Human-readable dump of each container to @p os.
+     * @param moments One snapshot per container holding at least printedMoments.
      */
-    void computeSelfFields();
+    Inform& print(Inform& os, std::span<const opalx::moments::BeamMoments> moments);
 
-    /**
-     * @brief Write bin edges/counts to the data sink when configured.
-     * @param preMerge True if called before a bin-merge step.
-     */
-    void dumpBinConfig(bool preMerge);
-
-    /// @brief Human-readable dump of each container to @p os.
-    /// @param os Output stream wrapper.
-    /// @return Reference to @p os.
-    Inform& print(Inform& os);
-
-    /// @return True if a field solver instance is installed.
-    bool hasFieldSolver() const { return this->fsolver_m != nullptr; }
-
-    /**
-     * @brief Non-const pointer to the concrete BinnedFieldSolver.
-     * @note Definition in PartBunch.cpp; requires complete BinnedFieldSolver type.
-     */
-    BinnedFieldSolver_t* getFieldSolver();
-
-    /// @brief Const overload of getFieldSolver().
-    const BinnedFieldSolver_t* getFieldSolver() const;
-
-    /// @brief Backend type string (e.g. FFT, OPEN, CG, NONE).
-    std::string getFieldSolverType();
-
-    /// @return True if adaptive binning is configured.
-    bool hasBinning() const { return this->bins_m != nullptr; }
-
-    /**
-     * @brief Effective bin count for diagnostics (1 if binning inactive or still at max bins).
-     */
-    int getCurrentNBins() const {
-        if (!hasBinning()) {
-            return 1;
-        }
-
-        int ret_bins = static_cast<int>(bins_m->getCurrentBinCount());
-        // If the number of bins is the same as the maximum number of bins, we haven't merged bins
-        // yet (likely because the simulation is too empty)
-        if (ret_bins == this->getBins()->getMaxBinCount()) {
-            Inform m("PartBunch::getCurrentNBins");
-            m << level4
-              << "WARNING: Number of bins is the same as the maximum number of bins, we haven't "
-                 "merged bins yet (likely because the simulation is too empty). Returning 1. If "
-                 "that is not the case, check e.g. binning parameters."
-              << endl;
-            return 1;
-        } else {
-            return ret_bins;
-        }
-    }
+    /// Moment groups print() reads.
+    static constexpr opalx::moments::Request printedMoments =
+            opalx::moments::Moment::Bounds | opalx::moments::Moment::MeanPosition
+            | opalx::moments::Moment::MeanMomentum | opalx::moments::Moment::Spread;
 
     /// @brief Compatibility stub; logs and returns 0.
     double calcMeanPhi() {
@@ -645,16 +448,6 @@ public:
         return Vector_t<double, Dim>(0.0);
     }
 
-    /**
-     * @brief Copy cached bunch extent (@c rmin_m, @c rmax_m) from calcBeamParameters.
-     * @param[out] rmin Lower corner.
-     * @param[out] rmax Upper corner.
-     */
-    void get_bounds(Vector_t<double, Dim>& rmin, Vector_t<double, Dim>& rmax) {
-        rmin = rmin_m;
-        rmax = rmax_m;
-    }
-
     /// @brief Set the global time step.
     void setdT(double dt) { dt_m = dt; }
 
@@ -670,19 +463,6 @@ public:
     /// @brief Get the current simulation time.
     double getT() const { return t_m; }
 
-    /// @brief Cached minimum extent (@c rmin_m); prefer per-container min/max for multi-beam
-    /// detail.
-    Vector_t<double, Dim> get_origin() const { return rmin_m; }
-    /// @brief Cached maximum extent (@c rmax_m).
-    Vector_t<double, Dim> get_maxExtent() const { return rmax_m; }
-
-    /// @brief Stub; logs and returns zero vector.
-    Vector_t<double, Dim> get_halo() const {
-        *gmsg << "not implemented:: file: " << __FILE__ << " line: " << __LINE__
-              << " function: " << __func__ << endl;
-        return Vector_t<double, Dim>(0.0);
-    }
-
     /// @brief Get mesh spacing
     Vector_t<double, Dim> get_hr() const { return hr_m; }
 
@@ -694,9 +474,6 @@ public:
 
     /// @brief Increment @c globalTrackStep_m by one.
     void incTrackSteps() { globalTrackStep_m++; }
-
-    /// @brief ORB/binary repartition when the load balancer requests it (primary container).
-    void do_binaryRepart();
 
     /// @brief Legacy RMS density field (may be unused).
     double get_rmsDensity() const { return rmsDensity_m; }

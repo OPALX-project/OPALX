@@ -18,11 +18,14 @@
  * along with OPAL. If not, see https://www.gnu.org/licenses/.
  */
 #include "Algorithms/ParallelTracker.h"
+#include "AbsBeamline/ScalingFFAMagnet.h"
+#include "AbsBeamline/VariableRFCavity.h"
 
 #include <algorithm>
 #include <array>
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -32,8 +35,14 @@
 #include <string>
 #include <vector>
 
+#include "Algorithms/BorisMidpoint.h"
+#include "Algorithms/DirectedTurnCounter.h"
+#include "Algorithms/ExperimentalBoundarySample.h"
 #include "Algorithms/Matrix.h"
+#include "Algorithms/PassiveRingProbe.h"
+#include "Algorithms/TrackReferenceStep.h"
 #include "BasicActions/DumpEMFields.h"
+#include "Structure/MeshGenerator.h"
 
 #include "AbstractObjects/OpalData.h"
 #include "Algorithms/CavityAutophaser.h"
@@ -43,25 +52,98 @@
 #include "Beamlines/Beamline.h"
 #include "Beamlines/FlaggedBeamline.h"
 #include "Distribution/Distribution.h"
-#include "PartBunch/BinnedFieldSolver.h"
 #include "Physics/Units.h"
 
 #include "Processes/GlobalProcesses/GlobalProcess.h"
 
+#include "SpaceCharge/SpaceChargeSolver.h"
+
 #include "Structure/BoundaryGeometry.h"
 #include "Structure/BoundingBox.h"
 #include "Structure/CheckpointFile.h"
+#include "Utilities/DiagnosticOutput.h"
+#include "Utilities/ExternalFieldTiming.h"
+#include "Utilities/FieldEvaluationTime.h"
 #include "Utilities/LogicalError.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utilities/Timer.h"
+#include "Utilities/TrackingTiming.h"
 #include "Utilities/Util.h"
-#include "ValueDefinitions/RealVariable.h"
 
 #include "AbsBeamline/PluginElement.h"
 #include "AbsBeamline/VerticalFFAMagnet.h"
 
 extern Inform* gmsg;
+
+using opalx::moments::Moment;
+
+namespace {
+    /// Project the bunch-frame box onto the local z axis [m], padding for boundary roundoff.
+    std::pair<double, double> longitudinalBounds(
+            const CoordinateSystemTrafo& toLocal, const Vector_t<double, 3>& minimum,
+            const Vector_t<double, 3>& maximum) {
+        const auto rotation = toLocal.getRotationMatrix();
+        const auto origin   = toLocal.getOrigin();
+        // A rigid transform is affine, so its local z extrema are at opposite corners.
+        Vector_t<double, 3> lower, upper;
+        double scale = 1.0;
+        for (unsigned dim = 0; dim < 3; ++dim) {
+            const bool forward = rotation(2, dim) >= 0.0;
+            lower(dim)         = forward ? minimum(dim) : maximum(dim);
+            upper(dim)         = forward ? maximum(dim) : minimum(dim);
+            scale              = std::max(
+                    {scale, std::abs(minimum(dim)), std::abs(maximum(dim)), std::abs(origin(dim))});
+        }
+        const double margin = 64 * std::numeric_limits<double>::epsilon() * scale;
+        return {toLocal.transformTo(lower)(2) - margin, toLocal.transformTo(upper)(2) + margin};
+    }
+
+    /// Conservative overlap with a field's longitudinal support at one stage. Element
+    /// kernels enforce the exact support, including any transverse aperture.
+    bool fieldMayIntersect(
+            const ElementBase& element, const CoordinateSystemTrafo& toLocal,
+            const Vector_t<double, 3>& minimum, const Vector_t<double, 3>& maximum) {
+        if (element.getType() == ElementType::CYCLOTRONSECTOR)
+            return device_external::cyclotronSectorMayIntersect(
+                    element.getGeometry(), toLocal, minimum, maximum);
+
+        const auto [zMin, zMax] = longitudinalBounds(toLocal, minimum, maximum);
+        if (const auto* ffa = dynamic_cast<const ScalingFFAMagnet*>(&element)) {
+            // The FFA acceptance is cylindrical. Its maximum radius also bounds |local z|.
+            const double radius = ffa->getConfig().rMax_m;
+            return zMax >= -radius && zMin <= radius;
+        }
+        double begin = 0.0, end = 0.0;
+        element.getFieldExtent(begin, end);
+        const auto& geometry = element.getGeometry();
+        if (std::abs(geometry.getCurvature()) <= 1.0e-15) return zMax >= begin && zMin <= end;
+
+        // Sector field extents are in arc length, not entrance-frame z. Bound the
+        // upstream fringe, arc body and downstream fringe by their tangent planes.
+        const double length = geometry.getElementLength();
+        const auto [exitMin, exitMax] =
+                longitudinalBounds(geometry.getEdgeToEnd() * toLocal, minimum, maximum);
+        const bool entrance = begin <= 0.0 && zMax >= begin && zMin <= 0.0;
+        const bool body     = end >= 0.0 && zMax >= 0.0 && exitMin <= 0.0;
+        const bool exit = end >= length && zMax >= 0.0 && exitMax >= 0.0 && exitMin <= end - length;
+        return entrance || body || exit;
+    }
+
+    std::string getRingProgressString(double pathLength, double circumference) {
+        const double completedTurns = std::floor(pathLength / circumference);
+        double pathInTurn           = std::fmod(pathLength, circumference);
+        if (pathInTurn < 0.0) {
+            pathInTurn += circumference;
+        }
+        const double angleDegrees = 360.0 * pathInTurn / circumference;
+
+        std::ostringstream progress;
+        progress << "Turn " << static_cast<long long>(completedTurns) + 1
+                 << ", angle=" << std::fixed << std::setprecision(3) << angleDegrees << " [deg]";
+        return progress.str();
+    }
+}  // namespace
 
 // --- Constructors ---
 
@@ -71,11 +153,14 @@ extern Inform* gmsg;
 ParallelTracker::ParallelTracker(const Beamline& beamline, bool revBeam)
     : Tracker(beamline, revBeam, false),
       itsDataSink_m(),
+      spaceChargeSolver_m(nullptr),
+      dirichletPlane_m(),
+      spaceChargeContainerActivity_m(),
       itsOpalBeamline_m(beamline.getOrigin3D(), beamline.getInitialDirection()),
       globalEOL_m(false),
       sStart_m(0.0),
+      ringPeriod_m(0.0),
       dtCurrentTrack_m(0.0),
-      repartFreq_m(0),
       restarting_m(false),
       restartGlobalStep_m(0),
       restartDt_m(0.0),
@@ -84,26 +169,32 @@ ParallelTracker::ParallelTracker(const Beamline& beamline, bool revBeam)
       timeIntegrationTimer2_m(IpplTimings::getTimer("TIntegration2")),
       fieldEvaluationTimer_m(IpplTimings::getTimer("External field eval")),
       PluginElemTimer_m(IpplTimings::getTimer("PluginElements")),
-      BinRepartTimer_m(IpplTimings::getTimer("Binaryrepart")),
-      OrbThreader_m(IpplTimings::getTimer("OrbThreader")) {}
+      OrbThreader_m(IpplTimings::getTimer("OrbThreader")) {
+    external_field_timing::initialize();
+}
 
 /**
  * @brief Construct tracker with bunch, data sink, z-segments, and optional emitters.
  */
 ParallelTracker::ParallelTracker(
-        const Beamline& beamline, PartBunch_t& bunch, DataSink* ds, bool revBeam,
+        const Beamline& beamline, PartBunch_t& bunch,
+        opalx::spacecharge::SpaceChargeSolver& spaceChargeSolver,
+        opalx::spacecharge::DirichletPlaneConfig dirichletPlane, DataSink* ds, bool revBeam,
         const std::vector<unsigned long long>& maxSteps, double sStart,
         const std::vector<double>& sStop, const std::vector<double>& dt,
         const std::vector<std::vector<std::shared_ptr<SamplingBase>>>& emittingSamplers,
         bool restarting, unsigned long long restartGlobalStep, double restartDt,
-        StepSizeConfig::ResumePosition restartPosition)
+        StepSizeConfig::ResumePosition restartPosition, double ringPeriod)
     : Tracker(beamline, bunch, revBeam, false),
       itsDataSink_m(ds),
+      spaceChargeSolver_m(&spaceChargeSolver),
+      dirichletPlane_m(std::move(dirichletPlane)),
+      spaceChargeContainerActivity_m(),
       itsOpalBeamline_m(beamline.getOrigin3D(), beamline.getInitialDirection()),
       globalEOL_m(false),
       sStart_m(sStart),
+      ringPeriod_m(ringPeriod),
       dtCurrentTrack_m(0.0),
-      repartFreq_m(0),
       emittingSamplers_m(emittingSamplers),
       restarting_m(restarting),
       restartGlobalStep_m(restartGlobalStep),
@@ -112,20 +203,33 @@ ParallelTracker::ParallelTracker(
       timeIntegrationTimer1_m(IpplTimings::getTimer("TIntegration1")),
       timeIntegrationTimer2_m(IpplTimings::getTimer("TIntegration2")),
       fieldEvaluationTimer_m(IpplTimings::getTimer("External field eval")),
-      BinRepartTimer_m(IpplTimings::getTimer("Binaryrepart")),
       OrbThreader_m(IpplTimings::getTimer("OrbThreader")) {
+    external_field_timing::initialize();
     for (unsigned int i = 0; i < sStop.size(); ++i) {
         stepSizes_m.push_back(dt[i], sStop[i], maxSteps[i]);
     }
 
     stepSizes_m.sortAscendingSStop();
     stepSizes_m.resetIterator();
+    initializeSpaceChargeContainerActivity();
 }
 
 /**
  * @copybrief ParallelTracker::~ParallelTracker
  */
 ParallelTracker::~ParallelTracker() {}
+
+void ParallelTracker::initializeSpaceChargeContainerActivity() {
+    const auto& particleContainers = itsBunch_m->getParticleContainers();
+    spaceChargeContainerActivity_m.assign(particleContainers.size(), 0);
+    for (const auto& container : particleContainers) {
+        if (!container) {
+            throw OpalException(
+                    "ParallelTracker::initializeSpaceChargeContainerActivity",
+                    "Cannot track space charge for a null particle container.");
+        }
+    }
+}
 // --- Visit functions ---
 
 /**
@@ -174,7 +278,22 @@ void ParallelTracker::visitBeamline(const Beamline& bl) {
  * @copybrief ParallelTracker::execute
  */
 void ParallelTracker::execute() {
+    using tracking_timing::Region;
+    using tracking_timing::Stage;
+    tracking_timing::initialize();
+    Region setupProfile(Stage::Setup);
     Inform m("ParallelTracker::execute");
+    if (external_field_timing::enabled())
+        m << level1
+          << "External-field profiling enabled: completed-device stage timers with "
+             "Kokkos fences (OPALX_PROFILE_EXTERNAL_FIELDS=1)."
+          << endl;
+    if (tracking_timing::enabled())
+        m << level1
+          << "Tracking profiling enabled: completed-device scopes (OPALX_PROFILE_TRACKING=1)."
+          << endl;
+    terminalStepDt_m = 0;
+    cyclotronBunchLattice_m.reset();
     auto preparationState = OpalData::getInstance()->enterPreparationState();
     StepSizeConfig::ResumePosition restartPosition{0, 0};
     if (restarting_m) {
@@ -221,8 +340,50 @@ void ParallelTracker::execute() {
 
     // Populate the OpalBeamline and calculate coordinate transformations
     prepareSections();
+    if (collectiveRK4_m) {
+        if (hasCyclotronGaps()) {
+            throw OpalException(
+                    "ParallelTracker::execute", "Collective RK4 does not step SINGLEGAP events.");
+        }
+        m << level1 << "* Collective RK4 bunch tracking with a held self-field." << endl;
+    }
     if (restarting_m) {
         restoreCavityPhases();
+    }
+
+    // Build per-run behavior through the generic element interaction contract.
+    // The tracker does not inspect concrete element types here.
+    elementInteractions_m.initialize(itsOpalBeamline_m.getElements());
+    if (collectiveRK4_m && elementInteractions_m.size() != 0) {
+        throw OpalException(
+                "ParallelTracker::execute",
+                "Collective RK4 does not support element interactions such as BEAMBEAM.");
+    }
+    if (elementInteractions_m.size() != 0 && (ringPeriod_m > 0.0 || requestedTurns_m != 0)) {
+        throw OpalException(
+                "ParallelTracker::execute",
+                "BEAMBEAM supports one interaction in a single-pass LINE only; "
+                "RING/TURNS tracking cannot reuse a completed collective interaction.");
+    }
+
+    if (!probeConfigs_m.empty()) {
+        if (restarting_m || OpalData::getInstance()->hasPriorTrack())
+            throw OpalException(
+                    "PROBE", "PROBE does not yet support restart or tracking continuation.");
+        bool cyclotron = false;
+        for (const auto& element : itsOpalBeamline_m.getElements())
+            cyclotron |= element->getType() == ElementType::CYCLOTRONSECTOR;
+        if ((!cyclotron && ringPeriod_m <= 0) || !tuneInitial_m.empty())
+            throw OpalException(
+                    "PROBE",
+                    "PROBE requires cyclotron-sector or RING particle tracking; "
+                    "spectral-tune trial tracking is unsupported.");
+        // Segments are explicit laboratory observers, not repeated magnetic
+        // elements. FFA reuses the same crossing/history/output path. Its ring
+        // centre need not be the lab origin, so only cyclotron tracking enables
+        // the legacy lab-origin radial summaries.
+        for (auto& config : probeConfigs_m)
+            config.radialSummaries = cyclotron;
     }
 
     // Select the minimal time step from the configuration
@@ -233,20 +394,42 @@ void ParallelTracker::execute() {
     itsOpalBeamline_m.activateElements();
     m << level3 << "Activated all beamline elements." << endl;
 
+    if (!tuneInitial_m.empty()) {
+        if (ippl::Comm->size() != 1 || itsBunch_m->getNumParticleContainers() != 1)
+            throw OpalException("SpectralTunes", "Spectral tunes require one rank and one beam.");
+        SpectralTunes::run(
+                itsOpalBeamline_m, *itsBunch_m->getParticleContainer(0)->getReference(),
+                tuneInitial_m, tuneSettings_m, OpalData::getInstance()->getInputBasename());
+        return;
+    }
+
     // A fresh run derives each reference pose from its initial distribution. A restart must keep
     // the per-container reference pose and reference-to-lab transform stored in the checkpoint.
     const auto& particleContainers = itsBunch_m->getParticleContainers();
+    // Validate immutable RF transport requirements once, before reference trials
+    // or particle stepping. The actual host/device choice may still follow N(t).
+    prepareCyclotronTransport();
     if (!restarting_m) {
+        if (initialOrbit_m) itsBunch_m->setT(initialOrbit_m->time);
         CoordinateSystemTrafo beamlineToLab = itsOpalBeamline_m.getCSTrafoLab2Local().inverted();
         for (size_t ci = 0; ci < particleContainers.size(); ++ci) {
             const auto& pc = particleContainers[ci];
-            if (!pc) {
-                continue;
+            if (!pc || itsBunch_m->isFollower(ci)) {
+                continue;  // a decay daughter container takes its root's reference below
             }
             if (!pc->getReference()) {
                 throw OpalException(
                         "ParallelTracker::execute",
                         "Particle container has null PartData reference during lab-frame init.");
+            }
+            if (initialOrbit_m) {
+                // Generated particles already carry orbit-local positions and full momenta.
+                // Change their frame once; preserve the solved reference independently of
+                // finite-sample centroid offsets. Subsequent kernels use the normal frame path.
+                pc->setToLabTrafo(initialOrbit_m->frame().inverted());
+                pc->getRefPartR() = initialOrbit_m->position;
+                pc->getRefPartP() = initialOrbit_m->momentum;
+                continue;
             }
             pc->setToLabTrafo(beamlineToLab);
 
@@ -257,8 +440,10 @@ void ParallelTracker::execute() {
             Vector_t<double, 3> refR = 0.0;
             Vector_t<double, 3> refP = 0.0;
             if (pc->getTotalNum() > 0) {
-                refR = pc->getMeanR();
-                refP = pc->getMeanP();
+                const auto moments =
+                        opalx::moments::compute(*pc, Moment::MeanPosition | Moment::MeanMomentum);
+                refR = moments.meanR();
+                refP = moments.meanP();
             } else {
                 // Empty container (e.g. an emitted distribution before its first emission):
                 // the bunch mean is undefined, so take the emission offsets from the sampler.
@@ -300,6 +485,13 @@ void ParallelTracker::execute() {
                 }
             }
 
+            // A file distribution with PC, ENERGY or GAMMA on BEAM takes that momentum along
+            // REFDIRECTION. The mean of a wide angular spread is much shorter than the particle
+            // momenta.
+            if (ci < beamReferenceMomenta_m.size() && beamReferenceMomenta_m[ci]) {
+                refP = *beamReferenceMomenta_m[ci];
+            }
+
             pc->getRefPartR() = beamlineToLab.transformTo(refR);
             pc->getRefPartP() = beamlineToLab.rotateTo(refP);
         }
@@ -314,6 +506,9 @@ void ParallelTracker::execute() {
     } else {
         stepSizes_m.advanceToIndex(restartPosition.segment);
     }
+    // Decay daughter containers use their root's reference particle, frame and path length.
+    // Copy them after the start search, and after a restart in case the checkpoint differs.
+    copyFollowerReferences();
 
     if (stepSizes_m.reachedEnd()) {
         *gmsg << level1 << "* Checkpoint is already at the end of the configured tracking "
@@ -351,28 +546,174 @@ void ParallelTracker::execute() {
     // the full pass (autophasing, design energy, geometry dumps); the rest build only
     // their own map and reuse that shared element state, so the design beam threads first.
     const size_t nContainers = itsBunch_m->getNumParticleContainers();
+    if (requestedTurns_m) {
+        if (nContainers != 1)
+            throw OpalException(
+                    "ParallelTracker", "Localized TURNS requires one particle container.");
+        m << level1 << "TURNS: directed return counting with ordinary device Boris tracking."
+          << endl;
+        for (const auto& samplers : emittingSamplers_m)
+            for (const auto& sampler : samplers)
+                if (sampler && !sampler->isEmissionDone(itsBunch_m->getT()))
+                    throw OpalException(
+                            "ParallelTracker",
+                            "Localized TURNS does not yet support ongoing emission.");
+        for (const auto& element : itsOpalBeamline_m.getElements()) {
+            const auto type = element->getType();
+            if (type != ElementType::DRIFT && type != ElementType::MARKER
+                && type != ElementType::MONITOR && type != ElementType::MULTIPOLE
+                && type != ElementType::MULTIPOLET && type != ElementType::SBEND
+                && type != ElementType::RBEND && type != ElementType::SOLENOID
+                && type != ElementType::CYCLOTRONSECTOR && type != ElementType::SCALINGFFAMAGNET
+                && dynamic_cast<const VariableRFCavity*>(element.get()) == nullptr)
+                throw OpalException(
+                        "ParallelTracker",
+                        "Localized TURNS requires supported magnetic elements or "
+                        "VARIABLE_RF_CAVITY; unsupported element "
+                                + element->getName());
+        }
+    }
     std::vector<std::shared_ptr<OrbitThreader>> oths(nContainers);
+    if (nContainers > 0 && !itsBunch_m->usesIndependentOrbitThreader(0)) {
+        throw OpalException(
+                "ParallelTracker::execute",
+                "Primary container 0 must construct the design OrbitThreader; "
+                "ORBITTHREADER=FALSE is supported only for secondary beams.");
+    }
     bool designBeamAssigned = false;
+    std::vector<std::unique_ptr<DirectedTurnCounter>> turnCounters(nContainers);
+    if (kineticEnergyStop_m > 0 && (!hasCyclotronGaps() || nContainers != 1))
+        throw OpalException(
+                "ParallelTracker", "EKINSTOP requires the single-container cyclotron gap path.");
     for (size_t ci = 0; ci < nContainers; ++ci) {
         const auto& pc = itsBunch_m->getParticleContainer(ci);
-        if (!pc || !pc->getReference()) {
+        if (!pc || !pc->getReference() || itsBunch_m->isFollower(ci)) {
+            continue;  // a decay daughter container uses its root's orbit, set below
+        }
+        if (!itsBunch_m->usesIndependentOrbitThreader(ci)) {
+            m << level2 << "Container " << ci
+              << " will reuse the primary design OrbitThreader element map." << endl;
             continue;
         }
 
         const bool isDesignBeam = !designBeamAssigned;
-        designBeamAssigned      = true;
-        oths[ci]                = std::make_shared<OrbitThreader>(
+        if (kineticEnergyStop_m > 0
+            && (std::sqrt(1 + dot(pc->getRefPartP(), pc->getRefPartP())) - 1)
+                               * pc->getReference()->getM()
+                       >= kineticEnergyStop_m)
+            throw OpalException(
+                    "ParallelTracker", "EKINSTOP must exceed the launch kinetic energy.");
+        if (requestedTurns_m || kineticEnergyStop_m > 0) {
+            turnCounters[ci] =
+                    std::make_unique<DirectedTurnCounter>(pc->getRefPartR(), pc->getRefPartP());
+        }
+        designBeamAssigned = true;
+        oths[ci]           = std::make_shared<OrbitThreader>(
                 *pc->getReference(), pc->getRefPartR(), pc->getRefPartP(), pc->get_sPos(),
                 -rmin(2),            // Negative minimum z bound
                 itsBunch_m->getT(),  // Current bunch time
                 minTimeStep,
                 stepSizes_m,        // Step size configuration
                 itsOpalBeamline_m,  // OpalBeamline object
-                isDesignBeam);
+                isDesignBeam, ringPeriod_m);
         oths[ci]->execute();
     }
+    if (oths.empty() || !oths[0]) {
+        throw OpalException(
+                "ParallelTracker::execute",
+                "The primary particle container requires an OrbitThreader.");
+    }
+    for (size_t ci = 1; ci < nContainers; ++ci) {
+        if (!itsBunch_m->isFollower(ci) && !oths[ci] && itsBunch_m->getParticleContainer(ci)) {
+            oths[ci] = oths[0];
+        }
+    }
+    // Resolve independent roots first, including roots sharing the primary map,
+    // so daughters also work when their root appears later in the container list.
+    for (size_t ci = 0; ci < nContainers; ++ci) {
+        if (itsBunch_m->isFollower(ci)) {
+            oths[ci] = oths[itsBunch_m->getPcRoot(ci)];
+        }
+    }
     m << level4 << "Orbit threader execution done." << endl;
-    itsBunch_m->getFieldSolver()->orbitThreadersReady();
+    // Spatial field selection belongs to compatible ring geometry, not to TURNS
+    // or to a solver's ability to repeat an uncommitted midpoint solve.
+    // General field-map/RF paths retain their existing device element kernels.
+    bool emitted = true;
+    for (const auto& samplers : emittingSamplers_m)
+        for (const auto& sampler : samplers)
+            if (sampler && !sampler->isEmissionDone(itsBunch_m->getT())) emitted = false;
+    spatialRing_m = ringPeriod_m > 0 && !hasCyclotronGaps()
+                    && device_external::Builder::supports(itsOpalBeamline_m);
+    // Checkpoints currently persist the ordinary step duration, not a pending
+    // subdivision schedule. Keep fresh checkpoint runs and their restarts on
+    // the same fixed-step integration path.
+    boundaryControlled_m =
+            spatialRing_m && allowBoundaryControl_m && nContainers == 1 && !restarting_m
+            && Options::checkpointFreq <= 0
+            && !itsBunch_m->getBunchStateHandler()->fixedCartesianDomain().has_value() && emitted
+            && !particleContainers.front()->hasSpin() && stepSizes_m.getdT() > 0;
+    if (spatialRing_m) {
+        deviceRingFields_m = device_external::Builder::build(itsOpalBeamline_m);
+    }
+    if (boundaryControlled_m) {
+        // Explicit sandbox experiment only. Rank zero chooses the same immutable
+        // ID predicate for all ranks; ordinary runs retain every particle.
+        if (ippl::Comm->rank() == 0)
+            boundaryControlStride_m = experimental_boundary::parseStride(
+                    std::getenv("OPALX_TEST_BOUNDARY_CONTROL_STRIDE"));
+        MPI_Bcast(
+                &boundaryControlStride_m, 1, MPI_UNSIGNED_LONG_LONG, 0,
+                ippl::Comm->getCommunicator());
+        if (boundaryControlStride_m == 0)
+            throw OpalException(
+                    "ParallelTracker::execute",
+                    "OPALX_TEST_BOUNDARY_CONTROL_STRIDE must be 0 or an unsigned power of two.");
+        m << level1 << "Ring boundary control: synchronized ordinary Boris/PIC substeps." << endl;
+        if (boundaryControlStride_m > 1) {
+            const auto pc                    = itsBunch_m->getParticleContainer();
+            const auto ids                   = pc->ID.getView();
+            const auto stride                = boundaryControlStride_m;
+            unsigned long long localSelected = 0, totalSelected = 0;
+            Kokkos::parallel_reduce(
+                    "Boris::countBoundarySample", pc->getLocalNum(),
+                    KOKKOS_LAMBDA(size_t i, unsigned long long& count) {
+                        if (experimental_boundary::selected(ids(i), stride)) ++count;
+                    },
+                    localSelected);
+            ippl::Comm->allreduce(localSelected, totalSelected, 1, std::plus<unsigned long long>());
+            m << level1 << "EXPERIMENTAL boundary sample: stride=" << stride
+              << ", selected=" << totalSelected << ", reference=always; full bunch PIC/Boris."
+              << endl;
+        }
+    } else if (spatialRing_m) {
+        m << level1
+          << "Ring tracking: spatial device field selection with fixed ordinary Boris/PIC steps. "
+          << "Boundary refinement is disabled by:"
+          << (Options::checkpointFreq > 0 ? " checkpoint output;" : "")
+          << (restarting_m ? " checkpoint restart;" : "")
+          << (!allowBoundaryControl_m ? " solver, binning, or image-charge configuration;" : "")
+          << (nContainers != 1 ? " multiple particle containers;" : "")
+          << (itsBunch_m->getBunchStateHandler()->fixedCartesianDomain().has_value()
+                      ? " fixed Cartesian domain;"
+                      : "")
+          << (!emitted ? " ongoing emission;" : "")
+          << (particleContainers.front()->hasSpin() ? " spin tracking;" : "")
+          << (stepSizes_m.getdT() <= 0 ? " nonpositive timestep;" : "") << endl;
+    }
+
+    // Passive diagnostics only read accepted endpoint states. In particular,
+    // their ID selection must never select particles for boundary refinement.
+    // The first milestone is restricted to fresh supported bare rings; the
+    // cyclotron and collective-field integration infrastructure is untouched.
+    auto passiveProbes = PassiveRingProbe::fromEnvironment(
+            spatialRing_m && bareTracking_m && nContainers == 1 && !restarting_m && emitted
+            && !particleContainers.front()->hasSpin() && stepSizes_m.getdT() > 0);
+    if (passiveProbes) {
+        passiveProbes->observe(particleContainers.front(), itsBunch_m->getT());
+        m << level1 << "Passive ring probes: accepted endpoint interpolation; tracking unchanged."
+          << endl;
+    }
 
     // Stop timing for the OrbitThreader section
     IpplTimings::stopTimer(OrbThreader_m);
@@ -413,15 +754,10 @@ void ParallelTracker::execute() {
           << "* Max integration steps = " << stepSizes_m.getMaxSteps() << ", next step = " << step
           << endl;
 
-    setOptionalVariables();
-
     globalEOL_m = false;
     // wakeStatus_m       = false;
 
     stepSizes_m.printDirect(*gmsg);
-
-    // Before the tracker loop: bunch sanity checks.
-    this->itsBunch_m->performBunchSanityChecks();
 
     // Handle any dump field requests
     DumpEMFields::writeFields(itsOpalBeamline_m.getElements());
@@ -429,9 +765,23 @@ void ParallelTracker::execute() {
     // OrbitThreader and the other setup stages may cross diagnostic elements while constructing
     // the reference map. Only crossings produced by the real tracking loop may write output.
     preparationState.finish();
+    std::unique_ptr<CyclotronProbeRecorder> probeRecorder;
+    std::vector<std::unique_ptr<DirectedTurnCounter>> probeTurns(nContainers);
+    if (!probeConfigs_m.empty()) {
+        probeRecorder = std::make_unique<CyclotronProbeRecorder>(probeConfigs_m);
+        probeRecorder->initialize(particleContainers);
+        for (std::size_t i = 0; i < nContainers; ++i) {
+            probeTurns[i] = std::make_unique<DirectedTurnCounter>(
+                    particleContainers[i]->getRefPartR(), particleContainers[i]->getRefPartP());
+            probeRecorder->observe(
+                    particleContainers[i], itsBunch_m->getT(), static_cast<short>(i), 0);
+        }
+    }
 
     // Main tracking loop over step size configurations
     m << level5 << ">>>>>>>>>>>>>>>>>> Starting Tracking Loop >>>>>>>>>>>>>>>>>>" << endl;
+    setupProfile.stop();
+    Region loopProfile(Stage::Loop);
     bool firstSegment = true;
     while (!stepSizes_m.reachedEnd()) {
         step                                    = itsBunch_m->getGlobalTrackStep();
@@ -446,87 +796,222 @@ void ParallelTracker::execute() {
         }
         activateEmittingContainers(itsBunch_m->getT());
         firstSegment = false;
+        // A container can resume after being inactive while another container
+        // advanced the global clock. Refresh its stationary accepted endpoint
+        // before the first new interval, without resetting crossing hysteresis.
+        if (probeRecorder)
+            for (std::size_t i = 0; i < nContainers; ++i)
+                if (itsBunch_m->isPcActive(i)) {
+                    const auto turns = probeTurns[i]->count();
+                    if (turns > static_cast<unsigned long long>(std::numeric_limits<int>::max()))
+                        throw OpalException(
+                                "PROBE", "Reference turn exceeds output integer range.");
+                    probeRecorder->observe(
+                            particleContainers[i], itsBunch_m->getT(), static_cast<short>(i),
+                            static_cast<int>(turns));
+                }
 
         // Inner loop over the number of steps for the current configuration
         m << level2 << "Starting track with dt = " << Util::getTimeString(dtCurrentTrack_m)
           << ", track steps = " << step << " to " << trackSteps << "." << endl;
+        std::optional<boris_step::Control> boundarySchedule;
+        double boundaryNominalStart = 0;
         while (stepsCompletedInSegment < stepsInSegment) {
+            Region stepProfile(Stage::Step);
+            Region phaseProfile(Stage::Control);
+            if (boundaryControlled_m) {
+                if (!boundarySchedule || boundarySchedule->done()) {
+                    const auto refR = particleContainers.front()->getRefPartR();
+                    const auto refP = particleContainers.front()->getRefPartP();
+                    // The supported ring solve frame is centred on the
+                    // tracking origin; it has no accumulated-path translation.
+                    const double coordinateScale = euclidean_norm(refR);
+                    const double floor           = boris_step::positionTimeFloor(
+                            coordinateScale,
+                            Physics::c * euclidean_norm(refP) / Util::getGamma(refP));
+                    boundarySchedule.emplace(dtCurrentTrack_m, floor);
+                    boundaryNominalStart = itsBunch_m->getT();
+                }
+                boundaryStepDt_m = boundarySchedule->step();
+                terminalStepDt_m = 0;
+                changeDT();
+            } else {
+                // Resolve emission-dependent dt before reference trials so the reference,
+                // particle transport and self-field evaluation share the accepted duration.
+                changeDT();
+            }
             step = itsBunch_m->getGlobalTrackStep();
             if (!itsBunch_m->anyPcActive()) {
                 m << level4 << "No active particle containers; ending inner track segment." << endl;
                 break;
             }
 
-            // Particle R and mesh are in REFERENCE frame for the whole step except inside
-            // computeSpaceChargeFields (beam frame only during computeSelfFields).
+            // Particle R and mesh are in the reference frame for the whole step except during
+            // solver-owned frame transformations inside computeSpaceChargeFields().
 
             // Reset EOL flag each step: transient OutOfBounds (e.g. from invalid mesh
             // bounds immediately after first emission) must not persist across steps.
             globalEOL_m = false;
 
-            // Get the bunch spatial bounds across all containers.
-            Vector_t<double, 3> rmin(0.0), rmax(0.0);
-            if (itsBunch_m->getTotalNumAllContainers() > 0) {
-                computeInitialBounds(rmin, rmax);
+            // Localize the reference terminal event before the PIC predictor and
+            // gather, so every particle and self-field uses the accepted duration.
+            if (kineticEnergyStop_m > 0 && hasCyclotronGaps()) {
+                const auto pc = particleContainers.front();
+                // Trial only on root, then publish success/failure before any
+                // rank enters PIC or particle collectives. A failed trial must
+                // flush previously accepted probe endpoints on every rank.
+                const double actual = track_reference::collectiveTerminalStep(
+                        ippl::Comm->getCommunicator(),
+                        [&] {
+                            pendingReferenceR_m = pc->getRefPartR();
+                            pendingReferenceP_m = pc->getRefPartP();
+                            return advanceCyclotronGaps(
+                                    pendingReferenceR_m, pendingReferenceP_m, itsBunch_m->getT(),
+                                    itsBunch_m->getdT(), pc->getReference()->getM(), true);
+                        },
+                        [&] {
+                            if (probeRecorder) probeRecorder->save();
+                        });
+                // All ranks use the same outgoing reference state, terminal
+                // decision and duration, including the one-particle host path.
+                double reference[7]{};
+                if (ippl::Comm->rank() == 0) {
+                    for (unsigned d = 0; d < 3; ++d) {
+                        reference[d]     = pendingReferenceR_m(d);
+                        reference[3 + d] = pendingReferenceP_m(d);
+                    }
+                    reference[6] = energyTargetReached_m ? 1. : 0.;
+                }
+                MPI_Bcast(reference, 7, MPI_DOUBLE, 0, ippl::Comm->getCommunicator());
+                for (unsigned d = 0; d < 3; ++d) {
+                    pendingReferenceR_m(d) = reference[d];
+                    pendingReferenceP_m(d) = reference[3 + d];
+                }
+                energyTargetReached_m    = reference[6] != 0;
+                pendingEnergyReference_m = true;
+                if (actual < itsBunch_m->getdT()) {
+                    terminalStepDt_m = actual;
+                    itsBunch_m->setdT(actual);
+                    pc->dt = actual;
+                }
             }
 
-            // First half of the time integration
-            timeIntegration1(pusher);
-            m << level4 << "timeIntegration1 done at step " << step << "." << endl;
-            itsBunch_m->bunchUpdate();
-            m << level5 << "Bunch updated after timeIntegration1." << endl;
+            if (requestedTurns_m && turnCounters.front()->count() == requestedTurns_m - 1) {
+                // Trial only the replicated reference on rank zero. Publish failures and
+                // the accepted duration before any rank enters the particle kernels.
+                const double duration =
+                        track_reference::collectiveTerminalStep(ippl::Comm->getCommunicator(), [&] {
+                            const auto& pc = particleContainers.front();
+                            const track_reference::State start{
+                                    pc->getRefPartR(), pc->getRefPartP()};
+                            return turnCounters.front()->terminalStep(
+                                    requestedTurns_m, start.position, itsBunch_m->getdT(),
+                                    [&](double dt) {
+                                        return track_reference::advanceInBeamline(
+                                                itsOpalBeamline_m, *pc->getReference(), start, dt,
+                                                itsBunch_m->getT() + dt, false);
+                                    });
+                        });
+                if (duration < itsBunch_m->getdT()) {
+                    terminalStepDt_m = duration;
+                    if (boundaryControlled_m) {
+                        const auto refP = particleContainers.front()->getRefPartP();
+                        boundarySchedule.emplace(
+                                duration,
+                                boris_step::positionTimeFloor(
+                                        euclidean_norm(particleContainers.front()->getRefPartR()),
+                                        Physics::c * euclidean_norm(refP) / Util::getGamma(refP)));
+                        boundaryNominalStart = itsBunch_m->getT();
+                        boundaryStepDt_m     = duration;
+                    }
+                    changeDT();  // Global clock and per-particle dt before the first half drift.
+                }
+            }
 
-            // Reset E and B fields
-            resetFields();
-            m << level4 << "E and B fields reset at step " << step << "." << endl;
+            if (collectiveRK4_m) {
+                advanceCollectiveRK4(oths, phaseProfile);
+            } else if (boundaryControlled_m) {
+                phaseProfile.switchTo(Stage::Boundary);
+                prepareBoundaryStep(pusher, oths, *boundarySchedule);
+            } else {
+                // Historical OPAL evaluated the self-field at R_n and carried the gathered
+                // per-particle field through the first half drift. Keep this as an explicit
+                // compatibility mode; the default evaluates the field at R_{n+1/2} below.
+                if (spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::PRESTEP) {
+                    phaseProfile.switchTo(Stage::SpaceCharge);
+                    resetFields();
+                    m << level4 << "E and B fields reset before the first half drift at step "
+                      << step << "." << endl;
+                    computeSpaceChargeFields(*oths[0]);
+                    m << level4 << "Pre-step space charge field computation done at step " << step
+                      << "." << endl;
+                }
 
-            // std::cout << "local num: " << itsBunch_m->getLocalNum() << std::endl;
+                // First half of the time integration
+                phaseProfile.switchTo(Stage::Transport1);
+                timeIntegration1(pusher);
+                m << level4 << "timeIntegration1 done at step " << step << "." << endl;
 
-            // Space charge field computation
-            // if (itsBunch_m->getLocalNum() > 1) {
-            // Otherwise no interaction, can skip (and for some reason seg-fault...)
-            computeSpaceChargeFields(step);
-            m << level4 << "Space charge field computation done at step " << step << "." << endl;
-            //}
+                const bool midpoint = spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::MIDPOINT;
+                const bool emitBeforeSolve = axisymmetricSpaceCharge_m && midpoint;
+                const auto emit            = [&] {
+                    phaseProfile.switchTo(Stage::Control);
+                    emitFromEmissionSources(itsBunch_m->getT(), itsBunch_m->getdT());
+                    m << level4 << "Emit particles from emission sources done at step " << step
+                      << "." << endl;
+                };
+                bool birthsIncluded = false;
+                if (emitBeforeSolve) {
+                    // Include new charge during the birth step, with the fractional source
+                    // weight and the shortened push already supplied by the native sampler.
+                    const auto before = itsBunch_m->getTotalNumAllContainers();
+                    emit();
+                    birthsIncluded = itsBunch_m->getTotalNumAllContainers() > before;
+                }
+                if (midpoint) {
+                    phaseProfile.switchTo(Stage::SpaceCharge);
+                    resetFields();
+                    m << level4 << "E and B fields reset at step " << step << "." << endl;
+                    computeSpaceChargeFields(*oths[0], birthsIncluded);
+                    m << level4 << "Midpoint space charge field computation done at step " << step
+                      << "." << endl;
+                }
+                ElementInteractionContext diagnosticsContext{*itsBunch_m};
+                diagnosticsContext.message = &m;
+                elementInteractions_m.execute(
+                        ElementInteractionPhase::Diagnostics, diagnosticsContext);
 
-            // Emission is placed BETWEEN space-charge and external-field evaluation
-            // to match the legacy OPAL ordering (ParallelTTracker): newly emitted
-            // particles experience external fields in their creation step.
-            selectDT();
+                if (!emitBeforeSolve) emit();
+                ElementInteractionContext afterEmissionContext{*itsBunch_m};
+                afterEmissionContext.message           = &m;
+                afterEmissionContext.spaceChargeSolver = spaceChargeSolver_m;
+                elementInteractions_m.execute(
+                        ElementInteractionPhase::AfterEmission, afterEmissionContext);
 
-            // Reset per-particle dt for all existing particles BEFORE emission, so that
-            // newly emitted particles retain their fractional dt (sampled in generateUniformDisk).
-            setTime();
-            m << level5 << "Set time view of particle bunch to dt = "
-              << Util::getTimeString(itsBunch_m->getdT()) << "." << endl;
+                // External field computation
+                phaseProfile.switchTo(Stage::External);
+                computeExternalFields(oths);
+                m << level4 << "External field computation done at step " << step << "." << endl;
+            }
 
-            // Emit particles from time-dependent (emitting) sources (R set in REFERENCE frame).
-            // New particles receive a fractional per-particle dt ∈ (0, dt) from the sampler.
-            emitFromEmissionSources(itsBunch_m->getT(), itsBunch_m->getdT());
-            m << level4 << "Emit particles from emission sources done at step " << step << "."
-              << endl;
-            // Old OPAL reselects the global dt after emission. On the final emission step this
-            // switches getdT() back to the track step before external fields, reference update, and
-            // time increment, while per-particle fractional dt values remain untouched.
-            selectDT();
-            itsBunch_m->bunchUpdate();
-            m << level5 << "Bunch updated after emission." << endl;
+            if (!collectiveRK4_m) {
+                phaseProfile.switchTo(Stage::Spin);
+                // The second half of spin rotation uses the momentum after the Boris kick.
+                evolveSpinTBMT();
+                m << level5 << "Spin T-BMT update done at step " << step << "." << endl;
 
-            // External field computation
-            computeExternalFields(oths);
-            m << level4 << "External field computation done at step " << step << "." << endl;
+                phaseProfile.switchTo(Stage::Transport2);
+                try {
+                    timeIntegration2(pusher);
+                } catch (const OpalException&) {
+                    // SINGLEGAP device failures are collective. Flush accepted endpoints only.
+                    if (probeRecorder && hasCyclotronGaps()) probeRecorder->save();
+                    throw;
+                }
+                m << level4 << "timeIntegration2 done at step " << step << "." << endl;
+            }
 
-            // Thomas-BMT spin precession using the lab-frame E, B at the particle.
-            // No-op for containers that have not registered the Pol attribute.
-            evolveSpinTBMT();
-            m << level5 << "Spin T-BMT update done at step " << step << "." << endl;
-
-            // Second half of the time integration
-            timeIntegration2(pusher);
-            m << level4 << "timeIntegration2 done at step " << step << "." << endl;
-            itsBunch_m->bunchUpdate();
-            m << level5 << "Bunch updated after timeIntegration2." << endl;
-
+            phaseProfile.switchTo(Stage::Processes);
             // Apply global processes (e.g. decay) and mark afftected particles for deletion
             const size_t nProcessMarked = applyGlobalProcesses(itsBunch_m->getdT());
             m << level5 << "Applied global processes at step " << step << "." << endl;
@@ -537,6 +1022,7 @@ void ParallelTracker::execute() {
                 deleteInvalidParticles(false, m, "global processes");
             }
 
+            phaseProfile.switchTo(Stage::Control);
             // Small sanity check
             if (itsBunch_m->getTotalNumAllContainers() == 0) {
                 m << level5 << "WARNING: No particles in the bunch at step " << step << " on rank "
@@ -544,10 +1030,16 @@ void ParallelTracker::execute() {
             }
 
             // Update the bunch time
-            itsBunch_m->incrementT();
+            if (boundaryControlled_m) {
+                boundarySchedule->accept();
+                itsBunch_m->setT(boundaryNominalStart + boundarySchedule->elapsed());
+            } else {
+                itsBunch_m->incrementT();
+            }
             m << level5 << "Incremented bunch time to " << Util::getTimeString(itsBunch_m->getT())
               << "." << endl;
 
+            phaseProfile.switchTo(Stage::Reference);
             // Update reference particle
             if (itsBunch_m->getT() > 0.0) {
                 updateReference(pusher);
@@ -564,6 +1056,7 @@ void ParallelTracker::execute() {
                   << "." << endl;
             }
 
+            phaseProfile.switchTo(Stage::Apertures);
             // Enforce the transverse aperture of every nearby element (collective call).
             size_t nStepMarked = applyElementApertures(oths);
             if (nStepMarked > 0) {
@@ -571,13 +1064,29 @@ void ParallelTracker::execute() {
                   << " particles outside a transverse aperture for deletion." << endl;
             }
 
+            phaseProfile.switchTo(Stage::Losses);
+            bool const psDump = Options::psDumpFreq > 0
+                                && ((itsBunch_m->getGlobalTrackStep() % Options::psDumpFreq) + 1
+                                    == Options::psDumpFreq);
+            bool const statDump = Options::statDumpFreq > 0
+                                  && ((itsBunch_m->getGlobalTrackStep() % Options::statDumpFreq) + 1
+                                      == Options::statDumpFreq);
+
+            // The outlier box and the outputs of this step read one computation per container,
+            // unless particles are deleted in between.
             const double sigmas = Options::boundpDestroy;
+            std::vector<opalx::moments::BeamMoments> stepMoments(particleContainersStep.size());
             for (size_t i = 0; i < particleContainersStep.size(); ++i) {
                 const auto& pc = particleContainersStep[i];
-                if (!pc || !itsBunch_m->isPcActive(i)) {
+                if (!pc || !itsBunch_m->isPcActive(i) || sigmas <= 0.0 || pc->getTotalNum() == 0) {
                     continue;
                 }
-                const size_t nMarked = pc->markParticlesOutside(sigmas);
+                stepMoments[i] = opalx::moments::compute(
+                        *pc, Moment::MeanPosition | Moment::Spread
+                                     | outputMomentsDue(*pc, psDump, statDump, stepLogDue()));
+                const Vector_t<double, 3> halfWidth = sigmas * stepMoments[i].rmsR();
+                const size_t nMarked                = pc->markParticlesOutside(
+                        stepMoments[i].meanR() - halfWidth, stepMoments[i].meanR() + halfWidth);
                 nStepMarked += nMarked;
                 if (nMarked > 0) {
                     m << level2 << "Marked " << nMarked << " particles outside " << sigmas
@@ -590,19 +1099,42 @@ void ParallelTracker::execute() {
                 deleteInvalidParticles(
                         true, m,
                         "transverse aperture / " + std::to_string(sigmas) + "-sigma boundary");
+                stepMoments.assign(particleContainersStep.size(), {});
             }
 
             // if (hasEndOfLineReached(globalBoundingBox)) break;
 
-            // Dump phase space and statistics at configured intervals
-            bool const psDump = Options::psDumpFreq > 0
-                                && ((itsBunch_m->getGlobalTrackStep() % Options::psDumpFreq) + 1
-                                    == Options::psDumpFreq);
-            bool const statDump = Options::statDumpFreq > 0
-                                  && ((itsBunch_m->getGlobalTrackStep() % Options::statDumpFreq) + 1
-                                      == Options::statDumpFreq);
-            dumpStats(step, psDump, statDump);
+            phaseProfile.switchTo(Stage::Probes);
+            // Observe after acceptance and loss processing. These endpoint
+            // records cannot feed back into fields, the pusher or its schedule.
+            if (passiveProbes)
+                passiveProbes->observe(particleContainers.front(), itsBunch_m->getT());
+            if (probeRecorder)
+                for (std::size_t i = 0; i < nContainers; ++i)
+                    if (itsBunch_m->isPcActive(i)) {
+                        const auto turns = probeTurns[i]->count();
+                        if (turns
+                            > static_cast<unsigned long long>(std::numeric_limits<int>::max()))
+                            throw OpalException(
+                                    "PROBE", "Reference turn exceeds output integer range.");
+                        probeRecorder->observe(
+                                particleContainers[i], itsBunch_m->getT(), static_cast<short>(i),
+                                static_cast<int>(turns));
+                        probeTurns[i]->update(
+                                particleContainers[i]->getRefPartR(),
+                                particleContainers[i]->getRefPartP());
+                    }
 
+            phaseProfile.switchTo(Stage::ProbeSave);
+            // Bound buffered probe data and retain accepted crossings on disk
+            // even if a later step aborts. Every rank reaches this common cadence.
+            if (probeRecorder && itsBunch_m->getGlobalTrackStep() % 100 == 0) probeRecorder->save();
+
+            phaseProfile.switchTo(Stage::Output);
+            // Dump phase space and statistics at configured intervals
+            dumpStats(step, psDump, statDump, stepMoments);
+
+            phaseProfile.switchTo(Stage::EndStep);
             if (Options::printRankDistrFreq > 0
                 && (itsBunch_m->getGlobalTrackStep() % Options::printRankDistrFreq) + 1
                            == Options::printRankDistrFreq) {
@@ -618,7 +1150,7 @@ void ParallelTracker::execute() {
 
             // Increment the global track step counter at the end of the step
             itsBunch_m->incTrackSteps();
-            ++stepsCompletedInSegment;
+            if (!boundaryControlled_m || boundarySchedule->done()) ++stepsCompletedInSegment;
             m << level5 << "Track steps incremented." << endl;
 
             // Check if active containers have reached the end of the current step size
@@ -636,7 +1168,19 @@ void ParallelTracker::execute() {
                 m << level4 << "Calculated drift per time step (container " << i
                   << "): " << Util::getLengthString(driftPerTimeStep) << "." << endl;
 
-                if (std::abs(stepSizes_m.getSStop() - pc->get_sPos()) < 0.5 * driftPerTimeStep) {
+                if (requestedTurns_m || kineticEnergyStop_m > 0) {
+                    if (turnCounters[i]->update(pc->getRefPartR(), pc->getRefPartP())) {
+                        m << level1 << "* RING container " << i << ": completed directed turn "
+                          << turnCounters[i]->count() << ", path length = " << pc->get_sPos()
+                          << " m." << endl;
+                    }
+                    if ((requestedTurns_m && turnCounters[i]->count() >= requestedTurns_m)
+                        || energyTargetReached_m) {
+                        itsBunch_m->setPcAtSStop(i);
+                    }
+                } else if (
+                        std::abs(stepSizes_m.getSStop() - pc->get_sPos())
+                        < 0.5 * driftPerTimeStep) {
                     m << level2
                       << "Approaching end of current step size configuration for container " << i
                       << " (sStop = " << Util::getLengthString(stepSizes_m.getSStop())
@@ -648,7 +1192,7 @@ void ParallelTracker::execute() {
             const bool segmentComplete =
                     !itsBunch_m->anyPcActive() || stepsCompletedInSegment == stepsInSegment;
 
-            if (Options::checkpointFreq > 0
+            if (Options::checkpointFreq > 0 && (!boundaryControlled_m || boundarySchedule->done())
                 && itsBunch_m->getGlobalTrackStep() % Options::checkpointFreq == 0) {
                 const std::size_t nextSegment = segmentComplete ? segmentIndex + 1 : segmentIndex;
                 const unsigned long long nextSegmentSteps =
@@ -678,6 +1222,25 @@ void ParallelTracker::execute() {
         ++segmentIndex;
         stepsCompletedInSegment = 0;
     }
+    loopProfile.stop();
+    Region finalProfile(Stage::Final);
+    if (tracking_timing::enabled() && ippl::Comm->rank() == 0)
+        tracking_timing::printBatchCounts(std::cout);
+    if (kineticEnergyStop_m > 0 && !energyTargetReached_m)
+        throw OpalException(
+                "ParallelTracker::execute",
+                "EKINSTOP was not reached within MAXSTEPS or field bounds.");
+    if (requestedTurns_m) {
+        for (const auto& counter : turnCounters) {
+            if (counter && counter->count() < requestedTurns_m) {
+                throw OpalException(
+                        "ParallelTracker::execute",
+                        "RING did not complete requested directed turns within MAXSTEPS or field "
+                        "bounds.");
+            }
+        }
+    }
+    if (probeRecorder) probeRecorder->save();
     bool const psDump = Options::psDumpFreq > 0
                         && (((itsBunch_m->getGlobalTrackStep() - 1) % Options::psDumpFreq) + 1
                             != Options::psDumpFreq);
@@ -691,18 +1254,19 @@ void ParallelTracker::execute() {
         *gmsg << level2 << "* Dump phase space of last step" << endl;
     }
 
+    *gmsg << level1 << "Boris boundary trials=" << boundaryTrials_m
+          << ", rejected=" << boundaryRejected_m << endl;
     itsOpalBeamline_m.switchElementsOff();
 
     // Ensure all Kokkos operations are complete
     Kokkos::fence();
 
-    if (itsBunch_m->hasFieldSolver()) {
-        m << level2 << "Total FieldSolver calls: " << itsBunch_m->getFieldSolver()->getCallCounter()
+    if (spaceChargeSolver_m != nullptr) {
+        m << level2 << "Total FieldSolver calls: " << spaceChargeSolver_m->backendSolveCount()
           << endl;
     }
     if (ippl::Comm->size() > 1) {
-        m << level2
-          << "Total binary repartitions: " << itsBunch_m->getLoadBalancer()->getNumBalances()
+        m << level2 << "Total binary repartitions: " << spaceChargeSolver_m->redistributionCount()
           << endl;
     }
 
@@ -714,10 +1278,126 @@ void ParallelTracker::execute() {
 
 // --- PIC integration and fields ---
 
+bool ParallelTracker::hasCyclotronGaps() {
+    for (const auto& element : itsOpalBeamline_m.getElements())
+        if (auto* cavity = dynamic_cast<RFCavity*>(element.get()))
+            if (cavity->isCyclotronGap()) return true;
+    return false;
+}
+
+double ParallelTracker::advanceCyclotronGaps(
+        Vector_t<double, 3>& r, Vector_t<double, 3>& p, double t, double dt, double mass,
+        bool report, bool terminalEndpoint, unsigned long long frameSteps) {
+    const auto all = itsOpalBeamline_m.getElements();
+    std::vector<std::shared_ptr<ElementBase>> gaps;
+    for (const auto& element : all) {
+        auto* cavity = dynamic_cast<RFCavity*>(element.get());
+        if (cavity && cavity->isCyclotronGap())
+            gaps.push_back(element);
+        else if (element->getType() != ElementType::CYCLOTRONSECTOR)
+            throw OpalException(
+                    "ParallelTracker",
+                    "The initial SINGLEGAP path supports cyclotron sectors and gaps only.");
+    }
+    const BorisPusher pusher;
+    std::sort(gaps.begin(), gaps.end(), [](const auto& a, const auto& b) {
+        return a->getName() < b->getName();
+    });
+    rf_event::HostPolicy policy;
+    policy.number          = gaps.size();
+    policy.magneticAdvance = [&](Vector_t<double, 3>& x, Vector_t<double, 3>& v, double h,
+                                 double time, double restMass) {
+        x += (0.5 * h * Physics::c / std::sqrt(1 + dot(v, v))) * v;
+        Vector_t<double, 3> e(0), b(0);
+        bool supported = false;
+        for (const auto& element : all) {
+            if (element->getType() != ElementType::CYCLOTRONSECTOR) continue;
+            const auto& transform = itsOpalBeamline_m.getCSTrafoLab2Local(element);
+            Vector_t<double, 3> localE(0), localB(0);
+            const auto localR = transform.transformTo(x);
+            supported         = supported || element->isInside(localR);
+            element->apply(localR, transform.rotateTo(v), time, localE, localB);
+            b += transform.rotateFrom(localB);
+        }
+        if (!supported)
+            throw OpalException(
+                    "ParallelTracker", "SINGLEGAP trajectory left cyclotron field support.");
+        pusher.kick(x, v, e, b, h, restMass, 1);
+        x += (0.5 * h * Physics::c / std::sqrt(1 + dot(v, v))) * v;
+        return true;
+    };
+    policy.planeDistance = [&](size_t j, const auto& position) {
+        return itsOpalBeamline_m.getCSTrafoLab2Local(gaps[j]).transformTo(position)[2];
+    };
+    policy.inProfile = [&](size_t j, const auto& position) {
+        const auto& transform = itsOpalBeamline_m.getCSTrafoLab2Local(gaps[j]);
+        return static_cast<RFCavity*>(gaps[j].get())
+                ->gapSupports(transform.transformTo(position)[0]);
+    };
+    policy.applyKick = [&](size_t j, const auto& position, auto& momentum, double time,
+                           double restMass) {
+        const auto& transform = itsOpalBeamline_m.getCSTrafoLab2Local(gaps[j]);
+        auto localP           = transform.rotateTo(momentum);
+        if (!static_cast<RFCavity*>(gaps[j].get())
+                     ->applyGapKick(transform.transformTo(position)[0], time, restMass, localP))
+            throw OpalException("ParallelTracker", "Unsupported or unphysical SINGLEGAP kick.");
+        momentum = transform.rotateFrom(localP);
+        return true;
+    };
+    // Host storage remains unrestricted; device policies separately retain a 64-gap mask.
+    std::set<ElementBase*> visited;
+    policy.wasVisited = [&](size_t j) {
+        return visited.count(gaps[j].get()) != 0;
+    };
+    policy.mark = [&](size_t j) {
+        visited.insert(gaps[j].get());
+    };
+    policy.onAccepted = [&](size_t j, const auto&, const auto& momentum, double time) {
+        if (report)
+            *gmsg << level2 << "Cyclotron gap " << gaps[j]->getName() << " t=" << time
+                  << " s K=" << (std::sqrt(1 + dot(momentum, momentum)) - 1) * mass * 1e-6 << " MeV"
+                  << endl;
+        // Only the reference owns EKINSTOP. An off-reference physical particle
+        // may exceed the target earlier and must still finish the common step,
+        // exactly like particles transported by the device EventPolicy.
+        if (report && kineticEnergyStop_m > 0
+            && (std::sqrt(1 + dot(momentum, momentum)) - 1) * mass >= kineticEnergyStop_m) {
+            energyTargetReached_m = true;
+            *gmsg << level1 << "EKINSTOP reached after complete gap kick " << gaps[j]->getName()
+                  << " at t=" << time
+                  << " s; K=" << (std::sqrt(1 + dot(momentum, momentum)) - 1) * mass * 1e-6
+                  << " MeV" << endl;
+            return true;
+        }
+        return false;
+    };
+    const auto result =
+            rf_event::advance(r, p, t, dt, mass, policy, nullptr, terminalEndpoint, frameSteps);
+    if (!result.success)
+        throw OpalException(
+                "ParallelTracker",
+                "Invalid SINGLEGAP event step or terminal roundoff accumulation.");
+    return result.duration;
+}
+
 /**
  * @copybrief ParallelTracker::timeIntegration1
  */
 void ParallelTracker::timeIntegration1(BorisPusher& pusher) {
+    if (hasCyclotronGaps()) {
+        // PIC gathers at a ballistic midpoint; undo this prediction before the
+        // split self-field/external step. PRESTEP deliberately samples R_n.
+        if (!bareTracking_m && spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::MIDPOINT) {
+            auto pc      = itsBunch_m->getParticleContainer();
+            const auto r = pc->R.getView(), p = pc->P.getView();
+            const double h = itsBunch_m->getdT();
+            Kokkos::parallel_for(
+                    "Cyclotron::predictMidpoint", pc->getLocalNum(), KOKKOS_LAMBDA(size_t i) {
+                        r(i) += (.5 * h * Physics::c / Kokkos::sqrt(1 + dot(p(i), p(i)))) * p(i);
+                    });
+        }
+        return;
+    }
     Inform m("ParallelTracker::timeIntegration1");
     IpplTimings::startTimer(timeIntegrationTimer1_m);
     const size_t n = itsBunch_m->getNumParticleContainers();
@@ -735,13 +1415,173 @@ void ParallelTracker::timeIntegration1(BorisPusher& pusher) {
     m << level4 << "Push particles done for all containers." << endl;
 }
 
+bool ParallelTracker::usesHostCyclotronTransport() const {
+    return bareTracking_m && ippl::Comm->size() == 1 && itsBunch_m->getTotalNumAllContainers() == 1;
+}
+
+void ParallelTracker::prepareCyclotronTransport() {
+    if (!hasCyclotronGaps()) return;
+    if (itsBunch_m->getNumParticleContainers() != 1)
+        throw OpalException("ParallelTracker", "SINGLEGAP currently requires one container.");
+    const auto pc = itsBunch_m->getParticleContainer();
+    if (!pc || !pc->getReference())
+        throw OpalException("ParallelTracker", "SINGLEGAP requires a particle reference.");
+    if (pc->hasSpin() || pc->getReference()->getQ() != 1 || restarting_m
+        || std::abs(pc->getReference()->getM() / (Physics::m_p * 1e9) - 1) > 1e-12)
+        throw OpalException(
+                "ParallelTracker",
+                "SINGLEGAP requires an unpolarized positive proton and does not support restart.");
+    // Preserve the unrestricted host gap count. Only device transport needs
+    // uploaded descriptors and the 64-gap visit mask.
+    if (!usesHostCyclotronTransport()) prepareCyclotronBunchLattice();
+}
+
+void ParallelTracker::prepareCyclotronBunchLattice() {
+    std::vector<device_external::MappedCyclotronSector> sectors;
+    std::vector<std::pair<std::string, device_external::CyclotronGap>> gaps;
+    for (const auto& element : itsOpalBeamline_m.getElements()) {
+        const auto frame =
+                element->getMisalignment() * itsOpalBeamline_m.getCSTrafoLab2Local(element);
+        const device_external::Rigid rigid{frame.getOrigin(), frame.getRotationMatrix()};
+        if (auto* sector = dynamic_cast<CyclotronSector*>(element.get()))
+            sectors.push_back({rigid, sector->deviceField()});
+        else if (auto* gap = dynamic_cast<RFCavity*>(element.get()); gap && gap->isCyclotronGap())
+            gaps.push_back({gap->getName(), {rigid, gap->deviceGap()}});
+    }
+    std::sort(gaps.begin(), gaps.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+    if (sectors.empty() || gaps.size() > 64)
+        throw OpalException(
+                "ParallelTracker", "SINGLEGAP requires magnetic sectors and at most 64 gaps.");
+    device_external::CyclotronLattice lattice;
+    lattice.sectors = decltype(lattice.sectors)("cyclotron_sectors", sectors.size());
+    lattice.gaps    = decltype(lattice.gaps)("cyclotron_gaps", gaps.size());
+    auto hs         = Kokkos::create_mirror_view(lattice.sectors);
+    auto hg         = Kokkos::create_mirror_view(lattice.gaps);
+    for (size_t j = 0; j < sectors.size(); ++j)
+        hs(j) = sectors[j];
+    for (size_t j = 0; j < gaps.size(); ++j)
+        hg(j) = gaps[j].second;
+    Kokkos::deep_copy(lattice.sectors, hs);
+    Kokkos::deep_copy(lattice.gaps, hg);
+    cyclotronBunchLattice_m = lattice;
+    cyclotronFailure_m      = decltype(cyclotronFailure_m)("cyclotron_failure");
+}
+
+void ParallelTracker::advanceCyclotronParticle() {
+    auto pc           = itsBunch_m->getParticleContainer();
+    auto r            = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+    auto p            = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
+    const auto& toLab = pc->getToLabTrafo();
+    Vector_t<double, 3> position = toLab.transformTo(r(0)), momentum = toLab.rotateTo(p(0));
+    const double requestedDt = itsBunch_m->getdT();
+    // The preliminary reference trial has already selected the common
+    // duration. Include its terminal endpoint even if a coordinate round trip
+    // places this otherwise coincident particle a few ulps before the plane.
+    advanceCyclotronGaps(
+            position, momentum, itsBunch_m->getT(), requestedDt, pc->getReference()->getM(), false,
+            energyTargetReached_m,
+            static_cast<unsigned long long>(itsBunch_m->getGlobalTrackStep()) + 1);
+    r(0) = toLab.transformFrom(position);
+    p(0) = toLab.rotateFrom(momentum);
+    Kokkos::deep_copy(pc->R.getView(), r);
+    Kokkos::deep_copy(pc->P.getView(), p);
+}
+
 /**
  * @copybrief ParallelTracker::timeIntegration2
  */
 void ParallelTracker::timeIntegration2(BorisPusher& pusher) {
-    // Legacy note: cathode transport/emission was sequenced after space charge so that
-    // the first step of newborn particles omits self-fields; multi-container emission
-    // is handled separately in execute().
+    if (hasCyclotronGaps()) {
+        if (usesHostCyclotronTransport()) {
+            advanceCyclotronParticle();
+            return;
+        }
+        // Keep the device lambda in this existing public entry point: NVCC's
+        // extended-lambda wrapper must be able to name the enclosing function.
+        // Emission or loss may change the single-particle fast-path eligibility.
+        // Keep the immutable setup lazy for that transition as well as preparation.
+        if (!cyclotronBunchLattice_m) prepareCyclotronBunchLattice();
+        auto pc                  = itsBunch_m->getParticleContainer();
+        const auto& toLab        = pc->getToLabTrafo();
+        const double requestedDt = itsBunch_m->getdT();
+        double actualDt          = requestedDt;
+        const auto lattice       = *cyclotronBunchLattice_m;
+        const auto r = pc->R.getView(), p = pc->P.getView(), e = pc->E.getView(),
+                   b = pc->B.getView();
+        const device_external::Rigid frame{toLab.getOrigin(), toLab.getRotationMatrix()};
+        const double time = itsBunch_m->getT(), mass = pc->getReference()->getM();
+        const bool charged          = !bareTracking_m;
+        const bool terminalEndpoint = energyTargetReached_m;
+        // The common clock includes every accepted reference-frame composition;
+        // accumulation depends on their count, not on the timestep duration.
+        const auto frameSteps =
+                static_cast<unsigned long long>(itsBunch_m->getGlobalTrackStep()) + 1;
+        const bool predicted =
+                charged && spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::MIDPOINT;
+        // Fixed-size storage is allocated with the device lattice, not per particle
+        // or per step. Successful particles never write a global diagnostic record.
+        const auto failure = cyclotronFailure_m;
+        Kokkos::deep_copy(failure, rf_event::ParticleFailure{});
+        const auto ids = pc->ID.getView();
+        int failures   = 0;
+        Kokkos::parallel_reduce(
+                "Cyclotron::bunchStep", pc->getLocalNum(),
+                KOKKOS_LAMBDA(size_t i, int& failed) {
+                    auto localR       = r(i);
+                    const auto localP = p(i);
+                    if (predicted)
+                        localR -= (.5 * requestedDt * Physics::c
+                                   / Kokkos::sqrt(1 + dot(localP, localP)))
+                                  * localP;
+                    auto position = frame.pointTo(localR), momentum = frame.vectorTo(localP);
+                    rf_event::Diagnostic diagnostic;
+                    const bool ok = charged ? lattice.advanceWithSelfFields(
+                                                      position, momentum, frame.vectorTo(e(i)),
+                                                      frame.vectorTo(b(i)), time, actualDt, mass,
+                                                      &diagnostic, terminalEndpoint, frameSteps)
+                                            : lattice.advance(
+                                                      position, momentum, time, actualDt, mass,
+                                                      &diagnostic, terminalEndpoint, frameSteps);
+                    if (!ok) {
+                        ++failed;
+                        failure().capture(ids(i), diagnostic);
+                        return;
+                    }
+                    r(i) = frame.pointFrom(position);
+                    p(i) = frame.vectorFrom(momentum);
+                },
+                failures);
+        int globalFailures = 0;
+        MPI_Allreduce(
+                &failures, &globalFailures, 1, MPI_INT, MPI_SUM, ippl::Comm->getCommunicator());
+        if (globalFailures) {
+            const auto captured =
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), failure)();
+            if (captured.claimed) {
+                const auto& d = captured.diagnostic;
+                *gmsg << level1 << "SINGLEGAP failure rank=" << ippl::Comm->rank()
+                      << " id=" << captured.id << " cause="
+                      << (d.failure == rf_event::Failure::FieldSupport ? "field-support"
+                          : d.failure == rf_event::Failure::GapKick    ? "RF-kick"
+                                                                       : "invalid-step")
+                      << " gap-index=" << d.gap << " t[s]=" << d.time << " Rlab[m]=" << d.position
+                      << " Plab[beta*gamma]=" << d.momentum << endl;
+            }
+            throw OpalException(
+                    "ParallelTracker",
+                    "SINGLEGAP particle transport failed; see cause, ID and laboratory state "
+                    "above.");
+        }
+        if (energyTargetReached_m) {
+            itsBunch_m->setdT(actualDt);
+            pc->dt = actualDt;
+        }
+        return;
+    }
+    // The sampler supplies each newborn's remaining time for the kick and half drift.
+    // execute() places emission relative to the configured space-charge update.
     Inform m("ParallelTracker::timeIntegration2");
 
     IpplTimings::startTimer(timeIntegrationTimer2_m);
@@ -755,6 +1595,9 @@ void ParallelTracker::timeIntegration2(BorisPusher& pusher) {
             continue;
         }
         kickParticles(pusher, *pc);
+        if (pc->hasSpin()) {
+            evolveSpinHalfStep(*pc);  // second half of the spin rotation, momentum after the kick
+        }
         pushParticles(pusher, *pc);
         pc->dt = itsBunch_m->getdT();
     }
@@ -768,80 +1611,54 @@ void ParallelTracker::timeIntegration2(BorisPusher& pusher) {
     IpplTimings::stopTimer(timeIntegrationTimer2_m);
 }
 
-/**
- * @copybrief ParallelTracker::computeSpaceChargeFields
- *
- * @par Frame of reference
- * - Entry: @f$R@f$, @f$E@f$, @f$B@f$ in the reference (lab) frame.
- * - After transform to beam: @f$R@f$ in the beam frame (origin at reference, z along momentum).
- * - Inside computeSelfFields / bunchUpdate: mesh follows @f$R@f$, so mesh is in the beam frame.
- * - After transform back: @f$R@f$, @f$E@f$, @f$B@f$ in the reference frame again.
- * - After final bunchUpdate(): mesh matches reference-frame @f$R@f$.
- */
-void ParallelTracker::computeSpaceChargeFields(unsigned long long step) {
-    Inform m("ParallelTracker::computeSpaceChargeFields");
-    // Current limitation: space-charge transform/scatter/gather is applied via the primary
-    // container path only. Keep this behavior until the dedicated multi-container SC refactor.
-    if (!itsBunch_m->hasFieldSolver()) {
-        /*
-        This should not happen, so when we do not have a field solve, we can
-        throw an exception. If we have "no solver" and want to run it, we would
-        choose the null solver.
-        */
-        *gmsg << level1 << "no solver available!" << endl;
-        throw OpalException(
-                "ParallelTracker::computeSpaceChargeFields",
-                "Bunch has no field solver assigned! If you want to run without "
-                "space charge effects, please use TYPE=NONE for the field solver.");
+opalx::spacecharge::CoordinateFrameTransforms ParallelTracker::makeSpaceChargeFrameTransforms()
+        const {
+    const auto primary = itsBunch_m->getParticleContainer();
+    if (axisymmetricSpaceCharge_m) {
+        // Keep the cylindrical axis and cathode plane in the same fixed beamline frame
+        // used to launch particles. A moving mean-momentum axis would tilt the plane.
+        const auto trackerToAxis =
+                itsOpalBeamline_m.getCSTrafoLab2Local() * primary->getToLabTrafo();
+        return {trackerToAxis, trackerToAxis.inverted()};
+    }
+    constexpr double momentumTolerance = 1e-12;
+    Vector_t<double, 3> meanMomentum =
+            opalx::moments::compute(*primary, Moment::MeanMomentum).meanP();
+    double momentumLengthSquared = dot(meanMomentum, meanMomentum);
+
+    // The bunch mean can vanish with zero or one particle, or on an empty MPI rank. Prefer the
+    // reference-particle direction in that case and finally use +z so getQuaternion always
+    // receives a well-defined direction.
+    if (momentumLengthSquared < momentumTolerance * momentumTolerance) {
+        meanMomentum          = primary->getRefPartP();
+        momentumLengthSquared = dot(meanMomentum, meanMomentum);
+    }
+    if (momentumLengthSquared < momentumTolerance * momentumTolerance) {
+        meanMomentum = Vector_t<double, 3>(0, 0, 1);
     }
 
-    const size_t totalParticles = itsBunch_m->getTotalNumAllContainers();
-    if (totalParticles <= static_cast<size_t>(Options::minBinEmitted)) {
-        m << level4
-          << "Skipping space charge until more than MINBINEMITTED=" << Options::minBinEmitted
-          << " particles are present (total=" << totalParticles << ")." << endl;
-        return;
-    }
+    const Quaternion alignment = getQuaternion(meanMomentum, Vector_t<double, 3>(0, 0, 1));
+    // Eligible bare NONE ring solves have no fixed/image boundary. Keep their
+    // particles near the tracking origin
+    // instead of translating a microscopic bunch by the ever-growing sPos;
+    // that round trip quantizes R and biases repeated boundary trials.
+    // All other configurations, including PIC and cyclotron tracking, retain
+    // the established longitudinal origin.
+    const double originZ = boundaryControlled_m ? 0.0 : primary->get_sPos();
+    const CoordinateSystemTrafo solveToTracker(
+            Vector_t<double, 3>(0, 0, originZ), alignment.conjugate());
+    return {solveToTracker.inverted(), solveToTracker};
+}
 
-    itsBunch_m->calcBeamParameters();
-    m << level4 << "Calculate beam parameters done." << endl;
+ParallelTracker::SpaceChargeEmissionProgress ParallelTracker::spaceChargeEmissionProgress() const {
+    SpaceChargeEmissionProgress progress;
+    const double currentTime = itsBunch_m->getT();
 
-    // Use mean momentum for beam-frame alignment; with 0 or 1 particle get_pmean() can be
-    // zero or negligible (e.g. rank with no particles), which would make getQuaternion throw.
-    const double pmean_tol    = 1e-12;
-    Vector_t<double, 3> pmean = itsBunch_m->getParticleContainer()->getMeanP();
-    double pmean_len2         = dot(pmean, pmean);
-    if (pmean_len2 < pmean_tol * pmean_tol) {
-        pmean      = itsBunch_m->getParticleContainer()->getRefPartP();
-        pmean_len2 = dot(pmean, pmean);
-    }
-    if (pmean_len2 < pmean_tol * pmean_tol) {
-        pmean = Vector_t<double, 3>(0, 0, 1);
-    }
-    Quaternion alignment = getQuaternion(pmean, Vector_t<double, 3>(0, 0, 1));
-
-    CoordinateSystemTrafo beamToReferenceCSTrafo(
-            Vector_t<double, 3>(0, 0, itsBunch_m->getParticleContainer()->get_sPos()),
-            alignment.conjugate());
-
-    CoordinateSystemTrafo referenceToBeamCSTrafo = beamToReferenceCSTrafo.inverted();
-
-    // Transform particle positions to the beam frame.
-    referenceToBeamCSTrafo.transformBunchTo(
-            itsBunch_m->getParticleContainer()->R.getView(),
-            itsBunch_m->getParticleContainer()->getLocalNum());
-    m << level4 << "Transform particle positions to beam coordinate system done." << endl;
-
-    // While emission is still running, build this beam-frame mesh over the full source
-    // pulse length, matching old OPAL. Reset the flag immediately after this bunchUpdate so other
-    // updates use the actual particle bounds. Basically if only 5% of particles in the pulse are
-    // emitted, stretch the mesh in z direction by a factor of 100/5=20. The result is a mesh that
-    // is not too small in z (otherwise it would compresses the charge in the field solve and makes
-    // the early self-fields too strong. This is could produce excessive kicks, including backward
-    // kicks near the source.).
-    bool emissionMeshStretchActive = false;
-    double emittedFraction         = 1.0;
-    const double currentTime       = itsBunch_m->getT();
+    // While emission is active, CartesianPIC3D stretches its beam-frame mesh over the full source
+    // pulse length, matching old OPAL. For example, 5 percent emission produces approximately a
+    // factor-20 longitudinal stretch. Without it, early charge is compressed onto an artificially
+    // short mesh and can receive excessive self-field kicks, including kicks back into the source.
+    // The least-complete active source determines the required stretch.
     for (const auto& samplers : emittingSamplers_m) {
         for (const auto& sampler : samplers) {
             if (!sampler || sampler->isEmissionDone(currentTime)) {
@@ -849,57 +1666,199 @@ void ParallelTracker::computeSpaceChargeFields(unsigned long long step) {
             }
             const double samplerFraction = sampler->getEmittedFraction();
             if (samplerFraction < 1.0) {
-                emissionMeshStretchActive = true;
-                emittedFraction           = std::min(emittedFraction, samplerFraction);
+                progress.active   = true;
+                progress.fraction = std::min(progress.fraction, samplerFraction);
             }
         }
     }
-    itsBunch_m->setEmissionMeshProgress(emissionMeshStretchActive, emittedFraction);
-    itsBunch_m->bunchUpdate();
-    itsBunch_m->setEmissionMeshProgress(false, 1.0);
-    m << level5 << "Bunch updated for positions in beam coordinate system." << endl;
 
-    // For now we only solve on the primary particle container, so we also only repartition on the
-    // primary one. TODO: needs to be changed once we generalize the solver to multiple containers.
-    //
-    // Note that balance() is only called if it's triggered by the step counter. Otherwise the check
-    // is short circuited.
-    size_type totalParticlesPrimary = itsBunch_m->getParticleContainer()->getTotalNum();
-    if (repartFreq_m > 0 && step % repartFreq_m + 1 == repartFreq_m
-        && itsBunch_m->getLoadBalancer()->balance(totalParticlesPrimary)) {
-        doBinaryRepartition();
-        m << level4 << "Binary repartition done." << endl;
+    if (Options::aggressiveStateSync) {
+        // Preserve legacy state convergence across ranks: any active source keeps stretching
+        // enabled, and the minimum emitted fraction supplies the most conservative domain length.
+        bool globallyActive = progress.active;
+        ippl::Comm->allreduce(progress.active, globallyActive, 1, std::logical_or<bool>());
+        const double localFraction =
+                progress.active ? std::clamp(progress.fraction, 0.0, 1.0) : 1.0;
+        double globalFraction = localFraction;
+        ippl::Comm->allreduce(localFraction, globalFraction, 1, std::less<double>());
+        progress.active   = globallyActive;
+        progress.fraction = globallyActive ? globalFraction : 1.0;
+    } else {
+        progress.fraction = progress.active ? std::clamp(progress.fraction, 0.0, 1.0) : 1.0;
+    }
+    return progress;
+}
+
+void ParallelTracker::computeSpaceChargeFields(OrbitThreader& sourceOth, bool birthsIncluded) {
+    solveSpaceChargeFields(sourceOth, birthsIncluded, std::nullopt);
+}
+
+/**
+ * @copybrief ParallelTracker::computeSpaceChargeFields
+ *
+ * @par Frame of reference
+ * - Entry: @f$R@f$, @f$E@f$, @f$B@f$ in the reference (lab) frame.
+ * - After transform to beam: @f$R@f$ in the beam frame (origin at reference, z along momentum).
+ * - Inside the selected algorithm: temporary solver-specific frames are restored on success.
+ * - After transform back: @f$R@f$, @f$E@f$, @f$B@f$ in the reference frame again.
+ */
+void ParallelTracker::solveSpaceChargeFields(
+        OrbitThreader& sourceOth, bool birthsIncluded,
+        std::optional<SpaceChargeEmissionProgress> progressBeforeBirth) {
+    Inform m("ParallelTracker::computeSpaceChargeFields");
+    if (spaceChargeSolver_m == nullptr) {
+        throw OpalException(
+                "ParallelTracker::computeSpaceChargeFields",
+                "No space-charge solver is available. Use TYPE=NONE for a configured no-op "
+                "solver.");
     }
 
-    // itsBunch_m->setGlobalMeanR(itsBunch_m->get_centroid());
+    if (elementInteractions_m.suppressesDefaultSelfField()) {
+        return;
+    }
 
-    itsBunch_m->computeSelfFields();
-    m << level3 << "Compute self fields done." << endl;
+    const size_t totalParticles = itsBunch_m->getTotalNumAllContainers();
+    bool interactionHandled     = false;
+    const bool solved           = spaceChargeSolver_m->solveForPopulation(
+            totalParticles, static_cast<size_t>(Options::minBinEmitted),
+            [&] {
+                // Ends when the context is returned, before the solve.
+                tracking_timing::Region prepareProfile(tracking_timing::Stage::SCPrepare);
+                const auto frames = makeSpaceChargeFrameTransforms();
+                const auto emission =
+                        progressBeforeBirth ? *progressBeforeBirth : spaceChargeEmissionProgress();
 
-    // Transform positions back to the reference frame.
-    const size_t nLocRef = itsBunch_m->getParticleContainer()->getLocalNum();
-    beamToReferenceCSTrafo.transformBunchTo(
-            itsBunch_m->getParticleContainer()->R.getView(), nLocRef);
-    m << level5 << "Transform particle positions back to reference coordinate system done." << endl;
-    // Rotate E and B back to the reference frame.
-    beamToReferenceCSTrafo.rotateBunchTo(itsBunch_m->getParticleContainer()->E.getView(), nLocRef);
-    m << level5 << "Rotate E fields back to reference coordinate system done." << endl;
-    beamToReferenceCSTrafo.rotateBunchTo(itsBunch_m->getParticleContainer()->B.getView(), nLocRef);
-    m << level5
-      << "Rotate B fields back to reference coordinate system done. ComputeSelfFields done."
-      << endl;
-    // Rebuild mesh from reference-frame R (computeSelfFields used beam-frame bunchUpdate).
-    itsBunch_m->bunchUpdate();
-    m << level5 << "Bunch updated for positions in reference coordinate system." << endl;
+                for (std::size_t index = 0; index < spaceChargeContainerActivity_m.size();
+                     ++index) {
+                    spaceChargeContainerActivity_m[index] = itsBunch_m->isPcActive(index) ? 1 : 0;
+                }
+
+                using namespace opalx::spacecharge;
+                const std::size_t step = static_cast<std::size_t>(itsBunch_m->getGlobalTrackStep());
+
+                // Algorithms borrow the stable containers at construction; this context supplies
+                // step state.
+                SpaceChargeStepState stepState{
+                        step,
+                        itsBunch_m->getT(),
+                        itsBunch_m->getdT(),
+                        emission.active || birthsIncluded,
+                        emission.fraction,
+                        ippl::Comm->size(),
+                        frames};
+                return SpaceChargeSolveContext(
+                        spaceChargeContainerActivity_m, std::move(stepState));
+            },
+            [&](const opalx::spacecharge::SpaceChargeSolveContext& context) {
+                if (elementInteractions_m.size() == 0) return false;
+                using namespace opalx::spacecharge;
+                auto stepState = context.stepState();
+                // Collective fixed domains use reference-local coordinates: rotate only.
+                // Ordinary solves retain master's translated frame and cathode convention.
+                const CoordinateSystemTrafo interactionToBeam(
+                        Vector_t<double, 3>(0.0), stepState.frames.trackerToSolve.getRotation());
+                const CoordinateFrameTransforms interactionFrames{
+                        interactionToBeam, interactionToBeam.inverted()};
+                stepState.frames = interactionFrames;
+                const SpaceChargeSolveContext interactionSolveContext(
+                        context.trackingActive(), std::move(stepState));
+                ElementInteractionContext interactionContext{*itsBunch_m};
+                interactionContext.sourceOrbitThreader    = &sourceOth;
+                interactionContext.referenceToBeamCSTrafo = &interactionFrames.trackerToSolve;
+                interactionContext.beamToReferenceCSTrafo = &interactionFrames.solveToTracker;
+                interactionContext.message                = &m;
+                interactionContext.endOfLine              = &globalEOL_m;
+                interactionContext.spaceChargeSolver      = spaceChargeSolver_m;
+                interactionContext.spaceChargeContext     = &interactionSolveContext;
+                interactionHandled =
+                        elementInteractions_m
+                                .execute(ElementInteractionPhase::SelfField, interactionContext)
+                                .selfFieldHandled;
+                return interactionHandled;
+            });
+    if (!solved) {
+        m << level4
+          << "Skipping space charge until more than MINBINEMITTED=" << Options::minBinEmitted
+          << " particles are present (total=" << totalParticles << ")." << endl;
+        return;
+    }
+    if (!interactionHandled) {
+        dumpSpaceChargePrimaryFieldH5();
+    }
+    m << level3 << "Compute space-charge fields done." << endl;
+}
+
+void ParallelTracker::dumpSpaceChargePrimaryFieldH5() const {
+    if (!itsDataSink_m || !itsBunch_m) {
+        return;
+    }
+
+    const long long step = itsBunch_m->getGlobalTrackStep();
+    if (!opalx::diagnostics::spaceChargeFieldDumpRequested(
+                std::getenv("OPALX_SC_FIELD_H5_STEPS"), step)) {
+        return;
+    }
+
+    const size_t nContainers = itsBunch_m->getNumParticleContainers();
+    std::vector<std::array<Vector_t<double, 3>, 2>> fdByContainer(nContainers);
+    const auto moments = momentsOfContainers(true, false, false, {});
+    for (auto& fields : fdByContainer) {
+        fields[0] = Vector_t<double, 3>(0.0);
+        fields[1] = Vector_t<double, 3>(0.0);
+    }
+    itsDataSink_m->dumpH5(*itsBunch_m, fdByContainer, moments);
+}
+
+void ParallelTracker::advanceCollectiveRK4(
+        const std::vector<std::shared_ptr<OrbitThreader>>& oths,
+        tracking_timing::Region& phaseProfile) {
+    using tracking_timing::Stage;
+    phaseProfile.switchTo(Stage::Control);
+    const double time = itsBunch_m->getT();
+    const double dt   = itsBunch_m->getdT();
+    applySourcePlaneLoss();
+    const auto progress   = spaceChargeEmissionProgress();
+    const auto population = itsBunch_m->getTotalNumAllContainers();
+    emitFromEmissionSources(time, dt, true);
+    const bool birthsIncluded = itsBunch_m->getTotalNumAllContainers() > population;
+    phaseProfile.switchTo(Stage::SpaceCharge);
+    resetFields();
+    solveSpaceChargeFields(*oths[0], birthsIncluded, progress);
+
+    phaseProfile.switchTo(Stage::Transport1);
+    rk4Stepper_m.advance(*itsBunch_m, [&](double fraction, bool recordMonitors) {
+        const opalx::FieldEvaluationTime stageTime{time, dt, fraction, birthsIncluded};
+        phaseProfile.switchTo(Stage::External);
+        computeExternalFields(oths, recordMonitors, &stageTime);
+        phaseProfile.switchTo(Stage::Transport1);
+    });
+}
+
+void ParallelTracker::applySourcePlaneLoss() {
+    const external_field_timing::Region timer(external_field_timing::Stage::SourceLoss);
+    const size_t marked = boundaryControlled_m ? 0 : markBackwardParticlesAtSourcePlane();
+    if (marked > 0) {
+        Inform msg("ParallelTracker ", *gmsg);
+        deleteInvalidParticles(
+                true, msg, "backward source-plane particles during field evaluation");
+    }
 }
 
 /**
  * @copybrief ParallelTracker::computeExternalFields
  */
 void ParallelTracker::computeExternalFields(
-        const std::vector<std::shared_ptr<OrbitThreader>>& oths) {
+        const std::vector<std::shared_ptr<OrbitThreader>>& oths, bool recordMonitors,
+        const opalx::FieldEvaluationTime* stageTime) {
+    // Event integration evaluates fields spatially at each substep, without the
+    // coasting threader's path-length index. No continuous RF impulse is added.
+    if (hasCyclotronGaps()) return;
+    const external_field_timing::Context context;
+    using external_field_timing::Region;
+    using external_field_timing::Stage;
+    // Do not charge previously queued PIC work to the external-field parent.
+    if (external_field_timing::inExternalFields) Kokkos::fence();
     IpplTimings::startTimer(fieldEvaluationTimer_m);
-    Inform msg("ParallelTracker ", *gmsg);
 
     // Source-plane loss has to be handled here, before external fields are evaluated. Deferring it
     // to the post-step invalid-particle cleanup would let particles behind the cathode receive one
@@ -907,21 +1866,39 @@ void ParallelTracker::computeExternalFields(
     //
     // "Source-plane" refers to the X/Y plane at z=R0Z defined through the emitting EMISSIONSOURCE,
     // from where particles are emitted. It can happen that particles land behind the source plane
-    // because e.g. of self-field kicks. Particles with negative z momentum located behind R0Z (with
-    // a certain threshold) are then removed from the simulation.
-    const size_t nSourceMarked = markBackwardParticlesAtSourcePlane();
-    if (nSourceMarked > 0) {
-        deleteInvalidParticles(
-                true, msg, "backward source-plane particles during external-field evaluation");
+    // because e.g. of space-charge kicks. Particles with negative z momentum located behind R0Z
+    // (with a certain threshold) are then removed from the simulation.
+    if (!collectiveRK4_m) applySourcePlaneLoss();
+
+    {
+        const Region timer(Stage::FieldPass);
+        forEachElementInBunchFrame(
+                oths,
+                [this, recordMonitors, stageTime](
+                        const std::shared_ptr<ElementBase>& element,
+                        const std::shared_ptr<ParticleContainer_t>& pc) {
+                    // Trial steps must not append monitor records.
+                    if (element->getType() != ElementType::MONITOR
+                        || (recordMonitors && !spatialRing_m)) {
+                        if (stageTime)
+                            element->applyAtTime(pc, *stageTime);
+                        else
+                            element->apply(pc);
+                    }
+                },
+                spatialRing_m, {}, true, stageTime);
     }
 
-    forEachElementInBunchFrame(
-            oths, [](const std::shared_ptr<ElementBase>& element,
-                     const std::shared_ptr<ParticleContainer_t>& pc) {
-                // Apply element to this iteration's particle container.
-                element->apply(pc);
-            });
+    if (recordMonitors && spatialRing_m && !boundaryControlled_m && hasMonitors_m) {
+        const Region timer(Stage::MonitorPass);
+        // Monitors predict a crossing during dt; unlike field support, their
+        // selection must include nearby planes outside the current midpoint.
+        forEachElementInBunchFrame(oths, [](const auto& element, const auto& pc) {
+            if (element->getType() == ElementType::MONITOR) element->apply(pc);
+        });
+    }
 
+    if (external_field_timing::inExternalFields) Kokkos::fence();
     IpplTimings::stopTimer(fieldEvaluationTimer_m);
 }
 
@@ -933,6 +1910,24 @@ void ParallelTracker::forEachElementInBunchFrame(
         const std::function<void(
                 const std::shared_ptr<ElementBase>&, const std::shared_ptr<ParticleContainer_t>&)>&
                 func) {
+    forEachElementInBunchFrame(oths, func, false);
+}
+
+void ParallelTracker::forEachElementInBunchFrame(
+        const std::vector<std::shared_ptr<OrbitThreader>>& oths,
+        const std::function<void(
+                const std::shared_ptr<ElementBase>&, const std::shared_ptr<ParticleContainer_t>&)>&
+                func,
+        bool spatialCandidates,
+        const std::function<void(
+                const std::shared_ptr<ElementBase>&, const std::shared_ptr<ParticleContainer_t>&,
+                const CoordinateSystemTrafo&)>& apertureFunc,
+        bool frameAwareFields, const opalx::FieldEvaluationTime* stageTime) {
+    using external_field_timing::Region;
+    using external_field_timing::Stage;
+    const auto cyclotronSectors =
+            ringPeriod_m > 0 ? itsOpalBeamline_m.getElementByType(ElementType::CYCLOTRONSECTOR)
+                             : ElementList{};
     const size_t nContainers = itsBunch_m->getNumParticleContainers();
     for (size_t ci = 0; ci < nContainers; ++ci) {
         if (!itsBunch_m->isPcActive(ci)) {
@@ -947,21 +1942,17 @@ void ParallelTracker::forEachElementInBunchFrame(
             continue;
         }
 
-        // Bunch bounds for this container.
+        tracking_timing::Region apertureQuery(
+                tracking_timing::Stage::ApertureQuery, tracking_timing::inApertures);
+        // Bunch bounds for this container; an empty container queries the path length itself.
+        // The spatial candidate search reads them only to select cyclotron sectors.
         Vector_t<double, 3> rmin(0.0), rmax(0.0);
-        if (pc->getTotalNum() > 0) {
-            pc->computeMinMaxR();
-            rmin = pc->getMinR();
-            rmax = pc->getMaxR();
-
-            // get_bounds returns cached mesh extents (rmin_m/rmax_m). These are
-            // sentinel values (DBL_MAX / DBL_MIN) when the mesh hasn't been
-            // computed yet — e.g. immediately after the first particles are emitted
-            // before calcBeamParameters() has run.  Fall back to zero so the query
-            // uses pathLength_m as the centre with zero half-width.
-            if (!std::isfinite(rmin(2)) || !std::isfinite(rmax(2))) {
-                rmin = rmax = 0.0;
-            }
+        if (pc->getTotalNum() > 0
+            && (stageTime || !spatialCandidates || !cyclotronSectors.empty())) {
+            const Region timer(Stage::Bounds);
+            const auto bounds = opalx::moments::compute(*pc, Moment::Bounds);
+            rmin              = bounds.minR();
+            rmax              = bounds.maxR();
         }
 
         // Get elements at bunch position. The bunch's local-Z bounds are mapped to a path-length
@@ -969,29 +1960,127 @@ void ParallelTracker::forEachElementInBunchFrame(
         // approximation: local-Z adds linearly to the path length s (exact only for a straight
         // reference path).
         IndexMap::value_t elements;
-        try {
-            const double centre = pc->get_sPos() + 0.5 * (rmax(2) + rmin(2));
-            elements            = oths[ci]->query(centre, rmax(2) - rmin(2));
-        } catch (IndexMap::OutOfBounds& e) {
-            globalEOL_m = true;
-            continue;
+        if (spatialCandidates && !stageTime) {
+            const Region candidateTimer(Stage::Candidates);
+            // Conservative spatial candidate set for curved trajectories. The
+            // existing per-element device kernels apply their exact support test.
+            const auto all     = itsOpalBeamline_m.getElements();
+            const auto lattice = deviceRingFields_m;
+            Kokkos::View<int*> active;
+            {
+                const Region timer(Stage::CandidateAlloc);
+                active = Kokkos::View<int*>("Boris::activeElements", all.size());
+            }
+            const auto r      = pc->R.getView();
+            const auto& frame = pc->getToLabTrafo();
+            const device_external::Rigid toLab{frame.getOrigin(), frame.getRotationMatrix()};
+            Region scanTimer(Stage::CandidateScan);
+            Kokkos::parallel_for(
+                    "Boris::spatialCandidates", pc->getLocalNum(), KOKKOS_LAMBDA(size_t i) {
+                        const auto lab = toLab.pointTo(r(i));
+                        for (size_t j = 0; j < lattice.elements.extent(0); ++j)
+                            if (lattice.elements(j).contains(lab))
+                                Kokkos::atomic_exchange(&active(j), 1);
+                    });
+            scanTimer.stop();
+            Region copyTimer(Stage::CandidateCopy);
+            auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), active);
+            copyTimer.stop();
+            // Element application and frame changes operate on local particles
+            // only. Keep these flags local: this pointer-ordered element set
+            // has no common index across MPI ranks. The timestep decision is
+            // separately collective in boundaryCrossed().
+            const Region hostTimer(Stage::CandidateHost);
+            size_t j = 0;
+            for (const auto& element : all) {
+                if (host(j++)) elements.insert(element);
+            }
+        } else
+            try {
+                const Region timer(Stage::PathQuery);
+                const double centre = pc->get_sPos() + 0.5 * (rmax(2) + rmin(2));
+                elements            = oths[ci]->query(centre, rmax(2) - rmin(2));
+            } catch (IndexMap::OutOfBounds& e) {
+                globalEOL_m = true;
+                if (!stageTime) continue;
+            }
+
+        if (stageTime) {
+            // The path index still provides end-of-line and monitor lookup. Field candidates
+            // come from the actual stage box, identical on every rank after the bounds reduction.
+            const Region timer(Stage::Candidates);
+            std::erase_if(elements, [](const auto& element) {
+                return element->getType() != ElementType::MONITOR;
+            });
+            if (pc->getTotalNum() > 0) {
+                for (const auto& element : rk4StageElements_m) {
+                    const auto toLocal = itsOpalBeamline_m.getMisalignment(element)
+                                         * (itsOpalBeamline_m.getCSTrafoLab2Local(element)
+                                            * pc->getToLabTrafo());
+                    if (fieldMayIntersect(*element, toLocal, rmin, rmax)) elements.insert(element);
+                }
+            }
         }
 
-        // Iterate over all elements.
-        IndexMap::value_t::const_iterator it        = elements.begin();
-        const IndexMap::value_t::const_iterator end = elements.end();
-        for (; it != end; ++it) {
-            CoordinateSystemTrafo refToLocalCSTrafo =
-                    (itsOpalBeamline_m.getMisalignment((*it))
-                     * (itsOpalBeamline_m.getCSTrafoLab2Local((*it)) * pc->getToLabTrafo()));
+        // The threader's measured first-turn period is not TRACK's orbit or
+        // every physical particle's orbit. Select mapped sectors spatially at
+        // the current midpoint, even when their path-index membership differs.
+        if (!stageTime && !cyclotronSectors.empty())
+            elements = device_external::selectCyclotronCandidates(
+                    cyclotronSectors, pc->getToLabTrafo(), rmin, rmax, std::move(elements));
 
+        // Frame round trips do not commute exactly in floating point. Use the
+        // prepared occurrence order for spatial cyclotron callbacks as well as
+        // bare analytic rings. RK4 also uses the same order on every rank for field
+        // kernels that perform bunch-wide collectives.
+        Region orderTimer(Stage::CandidateOrder);
+        const auto ordered =
+                (stageTime || !cyclotronSectors.empty() || (spatialRing_m && bareTracking_m))
+                        ? device_external::orderedCandidates(itsOpalBeamline_m, elements)
+                        : std::vector<std::shared_ptr<ElementBase>>(
+                                  elements.begin(), elements.end());
+        orderTimer.stop();
+        apertureQuery.stop();
+        for (const auto& element : ordered) {
+            if (apertureFunc && !element->getFlagDeleteOnTransverseExit()) continue;
+            Region setupTimer(Stage::FrameSetup);
+            CoordinateSystemTrafo refToLocalCSTrafo =
+                    (itsOpalBeamline_m.getMisalignment(element)
+                     * (itsOpalBeamline_m.getCSTrafoLab2Local(element) * pc->getToLabTrafo()));
+
+            setupTimer.stop();
+            if (apertureFunc) {
+                const tracking_timing::Region apertureMark(tracking_timing::Stage::ApertureMark);
+                apertureFunc(element, pc, refToLocalCSTrafo);
+                continue;
+            }
+            if (frameAwareFields) {
+                const Region timer(Stage::ElementApply);
+                if (device_external::applyInBunchFrame(*element, pc, refToLocalCSTrafo, stageTime))
+                    continue;
+            }
             CoordinateSystemTrafo localToRefCSTrafo = refToLocalCSTrafo.inverted();
 
-            pc->transformBunch(refToLocalCSTrafo);
+            {
+                const Region timer(Stage::ToLocal);
+                const tracking_timing::Region apertureFrame(
+                        tracking_timing::Stage::ApertureFrames, tracking_timing::inApertures);
+                pc->transformBunch(refToLocalCSTrafo);
+            }
 
-            func(*it, pc);
+            {
+                const Region timer(Stage::ElementApply);
+                const tracking_timing::Region apertureMark(
+                        tracking_timing::Stage::ApertureMark, tracking_timing::inApertures);
+                func(element, pc);
+            }
 
-            pc->transformBunch(localToRefCSTrafo);
+            {
+                const Region timer(Stage::ToBunch);
+                const tracking_timing::Region apertureFrame(
+                        tracking_timing::Stage::ApertureFrames, tracking_timing::inApertures);
+                pc->transformBunch(localToRefCSTrafo);
+            }
         }
     }
 }
@@ -1001,13 +2090,18 @@ void ParallelTracker::forEachElementInBunchFrame(
  */
 size_t ParallelTracker::applyElementApertures(
         const std::vector<std::shared_ptr<OrbitThreader>>& oths) {
+    // The restricted sector/gap path checks its own field support during stepping.
+    if (hasCyclotronGaps()) return 0;
+    const tracking_timing::ApertureContext apertureContext;
     size_t localMarked = 0;
     forEachElementInBunchFrame(
-            oths, [&localMarked](
-                          const std::shared_ptr<ElementBase>& element,
-                          const std::shared_ptr<ParticleContainer_t>& pc) {
-                // Marks are flushed by the single end-of-step deletion in execute().
-                localMarked += element->markOutsideAperture(pc);
+            oths, {}, false,
+            [&localMarked](
+                    const std::shared_ptr<ElementBase>& element,
+                    const std::shared_ptr<ParticleContainer_t>& pc,
+                    const CoordinateSystemTrafo& toLocal) {
+                // Keep the same element-specific virtual aperture predicate.
+                localMarked += element->markOutsideAperture(pc, &toLocal);
             });
 
     size_t globalMarked = 0;
@@ -1018,7 +2112,7 @@ size_t ParallelTracker::applyElementApertures(
 /**
  * @copybrief ParallelTracker::emitFromEmissionSources
  */
-void ParallelTracker::emitFromEmissionSources(double t, double dt) {
+void ParallelTracker::emitFromEmissionSources(double t, double dt, bool atBirth) {
     const auto& containers = itsBunch_m->getParticleContainers();
     for (size_t ci = 0; ci < containers.size(); ++ci) {
         const auto& pc = containers[ci];
@@ -1040,7 +2134,10 @@ void ParallelTracker::emitFromEmissionSources(double t, double dt) {
         if (ci < emittingSamplers_m.size()) {
             for (const auto& sampler : emittingSamplers_m[ci]) {
                 if (sampler) {
-                    sampler->emitParticles(t, dt);
+                    if (atBirth)
+                        sampler->emitParticlesAtBirth(t, dt);
+                    else
+                        sampler->emitParticles(t, dt);
                 }
             }
         }
@@ -1049,7 +2146,6 @@ void ParallelTracker::emitFromEmissionSources(double t, double dt) {
         pc->setM(pc->getMassPerParticle());
         pc->setQ(pc->getChargePerParticle());
         // itsBunch_m->updateNumTotal(); // handled internally by ippl
-        // itsBunch_m->bunchUpdate();
 
         // Sanity guard: the total number of macroparticles in the bunch must
         // never exceed the globally configured BEAM::NALLOC value. Overshooting
@@ -1091,6 +2187,12 @@ size_t ParallelTracker::applyGlobalProcesses(double dt) {
             }
         }
     }
+    // A decay may have put the first particles into an empty daughter container. Switch it on
+    // now, so its particles take part in the next step's first push. nMarked is the global
+    // count, so every rank does the same.
+    if (nMarked > 0) {
+        itsBunch_m->refreshPcActiveAfterEmit();
+    }
     return nMarked;
 }
 
@@ -1122,19 +2224,16 @@ size_t ParallelTracker::deleteInvalidParticles(
 size_t ParallelTracker::markBackwardParticlesAtSourcePlane() {
     /// \todo this function should probably be integrated as a GunSource element similar to old
     /// OPAL.
-    auto* bsolver = itsBunch_m->getFieldSolver();
-    if (!bsolver) {
+    if (spaceChargeSolver_m == nullptr) {
         return 0;
     }
 
-    const bool imageChargeConfigured   = bsolver->isImageChargeEnabled();
-    const bool shiftedGreensConfigured = bsolver->isShiftedGreensEnabled();
-    if (!imageChargeConfigured && !shiftedGreensConfigured) {
+    using namespace opalx::spacecharge;
+    if (dirichletPlane_m.kind == DirichletPlaneType::None) {
         return 0;
     }
 
-    const double sourcePlaneZ = imageChargeConfigured ? bsolver->getImageChargePlaneZ()
-                                                      : bsolver->getShiftedGreensPlaneZ();
+    const double sourcePlaneZ = dirichletPlane_m.planeZ;
     // Legacy OPAL's SOURCE element is 5 cm long and is shifted upstream from ELEMEDGE.
     // Source::apply deletes only once a particle crosses the element-local entrance plane
     // (Rz <= 0), not when it crosses the cathode/image plane at ELEMEDGE.
@@ -1189,6 +2288,130 @@ size_t ParallelTracker::markBackwardParticlesAtSourcePlane() {
     return static_cast<size_t>(globalTotalMarked);
 }
 
+/** Trial support checks use the same total midpoint E/B as the eventual kick.
+ * No particle is kicked here. All flags are reduced before choosing a shared dt.
+ */
+bool ParallelTracker::boundaryCrossed(double dt) {
+    const auto pc     = itsBunch_m->getParticleContainer();
+    const auto& frame = pc->getToLabTrafo();
+    const device_external::Rigid toLab{frame.getOrigin(), frame.getRotationMatrix()};
+    const auto lattice = deviceRingFields_m;
+    const auto r = pc->R.getView(), p = pc->P.getView();
+    const auto e = pc->E.getView(), b = pc->B.getView();
+    const auto ids           = pc->ID.getView();
+    const auto controlStride = boundaryControlStride_m;
+    const double mass = pc->getReference()->getM(), charge = pc->getReference()->getQ();
+    int local = 0, localInvalid = 0;
+    Kokkos::parallel_reduce(
+            "Boris::supportTrial", pc->getLocalNum(),
+            KOKKOS_LAMBDA(size_t i, int& crossed, int& invalid) {
+                const auto start = boris_midpoint::halfDrift(r(i), p(i), -dt);
+                const auto end = boris_midpoint::endpoint(r(i), p(i), e(i), b(i), dt, mass, charge);
+                const auto labStart    = toLab.pointTo(start);
+                const auto labMidpoint = toLab.pointTo(r(i));
+                const auto labEnd      = toLab.pointTo(end.position);
+                bool finite            = Kokkos::isfinite(dot(p(i), p(i)))
+                              && Kokkos::isfinite(dot(end.momentum, end.momentum));
+                for (unsigned d = 0; d < 3; ++d) {
+                    finite = finite && Kokkos::isfinite(r(i)(d)) && Kokkos::isfinite(p(i)(d))
+                             && Kokkos::isfinite(e(i)(d)) && Kokkos::isfinite(b(i)(d))
+                             && Kokkos::isfinite(labStart(d)) && Kokkos::isfinite(labMidpoint(d))
+                             && Kokkos::isfinite(labEnd(d)) && Kokkos::isfinite(end.momentum(d));
+                }
+                if (!finite) {
+                    ++invalid;
+                    return;
+                }
+                if (!experimental_boundary::selected(ids(i), controlStride)) return;
+                if (lattice.differentSupport(labStart, labMidpoint)
+                    || lattice.differentSupport(labStart, labEnd))
+                    ++crossed;
+            },
+            Kokkos::Sum<int>(local), Kokkos::Sum<int>(localInvalid));
+    int invalid = 0;
+    ippl::Comm->allreduce(localInvalid, invalid, 1, std::plus<int>());
+    if (invalid)
+        throw OpalException(
+                "ParallelTracker::boundaryCrossed",
+                "Nonfinite particle state or fields in a Boris midpoint trial.");
+    // The existing collective trial wrapper publishes a root-only exception
+    // before any rank enters the final reduction. Encode the Boolean as 1/2
+    // because that wrapper validates a finite, strictly positive result.
+    const double referenceCrossing =
+            track_reference::collectiveTerminalStep(ippl::Comm->getCommunicator(), [&] {
+                const auto r0  = pc->getRefPartR();
+                const auto rm  = boris_midpoint::halfDrift(r0, pc->getRefPartP(), dt);
+                const auto end = track_reference::advanceInBeamline(
+                        itsOpalBeamline_m, *pc->getReference(), {r0, pc->getRefPartP()}, dt,
+                        itsBunch_m->getT() + dt, false);
+                for (unsigned d = 0; d < 3; ++d)
+                    if (!std::isfinite(r0(d)) || !std::isfinite(rm(d))
+                        || !std::isfinite(end.position(d)) || !std::isfinite(end.momentum(d)))
+                        throw std::runtime_error(
+                                "Nonfinite reference state in a Boris midpoint trial");
+                const auto initial = itsOpalBeamline_m.getElements(r0);
+                return initial != itsOpalBeamline_m.getElements(rm)
+                                       || initial != itsOpalBeamline_m.getElements(end.position)
+                               ? 2.
+                               : 1.;
+            });
+    if (ippl::Comm->rank() == 0 && referenceCrossing == 2.) ++local;
+    int global = 0;
+    ippl::Comm->allreduce(local, global, 1, std::plus<int>());
+    return global != 0;
+}
+
+/** Undo only an uncommitted first drift. PIC may have migrated particles, so
+ * reconstruct on current ownership from midpoint R and unchanged P, never from
+ * index-matched scratch views. Solver frame roundoff is not exactly reversible.
+ */
+void ParallelTracker::reverseTrialDrift(double dt) {
+    const auto pc = itsBunch_m->getParticleContainer();
+    const auto r = pc->R.getView(), p = pc->P.getView();
+    Kokkos::parallel_for(
+            "Boris::rejectHalfDrift", pc->getLocalNum(),
+            KOKKOS_LAMBDA(size_t i) { r(i) = boris_midpoint::halfDrift(r(i), p(i), -dt); });
+    Kokkos::fence();
+}
+
+void ParallelTracker::prepareBoundaryStep(
+        BorisPusher& pusher, const std::vector<std::shared_ptr<OrbitThreader>>& oths,
+        boris_step::Control& schedule) {
+    for (;;) {
+        ++boundaryTrials_m;
+        boundaryStepDt_m = schedule.step();
+        changeDT();
+        if (schedule.canSplit() && boundaryStepDt_m > deviceRingFields_m.maximumStep) {
+            ++boundaryRejected_m;
+            schedule.split();
+            continue;
+        }
+        if (spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::PRESTEP) {
+            resetFields();
+            computeSpaceChargeFields(*oths[0]);
+        }
+        timeIntegration1(pusher);
+        if (spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::MIDPOINT) {
+            resetFields();
+            computeSpaceChargeFields(*oths[0]);
+        }
+        computeExternalFields(oths);
+        const bool crossed = boundaryCrossed(boundaryStepDt_m);
+        if (!schedule.canSplit() || !crossed) {
+            // Commit monitor records once at the accepted midpoint. Passive
+            // PROBEs are recorded separately and do not require this traversal.
+            if (hasMonitors_m)
+                forEachElementInBunchFrame(oths, [](const auto& element, const auto& pc) {
+                    if (element->getType() == ElementType::MONITOR) element->apply(pc);
+                });
+            return;
+        }
+        reverseTrialDrift(boundaryStepDt_m);
+        ++boundaryRejected_m;
+        schedule.split();
+    }
+}
+
 /**
  * @copybrief ParallelTracker::resetFields
  */
@@ -1218,12 +2441,13 @@ void ParallelTracker::pushParticles(
     // (sampled during emission) are pushed proportionally to their sub-timestep fraction.
     pc.switchToUnitlessPositions();
 
-    auto Rview = pc.R.getView();
-    auto Pview = pc.P.getView();
-    // auto dtview = pc.dt.getView();
+    const auto Rview  = pc.R.getView();
+    const auto Pview  = pc.P.getView();
+    const auto dtview = pc.dt.getView();
 
     Kokkos::parallel_for(
             "pushParticles", pc.getLocalNum(), KOKKOS_LAMBDA(const size_t i) {
+                if (dtview(i) == 0.0) return;
                 // Half drift: x_{n+1/2} = x_n + (dt/2) * v; unitless form via pusher.push(..., 0).
                 // TODO: verify sign convention for half-step push.
                 Vector_t<double, 3> x = Rview(i);
@@ -1238,8 +2462,6 @@ void ParallelTracker::pushParticles(
     // itsBunch_m->getParticleContainer()->update();
     Kokkos::fence();
     ippl::Comm->barrier();
-    pc.markMomentsDirty();
-    // itsBunch_m->bunchUpdate();
 }
 
 /**
@@ -1279,7 +2501,6 @@ void ParallelTracker::kickParticles(
     */
     Kokkos::fence();
     ippl::Comm->barrier();
-    pc.markMomentsDirty();
 
     m << level5 << "Completed parallel kick operation." << endl;
 }
@@ -1294,27 +2515,30 @@ void ParallelTracker::evolveSpinTBMT() {
         if (!pc || !pc->hasSpin()) {
             continue;
         }
-
-        const PartData& ref = *pc->getReference();
-        const double mass   = ref.getM();
-        const double charge = ref.getQ();
-        const double anom   = ref.getAnomaly();
-
-        auto Polview = pc->Pol.getView();
-        auto Pview   = pc->P.getView();
-        auto Efview  = pc->E.getView();
-        auto Bfview  = pc->B.getView();
-        auto dtview  = pc->dt.getView();
-
-        SpinTBMTPusher spinPusher;
-        Kokkos::parallel_for(
-                "evolveSpinTBMT", pc->getLocalNum(), KOKKOS_LAMBDA(const size_t j) {
-                    spinPusher.evolve(
-                            Polview(j), Pview(j), Efview(j), Bfview(j), dtview(j), mass, charge,
-                            anom);
-                });
-        Kokkos::fence();
+        evolveSpinHalfStep(*pc);
     }
+}
+
+void ParallelTracker::evolveSpinHalfStep(PartBunch_t::ParticleContainer_t& pc) {
+    const PartData& ref = *pc.getReference();
+    const double mass   = ref.getM();
+    const double charge = ref.getQ();
+    const double anom   = ref.getAnomaly();
+
+    auto Polview = pc.Pol.getView();
+    auto Pview   = pc.P.getView();
+    auto Efview  = pc.E.getView();
+    auto Bfview  = pc.B.getView();
+    auto dtview  = pc.dt.getView();
+
+    SpinTBMTPusher spinPusher;
+    Kokkos::parallel_for(
+            "evolveSpinHalfStep", pc.getLocalNum(), KOKKOS_LAMBDA(const size_t j) {
+                spinPusher.evolve(
+                        Polview(j), Pview(j), Efview(j), Bfview(j), 0.5 * dtview(j), mass, charge,
+                        anom);
+            });
+    Kokkos::fence();
 }
 
 // --- Helpers (beamline, dt, bounds, I/O) ---
@@ -1330,16 +2554,45 @@ void ParallelTracker::prepareSections() {
     // OpalBeamline::visit([ElemName], bunch):
     // This initialises the ElementList elements_m object of OpalBeamline
     // with clones of all the elements
+    probeConfigs_m.clear();
     itsBeamline_m.accept(*this);
 
     // Sorts the elements in OpalBeamline::elements_m by starting position
     itsOpalBeamline_m.prepareSections();
 
+    // Cache the occurrences after cloning each prepared beamline.
+    hasMonitors_m = !itsOpalBeamline_m.getElementByType(ElementType::MONITOR).empty();
+    rk4StageElements_m.clear();
+    if (collectiveRK4_m) {
+        for (const auto& element : itsOpalBeamline_m.getElementByType(ElementType::ANY)) {
+            switch (element->getType()) {
+                case ElementType::BOX:
+                case ElementType::COLLIMATOR:
+                case ElementType::DRIFT:
+                case ElementType::LASER:
+                case ElementType::MARKER:
+                case ElementType::MONITOR:
+                case ElementType::PROBE:
+                case ElementType::SOURCE:
+                case ElementType::VACUUM:
+                    break;  // Passive elements and diagnostics do not add a Lorentz force.
+                default:
+                    rk4StageElements_m.push_back(element);
+            }
+        }
+    }
+
     // Computes the coordinate transformations for non-straight sections
     itsOpalBeamline_m.compute3DLattice();
 
     // Write 3D Lattice
-    itsOpalBeamline_m.save3DLattice();
+    // Passive PROBEs are not lattice elements. Add their already-global display
+    // planes only to the export mesh, never to field selection or placement.
+    MeshGenerator displayMesh;
+    if (ippl::Comm->rank() == 0)
+        for (const auto& probe : probeConfigs_m)
+            displayMesh.addProbe(probe.segment.start, probe.segment.end);
+    itsOpalBeamline_m.save3DLattice(displayMesh);
     itsOpalBeamline_m.save3DInput();
 }
 
@@ -1368,6 +2621,8 @@ void ParallelTracker::selectDT() {
     if (hasEmissionDt) {
         selectedDt = emissionDt;
     }
+    if (terminalStepDt_m > 0) selectedDt = std::min(selectedDt, terminalStepDt_m);
+    if (boundaryStepDt_m > 0) selectedDt = std::min(selectedDt, boundaryStepDt_m);
     itsBunch_m->setdT(selectedDt);
 }
 
@@ -1401,68 +2656,19 @@ void ParallelTracker::activateEmittingContainers(double t) {
 }
 
 /**
- * @copybrief ParallelTracker::doBinaryRepartition
- */
-void ParallelTracker::doBinaryRepartition() {
-    Inform m("ParallelTracker::doBinaryRepartition");
-    if (!itsBunch_m || !itsBunch_m->getParticleContainer()
-        || itsBunch_m->getParticleContainer()->getTotalNum() == 0) {
-        m << level5 << "Skipping binary repartition because the primary container is empty."
-          << endl;
-        return;
-    }
-
-    m << level3 << "Starting binary repartition because of REPARTFREQ." << endl;
-    IpplTimings::startTimer(BinRepartTimer_m);
-    itsBunch_m->do_binaryRepart();
-    ippl::Comm->barrier();
-    IpplTimings::stopTimer(BinRepartTimer_m);
-    m << level3 << "Binary repartition step done." << endl;
-}
-
-/**
  * @copybrief ParallelTracker::computeInitialBounds
  */
 void ParallelTracker::computeInitialBounds(Vector_t<double, 3>& rmin, Vector_t<double, 3>& rmax) {
-    const auto& particleContainers = itsBunch_m->getParticleContainers();
-    bool hasNonEmpty               = false;
-    ippl::Vector<double, 3> rminLoc(0.0), rmaxLoc(0.0);
-
-    for (const auto& pc : particleContainers) {
-        if (!pc || pc->getTotalNum() == 0) {
-            continue;
-        }
-        pc->computeMinMaxR();
-        const ippl::Vector<double, 3> mn = pc->getMinR();
-        const ippl::Vector<double, 3> mx = pc->getMaxR();
-        if (!hasNonEmpty) {
-            rminLoc     = mn;
-            rmaxLoc     = mx;
-            hasNonEmpty = true;
-        } else {
-            for (int i = 0; i < 3; ++i) {
-                rminLoc[i] = std::min(rminLoc[i], mn[i]);
-                rmaxLoc[i] = std::max(rmaxLoc[i], mx[i]);
-            }
+    std::vector<const ParticleContainer_t*> containers;
+    for (const auto& pc : itsBunch_m->getParticleContainers()) {
+        if (pc) {
+            containers.push_back(pc.get());
         }
     }
-
-    if (!hasNonEmpty) {
-        if (particleContainers.empty() || !particleContainers[0]) {
-            throw OpalException(
-                    "ParallelTracker::computeInitialBounds",
-                    "No valid particle container for initial bounds.");
-        }
-        particleContainers[0]->computeMinMaxR();
-        rminLoc = particleContainers[0]->getMinR();
-        rmaxLoc = particleContainers[0]->getMaxR();
-    }
-
-    rmax = rmaxLoc;
-    rmin = rminLoc;
-    ippl::Comm->allreduce(rmax, 1, std::greater<ippl::Vector<double, 3>>());
-    ippl::Comm->allreduce(rmin, 1, std::less<ippl::Vector<double, 3>>());
-    ippl::Comm->barrier();
+    // Empty containers contribute nothing; without any particle the box is a point at the origin.
+    const auto bounds = opalx::moments::compute(containers, Moment::Bounds);
+    rmin              = bounds.minR();
+    rmax              = bounds.maxR();
 }
 
 /**
@@ -1477,8 +2683,9 @@ void ParallelTracker::printInitialContainerRefs(Inform& m) const {
             continue;
         }
         if (pc->getTotalNum() > 0) {
-            m << level3 << "ParallelTrack (container " << i
-              << "): momentum z = " << pc->getMeanP()(2) << "\n"
+            // Collective; evaluated on every rank before the rank-filtered log line.
+            const double meanPz = opalx::moments::compute(*pc, Moment::MeanMomentum).meanP()(2);
+            m << level3 << "ParallelTrack (container " << i << "): momentum z = " << meanPz << "\n"
               << "RefPartR (container " << i << ") = " << pc->getRefPartR() << "\n"
               << "RefPartP (container " << i << ") = " << pc->getRefPartP() << endl;
         } else {
@@ -1495,21 +2702,26 @@ void ParallelTracker::printInitialContainerRefs(Inform& m) const {
  */
 void ParallelTracker::updateReference(const BorisPusher& pusher) {
     Inform m("ParallelTracker::updateReference");
-    updateReferenceParticles(pusher);
-    updateRefToLabCSTrafo();
+    tracking_timing::timed(tracking_timing::Stage::RefAdvance, [&] {
+        updateReferenceParticles(pusher);
+    });
+    tracking_timing::timed(tracking_timing::Stage::RefFrame, [&] {
+        updateRefToLabCSTrafo();
+    });
     m << level5 << "Updated reference particles." << endl;
 }
 
 /**
  * @copybrief ParallelTracker::updateReferenceParticles
  */
-void ParallelTracker::updateReferenceParticles(const BorisPusher& pusher) {
-    const double dt          = std::min(itsBunch_m->getT(), itsBunch_m->getdT());
-    const double scaleFactor = Physics::c * dt;
+void ParallelTracker::updateReferenceParticles(const BorisPusher& /*pusher*/) {
+    const double dt = std::min(itsBunch_m->getT(), itsBunch_m->getdT());
 
     const size_t n = itsBunch_m->getNumParticleContainers();
     for (size_t i = 0; i < n; ++i) {
-        if (!itsBunch_m->isPcActive(i)) {
+        // A decay daughter container has no reference particle of its own. Its root keeps
+        // moving while any of its daughter containers is tracked, even when the root is empty.
+        if (itsBunch_m->isFollower(i) || !itsBunch_m->referenceMoves(i)) {
             continue;
         }
         auto pcPtr = itsBunch_m->getParticleContainer(i);
@@ -1518,39 +2730,31 @@ void ParallelTracker::updateReferenceParticles(const BorisPusher& pusher) {
         }
         auto& pc                = *pcPtr;
         const PartData& refKick = *pc.getReference();
-        Vector_t<double, 3> Ef(0.0), Bf(0.0);
-
-        pc.getRefPartR() /= scaleFactor;
-        pusher.push(pc.getRefPartR(), pc.getRefPartP(), dt);
-        pc.getRefPartR() *= scaleFactor;
-
-        IndexMap::value_t elements           = itsOpalBeamline_m.getElements(pc.getRefPartR());
-        IndexMap::value_t::const_iterator it = elements.begin();
-        const IndexMap::value_t::const_iterator end = elements.end();
-
-        for (; it != end; ++it) {
-            const CoordinateSystemTrafo& refToLocalCSTrafo =
-                    itsOpalBeamline_m.getCSTrafoLab2Local((*it));
-
-            Vector_t<double, 3> localR = refToLocalCSTrafo.transformTo(pc.getRefPartR());
-            Vector_t<double, 3> localP = refToLocalCSTrafo.rotateTo(pc.getRefPartP());
-            Vector_t<double, 3> localE(0.0), localB(0.0);
-
-            if ((*it)->applyToReferenceParticle(
-                        localR, localP, itsBunch_m->getT() - 0.5 * dt, localE, localB)) {
-                *gmsg << level1 << "The reference particle hit an element" << endl;
-                globalEOL_m = true;
+        if (hasCyclotronGaps()) {
+            if (pendingEnergyReference_m) {
+                pc.getRefPartR()         = pendingReferenceR_m;
+                pc.getRefPartP()         = pendingReferenceP_m;
+                pendingEnergyReference_m = false;
+                continue;
             }
-
-            Ef += refToLocalCSTrafo.rotateFrom(localE);
-            Bf += refToLocalCSTrafo.rotateFrom(localB);
+            advanceCyclotronGaps(
+                    pc.getRefPartR(), pc.getRefPartP(), itsBunch_m->getT() - dt, dt, refKick.getM(),
+                    true);
+            continue;
         }
-
-        pusher.kick(pc.getRefPartR(), pc.getRefPartP(), Ef, Bf, dt, refKick.getM(), refKick.getQ());
-
-        pc.getRefPartR() /= scaleFactor;
-        pusher.push(pc.getRefPartR(), pc.getRefPartP(), dt);
-        pc.getRefPartR() *= scaleFactor;
+        const track_reference::State start{pc.getRefPartR(), pc.getRefPartP()};
+        const auto end =
+                collectiveRK4_m
+                        ? track_reference::advanceRK4InBeamline(
+                                  itsOpalBeamline_m, refKick, start, dt, itsBunch_m->getT())
+                        : track_reference::advanceInBeamline(
+                                  itsOpalBeamline_m, refKick, start, dt, itsBunch_m->getT(), true);
+        pc.getRefPartR() = end.position;
+        pc.getRefPartP() = end.momentum;
+        if (end.hitMaterial) {
+            *gmsg << level1 << "The reference particle hit an element" << endl;
+            globalEOL_m = true;
+        }
     }
 }
 
@@ -1558,17 +2762,48 @@ void ParallelTracker::updateReferenceParticles(const BorisPusher& pusher) {
  * @copybrief ParallelTracker::updateRefToLabCSTrafo
  */
 void ParallelTracker::updateRefToLabCSTrafo() {
-    // Transform reference position to lab, but only rotate the momentum vector.
-    // Momentum is a direction/axis and must not be translated.
+    // Map the lab-frame reference position and momentum into the current bunch frame, then
+    // move and turn the bunch frame onto them. Momentum is only rotated, not translated.
     const double bunchDT = itsBunch_m->getdT();
     const size_t n       = itsBunch_m->getNumParticleContainers();
+    std::vector<CoordinateSystemTrafo> updates(n);  // identity unless the container moved
     for (size_t i = 0; i < n; ++i) {
-        if (!itsBunch_m->isPcActive(i)) {
+        if (itsBunch_m->isFollower(i) || !itsBunch_m->referenceMoves(i)) {
             continue;
         }
         auto pc = itsBunch_m->getParticleContainer(i);
         if (pc) {
-            pc->updateRefToLabCSTrafo(bunchDT);
+            updates[i] = pc->updateRefToLabCSTrafo(bunchDT);
+        }
+    }
+    // Decay daughter containers take the same frame change as their root, active or not, so
+    // daughters created in this step end up in the root's new frame too.
+    for (size_t i = 0; i < n; ++i) {
+        if (!itsBunch_m->isFollower(i)) {
+            continue;
+        }
+        const size_t root = itsBunch_m->getPcRoot(i);
+        auto pc           = itsBunch_m->getParticleContainer(i);
+        auto rootPc       = itsBunch_m->getParticleContainer(root);
+        if (pc && rootPc) {
+            pc->followFrameOf(*rootPc, updates[root]);
+        }
+    }
+}
+
+/**
+ * @copybrief ParallelTracker::copyFollowerReferences
+ */
+void ParallelTracker::copyFollowerReferences() {
+    const size_t n = itsBunch_m->getNumParticleContainers();
+    for (size_t i = 0; i < n; ++i) {
+        if (!itsBunch_m->isFollower(i)) {
+            continue;
+        }
+        auto pc     = itsBunch_m->getParticleContainer(i);
+        auto rootPc = itsBunch_m->getParticleContainer(itsBunch_m->getPcRoot(i));
+        if (pc && rootPc) {
+            pc->copyReferenceOf(*rootPc);
         }
     }
 }
@@ -1610,7 +2845,7 @@ void ParallelTracker::findStartPositions(const BorisPusher& pusher) {
         updateReferenceParticles(pusher);
 
         for (size_t i = 0; i < containers.size(); ++i) {
-            if (!containers[i]) {
+            if (!containers[i] || itsBunch_m->isFollower(i)) {
                 continue;
             }
             Vector_t<double, 3> dR = containers[i]->getRefPartR() - oldRs[i];
@@ -1629,8 +2864,9 @@ void ParallelTracker::findStartPositions(const BorisPusher& pusher) {
                 const double sTarget    = stepSizesCopy.getSStop();
                 const double tauPrimary = (sTarget - primary->get_sPos()) / speed;
                 itsBunch_m->setT(itsBunch_m->getT() + tauPrimary);
-                for (const auto& pc : containers) {
-                    if (!pc) {
+                for (size_t i = 0; i < containers.size(); ++i) {
+                    const auto& pc = containers[i];
+                    if (!pc || itsBunch_m->isFollower(i)) {
                         continue;
                     }
                     Vector_t<double, 3> pv =
@@ -1651,8 +2887,9 @@ void ParallelTracker::findStartPositions(const BorisPusher& pusher) {
             const double sTarget    = sStart_m;
             const double tauPrimary = (sTarget - primary->get_sPos()) / speed;
             itsBunch_m->setT(itsBunch_m->getT() + tauPrimary);
-            for (const auto& pc : containers) {
-                if (!pc) {
+            for (size_t i = 0; i < containers.size(); ++i) {
+                const auto& pc = containers[i];
+                if (!pc || itsBunch_m->isFollower(i)) {
                     continue;
                 }
                 Vector_t<double, 3> pv =
@@ -1669,14 +2906,48 @@ void ParallelTracker::findStartPositions(const BorisPusher& pusher) {
     changeDT();
 }
 
+bool ParallelTracker::stepLogDue() const {
+    return Options::stepInfoFreq > 0
+           && itsBunch_m->getGlobalTrackStep() % Options::stepInfoFreq == 0;
+}
+
+opalx::moments::Request ParallelTracker::outputMomentsDue(
+        const ParticleContainer_t& pc, bool psDump, bool statDump, bool stepLog) const {
+    const opalx::moments::Request log =
+            stepLog ? opalx::moments::Request(Moment::MeanMomentum) : opalx::moments::Request{};
+    return log | DataSink::requiredMoments(psDump, statDump, pc.hasSpin());
+}
+
+std::vector<opalx::moments::BeamMoments> ParallelTracker::momentsOfContainers(
+        bool psDump, bool statDump, bool stepLog,
+        std::span<const opalx::moments::BeamMoments> computed) const {
+    const auto& containers = itsBunch_m->getParticleContainers();
+    std::vector<opalx::moments::BeamMoments> moments(containers.size());
+    for (size_t i = 0; i < containers.size(); ++i) {
+        if (!containers[i] || containers[i]->getTotalNum() == 0) {
+            continue;
+        }
+        const opalx::moments::Request request =
+                outputMomentsDue(*containers[i], psDump, statDump, stepLog);
+        if (request.empty()) {
+            continue;
+        }
+        const bool reuse = i < computed.size() && computed[i].available().contains(request);
+        moments[i]       = reuse ? computed[i] : opalx::moments::compute(*containers[i], request);
+    }
+    return moments;
+}
+
 /**
  * @copybrief ParallelTracker::dumpStats
  */
-void ParallelTracker::dumpStats(long long step, bool psDump, bool statDump) {
+void ParallelTracker::dumpStats(
+        long long step, bool psDump, bool statDump,
+        std::span<const opalx::moments::BeamMoments> computed) {
     OPALTimer::Timer myt2;
     const size_t totalAll      = itsBunch_m->getTotalNumAllContainers();
     const long long globalStep = itsBunch_m->getGlobalTrackStep();
-    const bool printStepInfo = Options::stepInfoFreq > 0 && globalStep % Options::stepInfoFreq == 0;
+    const bool printStepInfo   = stepLogDue();
 
     if (totalAll == 0 && printStepInfo) {
         *gmsg << level1 << "* " << myt2.time() << " "
@@ -1685,6 +2956,11 @@ void ParallelTracker::dumpStats(long long step, bool psDump, bool statDump) {
               << "t= " << Util::getTimeString(itsBunch_m->getT()) << endl;
     }
 
+    // One request per container covers the step log and every output due now.
+    tracking_timing::Region outputProfile(tracking_timing::Stage::OutputMoments);
+    const auto moments = momentsOfContainers(psDump, statDump, printStepInfo, computed);
+    outputProfile.switchTo(tracking_timing::Stage::OutputLog);
+
     bool anyLogged         = false;
     const auto& containers = itsBunch_m->getParticleContainers();
     for (size_t ci = 0; ci < containers.size(); ++ci) {
@@ -1692,7 +2968,6 @@ void ParallelTracker::dumpStats(long long step, bool psDump, bool statDump) {
         if (!pc || pc->getTotalNum() == 0) {
             continue;
         }
-        pc->updateMoments();
         const double sPos = pc->get_sPos();
         if (std::isnan(sPos) || std::isinf(sPos)) {
             throw OpalException(
@@ -1702,55 +2977,23 @@ void ParallelTracker::dumpStats(long long step, bool psDump, bool statDump) {
         if (printStepInfo) {
             *gmsg << level1 << "* " << myt2.time() << " "
                   << "Step " << std::setw(6) << globalStep << " "
-                  << "container[" << ci << "] "
-                  << "at " << Util::getLengthString(sPos) << ", "
-                  << "t= " << Util::getTimeString(itsBunch_m->getT()) << ", "
-                  << "E=" << Util::getEnergyString(pc->getMeanKineticEnergy()) << endl;
+                  << "container[" << ci << "] ";
+            if (ringPeriod_m > 0.0 && !requestedTurns_m && kineticEnergyStop_m == 0
+                && !hasCyclotronGaps()) {
+                *gmsg << getRingProgressString(sPos, ringPeriod_m) << ", ";
+            } else {
+                *gmsg << "at " << Util::getLengthString(sPos) << ", ";
+            }
+            *gmsg << "t= " << Util::getTimeString(itsBunch_m->getT()) << ", "
+                  << "E=" << Util::getEnergyString(moments[ci].meanKineticEnergy()) << endl;
         }
         anyLogged = true;
     }
 
+    outputProfile.stop();
     if (anyLogged || statDump) {
-        writePhaseSpace(step, psDump, statDump);
+        writePhaseSpace(step, psDump, statDump, moments);
     }
-}
-
-/**
- * @copybrief ParallelTracker::setOptionalVariables
- */
-void ParallelTracker::setOptionalVariables() {
-    /*
-    minStepforReBin_m = Options::minStepForRebin;
-    RealVariable* br =
-        dynamic_cast<RealVariable*>(OpalData::getInstance()->find("MINSTEPFORREBIN"));
-    if (br)
-        minStepforReBin_m = static_cast<int>(br->getReal());
-    msg << level2 << "MINSTEPFORREBIN " << minStepforReBin_m << endl;
-    */
-    Inform m("ParallelTracker::setOptionalVariables");
-
-    repartFreq_m = 0;
-
-    if (Options::repartFreq <= 0) {
-        m << level3 << "Binary load-balancer repartition disabled." << endl;
-        return;
-    }
-
-    const int ranks = ippl::Comm->size();
-    if (ranks < 2) {
-        m << level3 << "Binary load-balancer repartition disabled on one MPI rank." << endl;
-        return;
-    }
-
-    if ((ranks & (ranks - 1)) != 0) {
-        m << level2 << "REPARTFREQ = " << Options::repartFreq
-          << " requested, but ORB load balancing requires a power-of-two MPI rank count; "
-          << "current rank count is " << ranks << "." << endl;
-        return;
-    }
-
-    repartFreq_m = static_cast<unsigned long long>(Options::repartFreq);
-    m << level2 << "REPARTFREQ " << repartFreq_m << endl;
 }
 
 /**
@@ -1781,17 +3024,17 @@ void ParallelTracker::setTime() {
 /**
  * @copybrief ParallelTracker::writePhaseSpace
  */
-void ParallelTracker::writePhaseSpace(const long long /*step*/, bool psDump, bool statDump) {
+void ParallelTracker::writePhaseSpace(
+        const long long /*step*/, bool psDump, bool statDump,
+        std::span<const opalx::moments::BeamMoments> computed) {
     Inform m("ParallelTracker::writePhaseSpace");
     Vector_t<double, 3> externalE, externalB;
 
-    Vector_t<double, 3> rmin, rmax;
-    itsBunch_m->get_bounds(rmin, rmax);
-    m << level5 << "Bunch bounds in REFERENCE frame: rmin = " << rmin << ", rmax = " << rmax
-      << endl;
-
     const size_t nContainers = itsBunch_m->getNumParticleContainers();
     std::vector<std::array<Vector_t<double, 3>, 2>> fdByContainer(nContainers);
+    tracking_timing::Region outputProfile(tracking_timing::Stage::OutputMoments);
+    const auto moments = momentsOfContainers(psDump, statDump, false, computed);
+    outputProfile.switchTo(tracking_timing::Stage::OutputFields);
 
     if (psDump || statDump) {
         for (size_t i = 0; i < nContainers; ++i) {
@@ -1813,81 +3056,16 @@ void ParallelTracker::writePhaseSpace(const long long /*step*/, bool psDump, boo
         }
     }
 
+    outputProfile.switchTo(tracking_timing::Stage::OutputWrite);
     if (statDump) {
-        itsDataSink_m->dumpSDDS(*itsBunch_m, fdByContainer, -1.0);
+        const int reportedBinCount =
+                spaceChargeSolver_m == nullptr ? 1 : spaceChargeSolver_m->reportedBinCount();
+        itsDataSink_m->dumpSDDS(*itsBunch_m, fdByContainer, moments, reportedBinCount, -1.0);
         *gmsg << level3 << "* Wrote beam statistics." << endl;
     }
 
     if (psDump && itsBunch_m->getTotalNumAllContainers() > 0) {
-        itsDataSink_m->dumpH5(*itsBunch_m, fdByContainer);
-
-        /*
-        // Write fields to .h5 file.
-        const size_t localNum    = itsBunch_m->getLocalNum();
-        double distToLastStop    = stepSizes_m.getFinalSStop() -
-        itsBunch_m->getParticleContainer()->get_sPos(); Vector_t<double, 3> beta =
-        itsBunch_m->RefPartP_m / Util::getGamma(itsBunch_m->RefPartP_m); Vector_t<double, 3>
-        driftPerTimeStep = itsBunch_m->getdT()
-            * Physics::c;  // \todo  * itsBunch_m->toLabTrafo_m.rotateFrom(beta);
-        bool driftToCorrectPosition =
-            std::abs(distToLastStop) < 0.5 * euclidean_norm(driftPerTimeStep);
-        // \todo Ppos_t stashedR;
-        Vector_t<double, 3> stashedR;
-        Vector_t<double, 3> stashedRefPartR;
-
-        if (driftToCorrectPosition) {
-            const double tau =
-                distToLastStop / euclidean_norm(driftPerTimeStep) * itsBunch_m->getdT();
-
-            if (localNum > 0) {
-
-                stashedR.create(localNum);
-                stashedR        = itsBunch_m->R;
-                stashedRefPartR = itsBunch_m->RefPartR_m;
-
-                for (size_t i = 0; i < localNum; ++i) {
-                    itsBunch_m->R[i] +=
-                        tau
-                        * (Physics::c * itsBunch_m->P[i] / Util::getGamma(itsBunch_m->P[i])
-                           - driftPerTimeStep / itsBunch_m->getdT());
-                }
-
-            }
-
-            driftPerTimeStep = itsBunch_m->toLabTrafo_m.rotateTo(driftPerTimeStep);
-            itsBunch_m->RefPartR_m =
-                itsBunch_m->RefPartR_m + tau * driftPerTimeStep / itsBunch_m->getdT();
-            CoordinateSystemTrafo update(
-                tau * driftPerTimeStep / itsBunch_m->getdT(), Quaternion(1.0, 0.0, 0.0, 0.0));
-            itsBunch_m->toLabTrafo_m = itsBunch_m->toLabTrafo_m * update.inverted();
-
-            itsBunch_m->set_sPos(stepSizes_m.getFinalSStop());
-
-            itsBunch_m->calcBeamParameters();
-        }
-        if (!statDump && !driftToCorrectPosition)
-            itsBunch_m->calcBeamParameters();
-
-            msg << *itsBunch_m << endl;
-
-        itsDataSink_m->dumpH5(*itsBunch_m, FDext);
-        */
-
-        /*
-
-        if (driftToCorrectPosition) {
-            if (localNum > 0) {
-                itsBunch_m->R = stashedR;
-            }
-
-            itsBunch_m->RefPartR_m = stashedRefPartR;
-            itsBunch_m->getParticleContainer()->set_sPos(
-                itsBunch_m->getParticleContainer()->get_sPos());
-
-            itsBunch_m->calcBeamParameters();
-        }
-        */
-
+        itsDataSink_m->dumpH5(*itsBunch_m, fdByContainer, moments);
         *gmsg << level3 << "* Wrote beam phase space." << endl;
     }
 }

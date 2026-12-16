@@ -5,12 +5,16 @@ add_subdirectory(EndFieldModel)
 
 # List local source and header files
 set(_SRCS
+    CyclotronSector.cpp
     AttributeSet.cpp
+    BeamBeam.cpp
     BeamlineVisitor.cpp
+    Box.cpp
     Collimator.cpp
     ConstantEFieldCavity.cpp
     ConstantFocusing.cpp
     Drift.cpp
+    FieldmapElement.cpp
     ElementBase.cpp
     Laser.cpp
     Marker.cpp
@@ -33,12 +37,17 @@ set(_SRCS
 )
 
 set(_HDRS
+    CyclotronSector.h
     AttributeSet.h
+    BeamBeam.h
+    BeamBeamDefinitions.h
     BeamlineVisitor.h
+    Box.h
     Collimator.h
     ConstantEFieldCavity.h
     ConstantFocusing.h
     Drift.h
+    FieldmapElement.h
     ElementBase.h
     Laser.h
     Marker.h
@@ -50,6 +59,7 @@ set(_HDRS
     RFCavity.h
     TravelingWave.h
     SpecificElementVisitor.h
+    ScalingFFASupport.h
     ScalingFFAMagnet.h
     Solenoid.h
     VerticalFFAMagnet.h

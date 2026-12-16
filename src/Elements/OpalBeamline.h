@@ -1,6 +1,6 @@
 //
 // Class OpalBeamline
-//   :FIXME: add class description
+//   Runtime tracking elements, placement, field selection and transfer-map views.
 //
 // Copyright (c) 200x - 2020, Paul Scherrer Institut, Villigen PSI, Switzerland
 // All rights reserved
@@ -21,6 +21,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "AbsBeamline/ElementBase.h"
 #include "PartBunch/PartBunch.h"
@@ -34,19 +35,56 @@
 #include "OPALTypes.h"
 
 class BoundaryGeometry;
+class MeshGenerator;
 
+/**
+ * @brief Pinned view of one representative nominal owner and its immutable map.
+ *
+ * Copies survive attachment-vector clearing/recalculation. Does not describe the
+ * full owner set or ownerless intervals. Polynomial access ends at map-storage
+ * release/Kokkos finalization; metadata and occurrence handles remain usable.
+ */
+struct ElementTransferMapRef {
+    /// Lifetime handle to one representative occurrence.
+    std::shared_ptr<const ElementBase> element;
+    /// Shared immutable segment record, also retained by the complete pass.
+    LinearTransferMapHandle map;
+    std::size_t pass{0};
+};
+
+/**
+ * @brief Placed runtime lattice used for external-field queries and map attachment.
+ *
+ * visit() clones concrete sequence occurrences into a flattened element list.
+ * These clones retain logical BeamlineMembership, but start without calculated maps
+ * or overlap flags. Nominal body ownership and field-support selection remain separate;
+ * neither is inferred from that membership tag or from an element's name.
+ */
 class OpalBeamline {
 public:
     OpalBeamline();
     OpalBeamline(const Vector_t<double, 3>& origin, const Quaternion& rotation);
+    /** Share runtime element occurrences, as merge() does; pass handles remain snapshots.
+     * Copying a nonempty lattice marks both lists as potentially aliased. Setup
+     * copies and mutations must be serialized, as for publication and placement.
+     */
+    OpalBeamline(const OpalBeamline&);
+    /// Replace the list with shared occurrences and retain the conservative alias state.
+    OpalBeamline& operator=(const OpalBeamline&);
     ~OpalBeamline();
 
     void activateElements();
+    /// Select runtime elements whose isInside() support contains lab position x [m].
+    /// Includes aperture checks; selection does not imply a nonzero field or body ownership.
     std::set<std::shared_ptr<ElementBase>> getElements(const Vector_t<double, 3>& x);
+
+    /// Nominal body owners at lab position x [m], using ElementBase::isInsideBody().
+    /// Used for map attachment; never use this set to restrict fringe-field evaluation.
+    std::set<std::shared_ptr<ElementBase>> getBodyElements(const Vector_t<double, 3>& x) const;
 
     /**
      * Get all elements in the beamline, regardless of their position.
-     * @return Set of shared pointers to all elements in the beamline.
+     * @return Set of shared pointers to all runtime elements, not a reference-path ordering.
      */
     std::set<std::shared_ptr<ElementBase>> getElements();
 
@@ -88,6 +126,9 @@ public:
     void prepareSections();
     void compute3DLattice();
     void save3DLattice();
+    /// Append the physical lattice to a display mesh containing global diagnostics.
+    /// Diagnostic geometry remains outside elements_m and field/placement selection.
+    void save3DLattice(MeshGenerator& mesh);
     void save3DInput();
     void print(Inform&) const;
     void apply(
@@ -96,7 +137,32 @@ public:
 
     ElementList getElementByType(ElementType);
 
+    /**
+     * @brief Ordered owner view; shared-owner segments appear once by scoped traversal ID.
+     *
+     * Sorted by entrance path length, then attachment ordinal, then owner name.
+     * Ownerless intervals are absent. Use getTransferMapPass() for the complete
+     * sequence or combined polynomial. Returned values pin maps across recalculation.
+     * Both accessors describe this lattice's last publication, even when another
+     * lattice publishes or clears attachments on shared element occurrences.
+     */
+    std::vector<ElementTransferMapRef> getLinearTransferMapsInReferenceOrder() const;
+
+    /// Complete ordered snapshot, including ownerless segments. Pins TPS until teardown.
+    std::shared_ptr<const TransferMapPass> getTransferMapPass() const { return transferMapPass_m; }
+    /// Remove the local pass and attachments on its elements, including shared occurrences.
+    /// Other aliases observe cleared attachments; retained immutable passes remain valid.
+    /// Other lattices retain their own pass and ordered owner snapshot.
+    void clearTransferMaps();
+    /// Publish validated attachments atomically after staging allocations. Empty clears.
+    /// Owners must belong to this lattice and segments to the supplied pass.
+    void publishTransferMapPass(
+            std::shared_ptr<const TransferMapPass> pass,
+            const std::vector<std::pair<std::shared_ptr<ElementBase>, LinearTransferMapAttachment>>&
+                    attachments);
+
     void swap(OpalBeamline& rhs);
+    /// Append shared occurrences without consuming rhs; both lists may subsequently alias.
     void merge(OpalBeamline& rhs);
 
 private:
@@ -113,7 +179,15 @@ private:
      */
     void placeElementsAlongReferencePath();
 
+    std::shared_ptr<const TransferMapPass> transferMapPass_m;
+    // Published together with transferMapPass_m; never reconstructed from shared
+    // elements' mutable latest-publication attachments. The pass itself owns no elements.
+    std::vector<ElementTransferMapRef> transferMapOwners_m;
     ElementList elements_m;
+    // Copies/merges share attachment-bearing ElementBase objects. A local null pass
+    // is then insufficient to skip invalidation. Retain this conservative flag
+    // through clear/swap, even after other aliases die; no ownership scan is needed.
+    mutable bool elementsMayBeShared_m = false;
     bool prepared_m;
     bool referencePathPlacementCompiled_m;
 
@@ -128,6 +202,9 @@ inline void OpalBeamline::visit(const T& element, BeamlineVisitor&, PartBunch_t&
     // placeElementsAlongReferencePath() during prepareSections().
     elptr->initialise(&bunch);
     elements_m.push_back(elptr);
+    // A different lattice can publish attachments onto shared occurrences.
+    // Fresh unmapped lattices still avoid any all-element invalidation scan.
+    if (transferMapPass_m || elementsMayBeShared_m) clearTransferMaps();
     prepared_m                       = false;
     referencePathPlacementCompiled_m = false;
 }

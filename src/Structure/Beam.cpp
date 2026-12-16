@@ -21,17 +21,14 @@
 
 #include "AbstractObjects/Expressions.h"
 #include "AbstractObjects/OpalData.h"
+#include "Algorithms/PartData.h"
 #include "Attributes/Attributes.h"
-#include "Expressions/SAutomatic.h"
-#include "Expressions/SRefExpr.h"
 #include "Physics/ParticleProperties.h"
 #include "Physics/Physics.h"
 #include "Physics/Units.h"
 #include "Utilities/OpalException.h"
-#include "Utilities/Options.h"
 
 #include <cmath>
-#include <iterator>
 
 using namespace Expressions;
 
@@ -54,6 +51,9 @@ namespace {
         GLOBALPROCESSES,  // Global physics processes active for this beam
         DAUGHTERBEAM,     // Name of the beam that receives decay daughter particles
         POLARIZATION,     // Initial polarization vector P (rest-frame, lab-frame axes)
+        ORBITTHREADER,    // Construct an independent reference-orbit threader
+        TUNEINITIAL,      // Spectral launch triples, independent of bunch distribution.
+        REFDIRECTION,     // Direction of the reference momentum for file distributions
         SIZE
     };
 }  // namespace
@@ -69,15 +69,21 @@ Beam::Beam()
             {"PHOTON", "ELECTRON", "POSITRON", "MUON", "PION", "PROTON", "ANTIPROTON", "DEUTERON",
              "HMINUS", "H2P", "ALPHA", "CARBON", "XENON", "URANIUM"});
 
-    itsAttr[MASS] = Attributes::makeReal("MASS", "Particle rest mass [GeV]");
+    itsAttr[MASS]        = Attributes::makeReal("MASS", "Particle rest mass [GeV]");
+    itsAttr[TUNEINITIAL] = Attributes::makeRealArray(
+            "TUNEINITIAL",
+            "Repeated spectral launches: kinetic energy [GeV], radius [m], radial momentum [mc].");
 
     itsAttr[CHARGE] = Attributes::makeReal("CHARGE", "Particle charge in proton charges");
 
-    itsAttr[ENERGY] = Attributes::makeReal("ENERGY", "Particle energy [GeV]");
+    itsAttr[ENERGY] = Attributes::makeReal(
+            "ENERGY", "Particle energy [GeV]. Not allowed on another beam's DAUGHTERBEAM.");
 
-    itsAttr[PC] = Attributes::makeReal("PC", "Particle momentum [GeV/c]");
+    itsAttr[PC] = Attributes::makeReal(
+            "PC", "Particle momentum [GeV/c]. Not allowed on another beam's DAUGHTERBEAM.");
 
-    itsAttr[GAMMA] = Attributes::makeReal("GAMMA", "ENERGY / MASS");
+    itsAttr[GAMMA] = Attributes::makeReal(
+            "GAMMA", "ENERGY / MASS. Not allowed on another beam's DAUGHTERBEAM.");
 
     itsAttr[BCURRENT] =
             Attributes::makeReal("BCURRENT", "Legacy, unused in OPALX. Use BCHARGE instead.");
@@ -90,13 +96,19 @@ Beam::Beam()
             Attributes::makeReal("NALLOC", "Allocation size (macroparticles) for this beam");
 
     itsAttr[SOURCES] = Attributes::makeString(
-            "SOURCES", "Name of the emission sources list (EMISSIONSOURCELIST).");
+            "SOURCES",
+            "Name of the emission sources list (EMISSIONSOURCELIST). Required, except on "
+            "another beam's DAUGHTERBEAM, where it is not allowed.");
 
     itsAttr[GLOBALPROCESSES] = Attributes::makeUpperCaseStringArray(
             "GLOBALPROCESSES", "Global physics processes active for this beam.");
 
     itsAttr[DAUGHTERBEAM] = Attributes::makeString(
-            "DAUGHTERBEAM", "Name of the BEAM that receives decay daughter particles.");
+            "DAUGHTERBEAM",
+            "Name of the BEAM that receives this beam's decay daughters (needs "
+            "GLOBALPROCESSES = {\"DECAY\"}). That BEAM gets particles only from the decay and "
+            "uses this beam's reference particle, so it must not set GAMMA, ENERGY, PC or "
+            "SOURCES.");
 
     itsAttr[POLARIZATION] = Attributes::makeRealArray(
             "POLARIZATION",
@@ -109,6 +121,17 @@ Beam::Beam()
             "For muons produced by an upstream decay (e.g. PionDecay) the per-particle "
             "value is overwritten by the decay, but POLARIZATION must still be set to "
             "enable the spin storage that receives it.");
+
+    itsAttr[ORBITTHREADER] = Attributes::makeBool(
+            "ORBITTHREADER",
+            "Temporary multi-beam control. If FALSE, this beam reuses the primary beam's "
+            "design-orbit element map instead of constructing an independent OrbitThreader.",
+            true);
+    itsAttr[REFDIRECTION] = Attributes::makeRealArray(
+            "REFDIRECTION",
+            "Direction {dx, dy, dz} of the reference momentum in the beamline frame; OPALX "
+            "normalises it. Only for FROMFILE and EMITTEDFROMFILE distributions, together with "
+            "PC, ENERGY or GAMMA, which give its length. Default {0, 0, 1}.");
 
     // Set up default beam.
     Beam* defBeam    = clone("UNNAMED_BEAM");
@@ -197,8 +220,8 @@ void Beam::execute() {
         return;
     }
 
-    // Beam-only validation: each non-photon beam must specify its EMISSIONSOURCELIST.
-    (void)getEmissionSourceListName();
+    // SOURCES is checked by TrackRun: only there is it known whether this beam is another
+    // beam's DAUGHTERBEAM (which must not set SOURCES).
 
     // Currently supported global process names (extend as new processes are implemented).
     for (const std::string& name : getGlobalProcessNames()) {
@@ -210,6 +233,27 @@ void Beam::execute() {
     }
 
     validatePolarization();
+    validateReferenceDirection();
+}
+
+void Beam::validateReferenceDirection() const {
+    if (!hasReferenceDirection()) {
+        return;
+    }
+    const std::vector<double> dir = Attributes::getRealArray(itsAttr[REFDIRECTION]);
+    if (dir.size() != 3) {
+        throw OpalException(
+                "Beam::execute()", "\"REFDIRECTION\" must be a length-3 vector {dx, dy, dz}.");
+    }
+    if (!(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] > 0.0)) {
+        throw OpalException("Beam::execute()", "\"REFDIRECTION\" must not be zero.");
+    }
+    if (!hasExplicitEnergy()) {
+        throw OpalException(
+                "Beam::execute()",
+                "\"REFDIRECTION\" needs \"PC\", \"ENERGY\" or \"GAMMA\" for the length of "
+                "the reference momentum.");
+    }
 }
 
 void Beam::validatePolarization() const {
@@ -237,11 +281,8 @@ void Beam::validatePolarization() const {
     const ParticleType pType = ParticleProperties::getParticleType(getParticleName());
     if (pType != ParticleType::MUON) {
         throw OpalException(
-                "Beam::execute()",
-                "\"POLARIZATION\" is only supported for PARTICLE=MUON; got \""
-                        + getParticleName()
-                        + "\". For muons produced by PionDecay, leave POLARIZATION unset — "
-                          "the daughter polarization is determined by the pion decay.");
+                "Beam::execute()", "\"POLARIZATION\" is only supported for PARTICLE=MUON; got \""
+                                           + getParticleName() + "\".");
     }
     const double pMag2 = pol[0] * pol[0] + pol[1] * pol[1] + pol[2] * pol[2];
     if (pMag2 > 1.0 + 1.0e-12) {
@@ -287,6 +328,22 @@ bool Beam::hasPolarization() const {
     return !Attributes::getRealArray(itsAttr[POLARIZATION]).empty();
 }
 
+std::vector<double> Beam::getReferenceDirection() const {
+    if (!hasReferenceDirection()) {
+        return {0.0, 0.0, 1.0};
+    }
+    std::vector<double> dir = Attributes::getRealArray(itsAttr[REFDIRECTION]);
+    const double norm       = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    for (double& d : dir) {
+        d /= norm;
+    }
+    return dir;
+}
+
+bool Beam::hasReferenceDirection() const {
+    return !Attributes::getRealArray(itsAttr[REFDIRECTION]).empty();
+}
+
 Beam* Beam::find(const std::string& name) {
     Beam* beam = dynamic_cast<Beam*>(OpalData::getInstance()->find(name));
 
@@ -321,7 +378,7 @@ double Beam::getCharge() const { return Attributes::getReal(itsAttr[CHARGE]); }
 
 double Beam::getMass() const { return Attributes::getReal(itsAttr[MASS]); }
 
-double Beam::getMomentum() const { return reference.getP() / 1.e9; }
+double Beam::getMomentum() const { return reference.getP() * Units::eV2GeV; }
 
 std::string Beam::getParticleName() const { return Attributes::getString(itsAttr[PARTICLE]); }
 
@@ -330,6 +387,16 @@ bool Beam::isPhoton() const { return itsAttr[PARTICLE] && getParticleName() == p
 double Beam::getFrequency() const { return Attributes::getReal(itsAttr[BFREQ]); }
 
 bool Beam::hasExplicitEnergy() const { return itsAttr[GAMMA] || itsAttr[ENERGY] || itsAttr[PC]; }
+
+bool Beam::usesIndependentOrbitThreader() const {
+    return Attributes::getBool(itsAttr[ORBITTHREADER]);
+}
+
+bool Beam::hasEmissionSources() const { return itsAttr[SOURCES]; }
+
+std::vector<double> Beam::getTuneInitial() const {
+    return Attributes::getRealArray(itsAttr[TUNEINITIAL]);
+}
 
 double Beam::getChargePerParticle() const {
     return std::copysign(1.0, getCharge()) * getBunchCharge() / getNumAlloc();
@@ -405,8 +472,7 @@ void Beam::print(std::ostream& os) const {
        << "* PARTICLE    " << Attributes::getString(itsAttr[PARTICLE]) << '\n'
        << "* REST MASS   " << Attributes::getReal(itsAttr[MASS]) << " [GeV]\n"
        << "* CHARGE      " << (charge > 0 ? '+' : '-') << "e * " << std::abs(charge) << " \n"
-       << "* MOMENTUM    " << reference.getP() << " [eV/c]\n"
-       << "* MOMENTUM    " << Attributes::getReal(itsAttr[PC]) << " [GeV/c]\n"
+       << "* MOMENTUM    " << getMomentum() << " [GeV/c]\n"
        << "* BCHARGE     " << Attributes::getReal(itsAttr[BCHARGE]) << " [C]\n"
        << "* NALLOC      " << Attributes::getReal(itsAttr[NALLOC]) << '\n';
     os << "* ********************************************************************************** "

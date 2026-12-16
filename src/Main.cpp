@@ -33,7 +33,9 @@ extern "C" {
 #include "Structure/CheckpointFile.h"
 #include "Utilities/Timer.h"
 
+#include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
 #include "BasicActions/Option.h"
+#include "Structure/LinearTransferMap.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utilities/Util.h"
@@ -49,8 +51,17 @@ extern "C" {
 
 #include "Utilities/GSLCompat.h"
 
+#include <charconv>
+#include <cstdint>
 #include <filesystem>
 #include <system_error>
+#include <vector>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include <cstring>
 #include <iomanip>
@@ -60,6 +71,25 @@ extern "C" {
 extern Inform* gmsg;
 
 namespace OPALXMAIN {
+    // Prefer the loaded executable to argv[0], which may be a PATH name or symlink.
+    std::string executablePath() {
+        std::error_code error;
+#ifdef __APPLE__
+        std::uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::vector<char> buffer(size);
+        if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
+            const auto path = std::filesystem::canonical(buffer.data(), error);
+            return error ? std::string(buffer.data()) : path.string();
+        }
+#elif defined(__linux__)
+        const auto path = std::filesystem::read_symlink("/proc/self/exe", error);
+        if (!error) return path.string();
+#endif
+        const auto arguments = OpalData::getInstance()->getArguments();
+        return arguments.empty() ? "unknown" : arguments.front() + " (invocation)";
+    }
+
     void printStdoutHeader() {
         OPALTimer::Timer simtimer;
         std::string dateStr(simtimer.date());
@@ -96,6 +126,24 @@ namespace OPALXMAIN {
               << buildinfo::bugreport << "\n"
               << endl;
         *gmsg << "Time: " << timeStr << " date: " << dateStr << "\n" << endl;
+        *gmsg << "* Executable: " << executablePath() << '\n'
+              << "* Build configuration: " << OPALX_BUILD_CONFIG << '\n'
+              << "* Compiler: " << buildinfo::compile_line << '\n'
+              << "* CMake C++ flags (configure-time): " << buildinfo::compile_options << '\n'
+              << "* MPI ranks: " << ippl::Comm->size() << '\n';
+#ifdef NDEBUG
+        *gmsg << "* C++ assertions: disabled (NDEBUG)\n";
+#else
+        *gmsg << "* C++ assertions: enabled\n";
+#endif
+#ifdef _OPENMP
+        *gmsg << "* OpenMP max threads: " << omp_get_max_threads()
+              << "; dynamic teams: " << omp_get_dynamic() << '\n';
+#else
+        *gmsg << "* OpenMP: disabled\n";
+#endif
+        *gmsg << "* Kokkos host concurrency: " << Kokkos::HostSpace::execution_space().concurrency()
+              << '\n';
 
         // Check which host device is being used
         *gmsg << "* Host:   " << Kokkos::HostSpace::execution_space::name() << endl;
@@ -114,6 +162,7 @@ namespace OPALXMAIN {
     }
 
     void printHelp() {
+        ippl::Info->setOutputLevel(1);
         OPALXMAIN::printStdoutHeader();
 
         *ippl::Info << "\n";
@@ -123,8 +172,12 @@ namespace OPALXMAIN {
         *ippl::Info << "   --version-full           : Print the version of opal with additional "
                        "informations.\n";
         *ippl::Info << "   --git-revision           : Print the revision hash of the repository.\n";
+        *ippl::Info << "   --parse-only             : Validate all input branches without "
+                       "simulation.\n";
         *ippl::Info << "   --input <fname>          : Specifies the input file <fname>.\n";
         *ippl::Info << "   --restart [<fname>]      : Restart from checkpoint file <fname>.\n";
+        *ippl::Info << "   --2D5BatchSize <n>       : Batch n transverse FFT2D5 slices (positive "
+                       "integer; default: 64).\n";
         //*ippl::printHelp();
         *ippl::Info << "   --help-command <command> : Display the help for the command <command>\n";
         *ippl::Info << "   --help                   : Display this command-line summary.\n";
@@ -133,7 +186,28 @@ namespace OPALXMAIN {
 }  // namespace OPALXMAIN
 
 int main(int argc, char* argv[]) {
+    // Keep OPALX help (including OPALX-only options) from being intercepted by IPPL.
+    char opalxHelp[] = "-help";
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
+            argv[i] = opalxHelp;
     ippl::initialize(argc, argv);
+    // Establish the mode before startup input or output housekeeping. Respect
+    // option values, which may themselves happen to be named "--parse-only".
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg(argv[i]);
+        if (arg == "--input" || arg == "--help-command" || arg == "--info"
+            || arg == "--overallocate") {
+            ++i;
+        } else if (arg == "--parse-only") {
+            Options::parseOnly = true;
+        }
+    }
+    if (Options::parseOnly) {
+        // Syntax diagnostics must remain visible with IPPL's default --info 0.
+        ippl::Info->setOutputLevel(1);
+        ippl::Error->setOutputLevel(1);
+    }
     {
         gmsg         = new Inform("OPAL-X");
         namespace fs = std::filesystem;
@@ -145,7 +219,7 @@ int main(int argc, char* argv[]) {
         static IpplTimings::TimerRef mainTimer = IpplTimings::getTimer("mainTimer");
         IpplTimings::startTimer(mainTimer);
 
-        if (ippl::Comm->rank() == 0) remove("errormsg.txt");
+        if (!Options::parseOnly && ippl::Comm->rank() == 0) remove("errormsg.txt");
 
         const OpalParser parser;
 
@@ -156,7 +230,7 @@ int main(int argc, char* argv[]) {
 
         OpalData* opal = OpalData::getInstance();
 
-        if (ippl::Comm->rank() == 0) {
+        if (!Options::parseOnly && ippl::Comm->rank() == 0) {
             if (!fs::exists(opal->getAuxiliaryOutputDirectory())) {
                 std::error_code error_code;
                 if (!fs::create_directory(opal->getAuxiliaryOutputDirectory(), error_code)) {
@@ -166,7 +240,7 @@ int main(int argc, char* argv[]) {
             }
         }
         ippl::Comm->barrier();
-        if (!fs::is_directory(opal->getAuxiliaryOutputDirectory())) {
+        if (!Options::parseOnly && !fs::is_directory(opal->getAuxiliaryOutputDirectory())) {
             std::cerr << "unable to create directory; aborting" << std::endl;
             abort();
         }
@@ -179,9 +253,10 @@ int main(int argc, char* argv[]) {
             // Read startup file.
             FileStream::setEcho(Options::echo);
 
-            char* startup           = getenv("HOME");
-            std::filesystem::path p = strncat(startup, "/init.opal", 20);
-            if (startup != nullptr && fs::is_regular_file(p)) {
+            const char* home          = getenv("HOME");
+            const std::string startup = home ? (fs::path(home) / "init.opal").string() : "";
+            const fs::path p(startup);
+            if (!startup.empty() && fs::is_regular_file(p)) {
                 FileStream::setEcho(false);
                 FileStream* is;
 
@@ -211,13 +286,17 @@ int main(int argc, char* argv[]) {
             }
             const auto optionConsumesArgument = [](const std::string& option) {
                 return option == "--help-command" || option == "--input" || option == "--info"
-                       || option == "--overallocate";
+                       || option == "--overallocate" || option == "--2D5BatchSize";
             };
 
             const auto hasLaterInputArgument = [&](int first) {
                 for (int jj = first; jj < argc; ++jj) {
                     const std::string arg(argv[jj]);
-                    if (optionConsumesArgument(arg)) {
+                    if (arg == "--input") {
+                        if (jj + 1 >= argc) return false;
+                        const std::string next(argv[jj + 1]);
+                        return !next.empty() && next.front() != '-';
+                    } else if (optionConsumesArgument(arg)) {
                         ++jj;
                     } else if (arg == "--restart") {
                         continue;
@@ -299,6 +378,8 @@ int main(int argc, char* argv[]) {
                         std::cout << Util::getGitRevision() << std::endl;
                     }
                     exit(0);
+                } else if (argStr == "--parse-only") {
+                    continue;
                 } else if (argStr == std::string("--input")) {
                     if (ii + 1 >= argc || std::string(argv[ii + 1]).front() == '-') {
                         *gmsg << "Missing input filename after --input" << endl;
@@ -324,6 +405,23 @@ int main(int argc, char* argv[]) {
                             ++ii;
                         }
                     }
+                    continue;
+                } else if (argStr == "--2D5BatchSize") {
+                    int value  = 0;
+                    bool valid = ii + 1 < argc;
+                    if (valid) {
+                        const std::string argument(argv[++ii]);
+                        const auto result = std::from_chars(
+                                argument.data(), argument.data() + argument.size(), value);
+                        valid = result.ec == std::errc{}
+                                && result.ptr == argument.data() + argument.size() && value > 0;
+                    }
+                    if (!valid) {
+                        if (ippl::Comm->rank() == 0)
+                            std::cerr << "--2D5BatchSize requires a positive integer" << std::endl;
+                        exit(1);
+                    }
+                    Options::fft2d5BatchSize = value;
                     continue;
                 } else if (argStr == std::string("--info")) {
                     ++ii;
@@ -362,7 +460,7 @@ int main(int argc, char* argv[]) {
 
             opal->storeInputFn(fname);
 
-            if (opal->inRestartRun()) {
+            if (!Options::parseOnly && opal->inRestartRun()) {
                 if (restartFileName.empty()) {
                     restartFileName = CheckpointFile::defaultPath(opal->getInputBasename());
                 }
@@ -380,6 +478,8 @@ int main(int argc, char* argv[]) {
                 is = new FileStream(fname);
             } catch (...) {
                 is = 0;
+                if (Options::parseOnly)
+                    throw OpalException("main", "Cannot open input file '" + fname + "'.");
                 *gmsg << "Input file '" << fname << "' not found." << endl;
             }
 
@@ -387,9 +487,13 @@ int main(int argc, char* argv[]) {
                 *gmsg << "* Reading input stream '" << fname << "'" << endl;
                 parser.run(is);
                 *gmsg << "* End of input stream '" << fname << "'" << endl;
+                if (Options::parseOnly)
+                    std::cout << "Syntax validation succeeded (all control-flow bodies checked; "
+                                 "simulation commands skipped)."
+                              << std::endl;
             }
 
-            if (ippl::Comm->rank() == 0) {
+            if (!Options::parseOnly && ippl::Comm->rank() == 0) {
                 std::ifstream errormsg("errormsg.txt");
                 if (errormsg.good()) {
                     char buffer[256];
@@ -518,16 +622,18 @@ int main(int argc, char* argv[]) {
 
         IpplTimings::print();
 
-        IpplTimings::print(
-                std::string("timing.dat"),
-                OpalData::getInstance()->getProblemCharacteristicValues());
+        if (!Options::parseOnly && (!opal->hasCofRun || opal->hasTrackingRun))
+            IpplTimings::print(
+                    std::string("timing.dat"),
+                    OpalData::getInstance()->getProblemCharacteristicValues());
 
         ippl::Comm->barrier();
         Fieldmap::clearDictionary();
-
+        endfieldmodel::EndFieldModelManager::clearEFMManager();
         // \todo we should not need this OpalData::deleteInstance();
 
         delete gmsg;
+        releaseTransferMapStorage();
         ippl::finalize();
         return 0;
     }

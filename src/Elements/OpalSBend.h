@@ -20,6 +20,8 @@
 
 #include "Elements/OpalBend.h"
 
+/// HGAP=0 is an ideal hard-edge field. An explicit APERTURE can bound its
+/// chamber independently; HAPERT alone requires HGAP>0 for its vertical limit.
 class OpalSBend : public OpalBend {
 public:
     /// Exemplar constructor.

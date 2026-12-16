@@ -46,10 +46,15 @@ public:
     virtual ~OpalParser();
 
     /// Parse and execute current statement.
-    virtual void parse(Statement&) const;
+    void parse(Statement&) const override;
+
+    /// Validate a body once in an isolated name/assignment scope. Never executes
+    /// inactive includes/options, evaluates runtime expressions or changes this
+    /// parser's stop state. Derived parsers preserve their command context.
+    void validate(Statement&) const override;
 
     /// Read complete statement from a token stream.
-    virtual Statement* readStatement(TokenStream*) const;
+    Statement* readStatement(TokenStream*) const override;
 
     /// Read current stream.
     //  Read, parse, and execute statements one at a time.
@@ -58,7 +63,8 @@ public:
     /// Read given stream.
     //  Switch to given stream, then read, parse, and execute statements
     //  one at a time. Used for CALL statements and macros.
-    virtual void run(TokenStream*) const;
+    //  Takes ownership of the given stream, including on exceptions.
+    void run(TokenStream*) const override;
 
     /// Set stop flag.
     //  Causes [tt]run()[/tt] to return when the next statement should be
@@ -69,8 +75,12 @@ public:
     static Token readToken();
 
 protected:
+    /// Use a fresh parser/context and an input boundary: a single-statement
+    /// TRACK body must not consume tokens from the containing input stream.
+    static void validateBody(Statement&, const OpalParser& checker);
+
     /// Execute or check the current command.
-    void execute(Object*, const std::string&) const;
+    virtual void execute(Object*, const std::string&) const;
 
     /// Find object by name in the main directory.
     virtual Object* find(const std::string&) const;

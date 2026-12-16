@@ -7,7 +7,6 @@
 #include "PartBunch/BunchStateHandler.h"
 
 using ParticleContainer_t = ParticleContainer<double, 3>;
-using FieldContainer_t    = FieldContainer<double, 3>;
 using Distribution_t      = Distribution;
 
 using view_type = typename ippl::detail::ViewType<Vector_t<double, 3>, 1>::view_type;
@@ -15,7 +14,6 @@ using view_type = typename ippl::detail::ViewType<Vector_t<double, 3>, 1>::view_
 class SamplingBase {
 protected:
     std::shared_ptr<ParticleContainer_t> pc_m;
-    std::shared_ptr<FieldContainer_t> fc_m;
     Distribution_t* opalDist_m = nullptr;
     std::string samplingMethod_m;
     /// Emission-source state passed in by TrackRun. R0 and P0 are final offsets:
@@ -36,13 +34,8 @@ protected:
     bool hasEmittedOnce_m = false;
 
 public:
-    SamplingBase(
-            std::shared_ptr<ParticleContainer_t> pc, std::shared_ptr<FieldContainer_t> fc,
-            Distribution_t* dist)
-        : pc_m(pc), fc_m(fc), opalDist_m(dist) {}
-
-    SamplingBase(std::shared_ptr<ParticleContainer_t> pc, std::shared_ptr<FieldContainer_t> fc)
-        : pc_m(pc), fc_m(fc) {}
+    SamplingBase(std::shared_ptr<ParticleContainer_t> pc, Distribution_t* dist)
+        : pc_m(pc), opalDist_m(dist) {}
 
     SamplingBase(std::shared_ptr<ParticleContainer_t> pc) : pc_m(pc) {}
 
@@ -68,11 +61,11 @@ public:
         if (count == 0 || !pc_m->hasSpin()) {
             return;
         }
-        auto Polview  = pc_m->Pol.getView();
-        using spin_t  = typename ParticleContainer_t::spin_vector_type;
-        const auto px = static_cast<float>(initialPol_m[0]);
-        const auto py = static_cast<float>(initialPol_m[1]);
-        const auto pz = static_cast<float>(initialPol_m[2]);
+        auto Polview    = pc_m->Pol.getView();
+        using spin_t    = typename ParticleContainer_t::spin_vector_type;
+        const double px = initialPol_m[0];
+        const double py = initialPol_m[1];
+        const double pz = initialPol_m[2];
         Kokkos::parallel_for(
                 "SamplingBase::fillPolarization", count,
                 KOKKOS_LAMBDA(const size_t k) { Polview(startIdx + k) = spin_t{px, py, pz}; });
@@ -84,6 +77,9 @@ public:
     virtual void generateParticles(size_t& /*numberOfParticles*/, Vector_t<double, 3> /*nr*/) {}
 
     virtual void emitParticles(double /*t*/, double /*dt*/) {}
+
+    /// Emit at the birth position for a mover that advances the whole remaining duration.
+    virtual void emitParticlesAtBirth(double t, double dt) { emitParticles(t, dt); }
 
     /// @brief Whether this sampler has finished all emission (no more particles will be created).
     /// @param t Current simulation time (s).
@@ -120,10 +116,6 @@ public:
 
     // testEmitParticles is purely made for testing and should be removed
     virtual void testEmitParticles(size_t /*nsteps*/, double /*dt*/) {}
-
-    virtual void initDomainDecomp(double /*BoxIncr*/) {}
-
-    virtual void setWithDomainDecomp(bool /*withDomainDecomp*/) {}
 
     /**
      * @brief Computes the number of particles this rank should emit so that the global

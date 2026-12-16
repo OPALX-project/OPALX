@@ -21,11 +21,18 @@
 
 #include "Utilities/ExpressionRandom.h"
 
+#include <array>
 #include <string>
 
 enum class DumpFrame : unsigned short { GLOBAL, BUNCH_MEAN, REFERENCE };
 
 namespace Options {
+    /// Parse input without executing simulation or output commands (CLI only).
+    extern bool parseOnly;
+    /// Internal, scoped syntax traversal of an inactive body; never a CLI option.
+    /// Suppresses expression evaluation and publishing definitions to the live input.
+    extern bool syntaxOnly;
+
     /// Echo flag.
     //  If true, print an input echo.
     extern bool echo;
@@ -34,6 +41,9 @@ namespace Options {
     //  If true, print informative messages.
     extern bool info;
     extern int infoLevel;
+
+    /// Requested FFT2D5 slice batch size; zero (no --2D5BatchSize) uses the default of 64.
+    extern int fft2d5BatchSize;
 
     /// Trace flag.
     //  If true, print CPU time before and after each command.
@@ -53,6 +63,10 @@ namespace Options {
     /// The frequency to dump the phase space, i.e. dump data when
     /// step%psDumpFreq==0; 0 disables phase space dumps.
     extern int psDumpFreq;
+
+    /// Optional phase-space dump frequency for particle container 0.
+    /// A negative value follows psDumpFreq; 0 disables container-0 HDF5 dumps.
+    extern int c0PsDumpFreq;
 
     /// The frequency to dump statistical values, i.e. dump data when
     /// step%statDumpFreq==0; 0 disables statistical dumps.
@@ -143,6 +157,18 @@ namespace Options {
     /// If true VTK files are written
     extern bool enableVTK;
 
+    /// Enable reference sampling, element map attachment and combined-map stdout diagnostics
+    /// during design-orbit threading (default false); secondary species do not overwrite them.
+    extern bool enableLinearTransferMaps;
+    /// Additional perturbation-size Richardson levels (0..4, default 0), not DT refinement.
+    extern unsigned linearTransferMapRichardsonLevels;
+    /// Starting amplitudes in (x,x',y,y',zeta,delta) coordinates, each defaulting to 1e-3.
+    /// Metres for x,y,zeta; dimensionless for slopes and relative momentum deviation delta.
+    extern std::array<double, 6> linearTransferMapSteps;
+    /// Ray integrator shared by map-enabled reference and perturbed rays: BORIS (default),
+    /// RK4 or DOP853. Fixed nominal DT; does not select the production bunch integrator.
+    extern std::string linearTransferMapIntegrator;
+
     extern bool asciidump;
 
     /// Governs how many sigmas away particles are deleted
@@ -158,7 +184,9 @@ namespace Options {
 
     extern bool writeBendTrajectories;
 
-    /// opal version of input file
+    /// OPALX release the input was written for, packed as major * 10000 + minor * 100.
+    /// Defaults to this release, so an input without OPTION, VERSION always runs; only an
+    /// older stated version can be stopped by the input change check in TrackRun::execute().
     extern int version;
 
     extern bool memoryDump;
@@ -182,6 +210,10 @@ namespace Options {
     /// exceeds this threshold, load balancing will be triggered. Default is 0.05 (5%). This
     /// threshold is only tested every `repartFreq` steps.
     extern double loadBalancingThreshold;
+
+    /// Share of the ORB weight that follows the P3M pair count instead of the particle count, in
+    /// [0, 1]. Default is 0 (particle counts only).
+    extern double loadBalancingPairWeight;
 }  // namespace Options
 
 #endif  // OPAL_Options_HH

@@ -10,21 +10,17 @@
 #include "SamplingBase.hpp"
 #include "Utilities/OpalException.h"
 
-OpalFlatTop::OpalFlatTop(
-        std::shared_ptr<ParticleContainer_t> pc, std::shared_ptr<FieldContainer_t> fc,
-        Distribution_t* opalDist)
-    : SamplingBase(pc, fc, opalDist),
+OpalFlatTop::OpalFlatTop(std::shared_ptr<ParticleContainer_t> pc, Distribution_t* opalDist)
+    : SamplingBase(pc, opalDist),
       rand_pool_m(determineRandInit()),
       host_rng_m(determineHostSeed()) {
     setParameters(opalDist);
 }
-
 OpalFlatTop::OpalFlatTop(
-        std::shared_ptr<ParticleContainer_t> pc, std::shared_ptr<FieldContainer_t> fc,
-        bool emitting, double sigmaTFall, double sigmaTRise, Vector_t<double, 3> cutoff,
-        double tPulseLengthFWHM, Vector_t<double, 3> sigmaR, double ftOscAmplitude,
-        double ftOscPeriods)
-    : SamplingBase(pc, fc), rand_pool_m(determineRandInit()), host_rng_m(determineHostSeed()) {
+        std::shared_ptr<ParticleContainer_t> pc, bool emitting, double sigmaTFall,
+        double sigmaTRise, Vector_t<double, 3> cutoff, double tPulseLengthFWHM,
+        Vector_t<double, 3> sigmaR, double ftOscAmplitude, double ftOscPeriods)
+    : SamplingBase(pc), rand_pool_m(determineRandInit()), host_rng_m(determineHostSeed()) {
     setInternalVariables(
             emitting, sigmaTFall, sigmaTRise, cutoff, tPulseLengthFWHM, sigmaR, ftOscAmplitude,
             ftOscPeriods);
@@ -57,24 +53,19 @@ void OpalFlatTop::setParameters(Distribution_t* opalDist) {
 
     emissionSteps_m = opalDist->getEmissionSteps();
     opalDist->setTEmission(emissionTime_m);
-
-    if (fc_m) {
-        fc_m->setDecomp({false, false, true});
-    }
 }
 
 void OpalFlatTop::setInternalVariables(
         bool emitting, double sigmaTFall, double sigmaTRise, Vector_t<double, 3> cutoff,
         double tPulseLengthFWHM, Vector_t<double, 3> sigmaR, double ftOscAmplitude,
         double ftOscPeriods) {
-    emitting_m         = emitting;
-    sigmaTFall_m       = sigmaTFall;
-    sigmaTRise_m       = sigmaTRise;
-    cutoffR_m          = cutoff;
-    sigmaR_m           = sigmaR;
-    ftOscAmplitude_m   = ftOscAmplitude;
-    ftOscPeriods_m     = ftOscPeriods;
-    withDomainDecomp_m = false;
+    emitting_m       = emitting;
+    sigmaTFall_m     = sigmaTFall;
+    sigmaTRise_m     = sigmaTRise;
+    cutoffR_m        = cutoff;
+    sigmaR_m         = sigmaR;
+    ftOscAmplitude_m = ftOscAmplitude;
+    ftOscPeriods_m   = ftOscPeriods;
 
     fallTime_m = sigmaTFall_m * cutoffR_m[2];
     flattopTime_m =
@@ -91,7 +82,7 @@ void OpalFlatTop::setInternalVariables(
 }
 
 void OpalFlatTop::generateParticles(size_t& numberOfParticles, Vector_t<double, 3> nr) {
-    nr_m = nr;
+    static_cast<void>(nr);
 
     if (!emitting_m) {
         throw OpalException(
@@ -265,7 +256,11 @@ std::pair<size_t, size_t> OpalFlatTop::computeLocalEmitRange(size_t totalToEmit)
     return {offset, nlocal[static_cast<size_t>(rank)]};
 }
 
-void OpalFlatTop::emitParticles(double t, double dt) {
+void OpalFlatTop::emitParticles(double t, double dt) { emitParticles(t, dt, true); }
+
+void OpalFlatTop::emitParticlesAtBirth(double t, double dt) { emitParticles(t, dt, false); }
+
+void OpalFlatTop::emitParticles(double t, double dt, bool halfDrift) {
     if (!inventoryBuilt_m || birthTimes_m.empty()) {
         return;
     }
@@ -296,12 +291,14 @@ void OpalFlatTop::emitParticles(double t, double dt) {
     const size_type nlocalBefore   = pc_m->getLocalNum();
     pc_m->createParticles(static_cast<size_type>(nNew));
 
-    generateLocalParticles(nlocalBefore, nextGlobalIndex_m + localOffset, nNew, t, dt);
+    generateLocalParticles(nlocalBefore, nextGlobalIndex_m + localOffset, nNew, t, dt, halfDrift);
+    fillPolarization(nlocalBefore, nNew);
     nextGlobalIndex_m = globalEnd;
 }
 
 void OpalFlatTop::generateLocalParticles(
-        size_type nlocalBefore, size_t globalBegin, size_t nNew, double tStart, double dt) {
+        size_type nlocalBefore, size_t globalBegin, size_t nNew, double tStart, double dt,
+        bool halfDrift) {
     if (nNew == 0) {
         return;
     }
@@ -370,6 +367,7 @@ void OpalFlatTop::generateLocalParticles(
                 Pview(j)       = p;
                 dtView(j)      = stepDt(i);
 
+                if (!halfDrift) return;
                 const double gamma = Kokkos::sqrt(1.0 + p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
                 const double drift = 0.5 * c * stepDt(i) / gamma;
                 Rview(j)[0] += p[0] * drift;
@@ -377,35 +375,6 @@ void OpalFlatTop::generateLocalParticles(
                 Rview(j)[2] += p[2] * drift;
             });
     Kokkos::fence();
-    pc_m->markMomentsDirty();
-}
-
-void OpalFlatTop::initDomainDecomp(double BoxIncr) {
-    if (!fc_m) {
-        return;
-    }
-
-    auto* mesh = &fc_m->getMesh();
-    auto* FL   = &fc_m->getFL();
-    ippl::Vector<double, 3> o;
-    ippl::Vector<double, 3> e;
-    const double tol = 1e-15;
-    o[0]             = -sigmaR_m[0] - tol;
-    e[0]             = sigmaR_m[0] + tol;
-    o[1]             = -sigmaR_m[1] - tol;
-    e[1]             = sigmaR_m[1] + tol;
-    o[2]             = 0.0 - tol;
-    e[2]             = Physics::c * emissionTime_m + tol;
-
-    const ippl::Vector<double, 3> l = e - o;
-    hr_m                            = (1.0 + BoxIncr / 100.0) * (l / nr_m);
-    mesh->setMeshSpacing(hr_m);
-    mesh->setOrigin(o - 0.5 * hr_m * BoxIncr / 100.0);
-    pc_m->updateLayout(*FL, *mesh);
-}
-
-void OpalFlatTop::setWithDomainDecomp(bool withDomainDecomp) {
-    withDomainDecomp_m = withDomainDecomp;
 }
 
 void OpalFlatTop::setBirthTimesForTest(std::vector<double> birthTimes) {

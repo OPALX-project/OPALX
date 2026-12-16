@@ -1,4 +1,7 @@
 set (_SRCS
+    CofCmd.cpp
+    MatchCmd.cpp
+    DecayChain.cpp
     Track.cpp
     TrackCmd.cpp
     TrackEnd.cpp
@@ -7,6 +10,10 @@ set (_SRCS
     )
 
 set (HDRS
+    CofCmd.h
+    MatchCmd.h
+    MatchedSource.h
+    DecayChain.h
     TrackCmd.h
     TrackEnd.h
     Track.h

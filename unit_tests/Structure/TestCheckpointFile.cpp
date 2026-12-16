@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "../TemporaryDirectory.h"
 
 #include "AbstractObjects/OpalData.h"
 #include "Algorithms/CoordinateSystemTrafo.h"
@@ -9,7 +10,6 @@
 #include "Structure/Beam.h"
 #include "Structure/CheckpointFile.h"
 #include "Structure/DataSink.h"
-#include "Structure/FieldSolverCmd.h"
 #include "Utilities/Options.h"
 #include "Utility/Inform.h"
 
@@ -20,18 +20,6 @@
 #include <vector>
 
 namespace {
-    class TestFieldSolverCmd : public FieldSolverCmd {
-    public:
-        void setType(const std::string& type) {
-            Attributes::setPredefinedString(itsAttr[FIELDSOLVER::TYPE], type);
-        }
-        void setBC(const std::string& bc) {
-            Attributes::setPredefinedString(itsAttr[FIELDSOLVER::BCFFTX], bc);
-            Attributes::setPredefinedString(itsAttr[FIELDSOLVER::BCFFTY], bc);
-            Attributes::setPredefinedString(itsAttr[FIELDSOLVER::BCFFTZ], bc);
-        }
-    };
-
     using Bunch = PartBunch<double, 3>;
 
     void expectVectorEqual(const Vector_t<double, 3>& actual, const Vector_t<double, 3>& expected) {
@@ -46,35 +34,23 @@ namespace {
             int argc    = 0;
             char** argv = nullptr;
             ippl::initialize(argc, argv);
-            gmsg = new Inform(nullptr, -1);
-            OpalData::getInstance()->storeInputFn("checkpoint_unit.in");
+            gmsg                = new Inform(nullptr, -1);
             Options::enableHDF5 = false;
         }
 
         static void TearDownTestSuite() {
-            ippl::Comm->barrier();
-            if (ippl::Comm->rank() == 0) {
-                std::remove("checkpoint_unit.stat");
-                std::remove("checkpoint_unit.lbal");
-                std::remove("checkpoint_unit_checkpoint.h5");
-                std::remove("checkpoint_unit_checkpoint.h5.tmp");
-                std::remove("checkpoint_unit_attributes.h5");
-                std::remove("checkpoint_unit_attributes.h5.tmp");
-            }
-            ippl::Comm->barrier();
             delete gmsg;
             gmsg = nullptr;
             ippl::finalize();
         }
 
         void SetUp() override {
-            Options::useQMAttributes = false;
-            fieldSolver              = std::make_unique<TestFieldSolverCmd>();
-            fieldSolver->setType("NONE");
-            fieldSolver->setNX(8);
-            fieldSolver->setNY(8);
-            fieldSolver->setNZ(8);
-            fieldSolver->setBC("PERIODIC");
+            savedInput_m = OpalData::getInstance()->getInputFn();
+            directory_m.create("opalx-checkpoint", ippl::Comm->getCommunicator());
+            OpalData::getInstance()->storeInputFn(
+                    (directory_m.path() / "checkpoint_unit.in").string());
+            Options::useQMAttributes               = false;
+            storageConfig.periodicParticleBoundary = true;
 
             beamObject = std::make_unique<Beam>();
             beam       = Beam::find("UNNAMED_BEAM");
@@ -86,13 +62,18 @@ namespace {
             if (beam) {
                 Attributes::setRealArray(*beam->findAttribute("POLARIZATION"), {});
             }
+            beamObject.reset();
+            OpalData::getInstance()->storeInputFn(savedInput_m);
+            ippl::Comm->barrier();
+            directory_m.reset();
         }
 
         std::unique_ptr<Bunch> makeBunch(DataSink& sink) {
+            static_cast<void>(sink);
             return std::make_unique<Bunch>(
                     std::vector<double>{1.25e-12, -2.5e-12}, std::vector<double>{0.511e-3, 0.938},
                     std::vector<Beam*>{beam, beam}, std::vector<std::size_t>{16, 16}, 1.0, "LF2",
-                    fieldSolver.get(), &sink);
+                    storageConfig);
         }
 
         void populate(Bunch& bunch) {
@@ -130,9 +111,11 @@ namespace {
             Kokkos::fence();
         }
 
-        std::unique_ptr<TestFieldSolverCmd> fieldSolver;
+        opalx::spacecharge::CartesianDomainConfig3D storageConfig;
         std::unique_ptr<Beam> beamObject;
         Beam* beam = nullptr;
+        opalx::test::TemporaryDirectory directory_m;
+        std::string savedInput_m;
     };
 
     TEST_F(CheckpointFileTest, RoundTripRestoresMultiContainerStateWithHdf5DiagnosticsDisabled) {
@@ -169,7 +152,8 @@ namespace {
             }
         }
 
-        const std::string path = CheckpointFile::defaultPath("checkpoint_unit");
+        const std::string path =
+                CheckpointFile::defaultPath(OpalData::getInstance()->getInputBasename());
         OpalData::getInstance()->setMaxPhase("TEST_CAVITY", 0.375);
         const int phasesBeforeRead = OpalData::getInstance()->getNumberOfMaxPhases();
         ASSERT_NO_THROW(CheckpointFile::write(path, *source, 2, 7));
@@ -247,15 +231,14 @@ namespace {
                 qHost(i)   = (ci + 1.0) * 1.0e-12 + i * 1.0e-15;
                 mHost(i)   = (ci + 1.0) * 0.1 + i * 1.0e-3;
                 polHost(i) = Bunch::ParticleContainer_t::spin_vector_type{
-                        static_cast<float>(0.1 * i), static_cast<float>(0.2 * i),
-                        static_cast<float>(1.0 - 0.1 * i)};
+                        0.1 * i, 0.2 * i, 1.0 - 0.1 * i};
             }
             Kokkos::deep_copy(pc->getQView(), qHost);
             Kokkos::deep_copy(pc->getMView(), mHost);
             Kokkos::deep_copy(pc->Pol.getView(), polHost);
         }
 
-        const std::string path = "checkpoint_unit_attributes.h5";
+        const std::string path = (directory_m.path() / "checkpoint_unit_attributes.h5").string();
         ASSERT_NO_THROW(CheckpointFile::write(path, *source, 0, 5));
 
         DataSink targetSink;
@@ -273,9 +256,9 @@ namespace {
             for (std::size_t i = 0; i < pc->getLocalNum(); ++i) {
                 EXPECT_DOUBLE_EQ(q(i), (ci + 1.0) * 1.0e-12 + i * 1.0e-15);
                 EXPECT_DOUBLE_EQ(mass(i), (ci + 1.0) * 0.1 + i * 1.0e-3);
-                EXPECT_FLOAT_EQ(pol(i)[0], static_cast<float>(0.1 * i));
-                EXPECT_FLOAT_EQ(pol(i)[1], static_cast<float>(0.2 * i));
-                EXPECT_FLOAT_EQ(pol(i)[2], static_cast<float>(1.0 - 0.1 * i));
+                EXPECT_DOUBLE_EQ(pol(i)[0], 0.1 * i);
+                EXPECT_DOUBLE_EQ(pol(i)[1], 0.2 * i);
+                EXPECT_DOUBLE_EQ(pol(i)[2], 1.0 - 0.1 * i);
             }
         }
     }

@@ -46,9 +46,13 @@ enum class GeometryKind : unsigned char { Null, Straight, SBend, RBend };
  *
  * @note A GeometryKind tag selects straight / planar-arc / rectangular-bend /
  *       null behaviour. For straight and null geometries the edge transforms are
- *       the identity at the entrance and a +z shift to the exit. For bends they
+ *       a +z shift to the entrance and a further +z shift to the exit. For bends they
  *       reproduce the planar-arc and rectangular-bend pole-face frames of the
  *       former geometry subclasses, expressed directly as CoordinateSystemTrafo.
+ *
+ * @note The entrance face sits at z = getStartZ() in the element's local frame. This is 0 for
+ *       every element except FIELDMAP, whose local frame is its field map's frame and whose
+ *       body therefore starts where the map's z range starts.
  */
 class Geometry {
 public:
@@ -65,6 +69,10 @@ public:
     ///@}
 
     GeometryKind kind() const { return kind_m; }
+    /// True for a body that turns the design orbit (sector or rectangular bend).
+    bool isBend() const { return kind_m == GeometryKind::SBend || kind_m == GeometryKind::RBend; }
+    /// True for a rectangular (straight box) bend body.
+    bool isRectangularBend() const { return kind_m == GeometryKind::RBend; }
 
     /// @name Lengths
     ///@{
@@ -73,6 +81,10 @@ public:
     /// Design / body length (straight body length for rectangular bends).
     double getElementLength() const { return len_m; }
     void setElementLength(double length);
+    /// z of the entrance face in the element's local frame. The body covers
+    /// [getStartZ(), getStartZ() + getElementLength()] along z.
+    double getStartZ() const { return startZ_m; }
+    void setStartZ(double z) { startZ_m = z; }
     ///@}
 
     /// @name Bend parameters
@@ -87,18 +99,22 @@ public:
     void setEntranceAngle(double angle) { entranceAngle_m = angle; }
     double getExitAngle() const { return exitAngle_m; }
     void setExitAngle(double angle) { exitAngle_m = angle; }
+    /// Explicit rectangular pole-face angles: L is the normal face separation,
+    /// and E1 is the incoming orbit angle to the entrance normal.
+    void setPoleFaceAnglesEnabled(bool enabled) { poleFaceAngles_m = enabled; }
+    bool hasPoleFaceAngles() const { return poleFaceAngles_m; }
     /// Sample the local design path from entrance to exit.
     std::vector<Vector_t<double, 3>> getDesignPath(std::size_t minSamples = 32) const;
     ///@}
 
     /// @name Edge transforms (single source of truth for placement)
     ///@{
-    /// Entrance-frame to entrance-edge transform. The stored frame IS the entrance face for
-    /// every kind, so this is always the identity.
+    /// Local-frame to entrance-edge transform: a +z shift by getStartZ(), so the identity
+    /// for every element whose local frame is its entrance face.
     CoordinateSystemTrafo getEdgeToBegin() const;
-    /// Entrance-frame to exit-edge transform: a pure +z shift for a straight body (straight
-    /// element, rectangular-bend box, null); the arc-end frame turned by the full bend angle
-    /// for a sector bend.
+    /// Local-frame to exit-edge transform: getEdgeToBegin() followed by a pure +z shift for a
+    /// straight body (straight element, rectangular-bend box, null), or by the arc-end frame
+    /// turned by the full bend angle for a sector bend.
     CoordinateSystemTrafo getEdgeToEnd() const;
     ///@}
 
@@ -109,10 +125,12 @@ private:
 
     GeometryKind kind_m    = GeometryKind::Straight;
     double len_m           = 0.0;  ///< design / body length
+    double startZ_m        = 0.0;  ///< z of the entrance face in the element's local frame
     double h_m             = 0.0;  ///< curvature (SBend)
     double angle_m         = 0.0;  ///< bend angle (SBend: h*len; RBend: full angle)
     double entranceAngle_m = 0.0;  ///< entrance pole-face angle
     double exitAngle_m     = 0.0;  ///< exit pole-face angle
+    bool poleFaceAngles_m  = false;
 };
 
 /**
@@ -178,10 +196,13 @@ namespace GeometryHelper {
             return Vector_t<double, 3>(exitLocalX, entry(1), bodyLength + exitLocalZ);
         }
 
-        // Inside the curved body: radial offset and arc length from the phase.
+        // Inside the curved body: radial offset and arc length from the phase. The distance to
+        // the centre of curvature grows toward +x for curvature > 0 and toward -x for
+        // curvature < 0, so multiply by the sign of the radius to keep x along local +x.
         const double radius = 1.0 / curvature;
+        const double sign   = (radius >= 0.0) ? 1.0 : -1.0;
         const double s      = referencePhase(entry, curvature) / curvature;
-        const double radial = Kokkos::hypot(entry(0) + radius, entry(2)) - Kokkos::abs(radius);
+        const double radial = sign * Kokkos::hypot(entry(0) + radius, entry(2)) - radius;
         return Vector_t<double, 3>(radial, entry(1), s);
     }
 

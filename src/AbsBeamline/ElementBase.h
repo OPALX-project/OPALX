@@ -15,12 +15,17 @@
 #ifndef OPALX_ElementBase_HH
 #define OPALX_ElementBase_HH
 
+namespace opalx {
+    struct FieldEvaluationTime;
+}
+
 #include "AbsBeamline/AttributeSet.h"
 #include "Algorithms/CoordinateSystemTrafo.h"
 #include "Algorithms/Quaternion.hpp"
 #include "BeamlineGeometry/Geometry.h"
 #include "OPALTypes.h"
 #include "Structure/BoundingBox.h"
+#include "Structure/LinearTransferMap.h"
 #include "Utilities/GeneralOpalException.h"
 #include "VectorMath.h"
 
@@ -33,12 +38,16 @@
 class BeamlineVisitor;
 class Channel;
 class ConstChannel;
+class ElementInteraction;
 
 enum class ElementType : unsigned short {
     ANY,
     BEAMLINE,
+    BEAMBEAM,
+    BOX,
     COLLIMATOR,
     DRIFT,
+    FIELDMAP,
     LASER,
     MARKER,
     MONITOR,
@@ -47,15 +56,47 @@ enum class ElementType : unsigned short {
     RFCAVITY,
     TRAVELINGWAVE,
     SBEND,
+    SCALINGFFAMAGNET,
     RBEND,
     RBEND3D,
-    RING,
     PROBE,
     VACUUM,
     SOLENOID,
     SOURCE,
     CONSTANTEFIELDCAVITY,
-    CONSTANTFOCUSING
+    CONSTANTFOCUSING,
+    CYCLOTRONSECTOR
+};
+
+/// Logical sequence topology, independent of ElementType and field-support overlap.
+/// RING is a sequence declaration, not a new physical element type or a closure test.
+enum class BeamlineTopology : unsigned short { LINE, RING };
+
+/**
+ * @brief Logical RING membership carried by a sequence member or runtime occurrence.
+ *
+ * An occurrence is one use of an element in a sequence, rather than its reusable input
+ * definition. Ring::prepareForTracking() clones occurrences recursively and assigns the
+ * enclosing RING name to each, including members inside nested LINEs. For example, two
+ * uses of a quadrupole in ring R1 have distinct element objects but both carry
+ * {BeamlineTopology::RING, "R1"}; neither the quadrupole name nor an inner LINE name
+ * is the ownerName. The original quadrupole definition is not retagged.
+ *
+ * Ordinary LINE membership is {BeamlineTopology::LINE, ""}: LINE names and a full
+ * parent hierarchy are deliberately not recorded. ElementBase's copy constructor
+ * preserves this metadata, including when OpalBeamline clones tracking elements.
+ * This is host-side value metadata, not a pointer to a sequence, C++ memory ownership,
+ * a unique occurrence identifier, a turn counter, or evidence of orbit closure.
+ *
+ * Do not use membership to select fields or assign transfer-map intervals. Those use,
+ * respectively, ElementBase::isInside() and ElementBase::isInsideBody(). Field tails
+ * can act in another element's nominal body without changing either element's membership.
+ */
+struct BeamlineMembership {
+    /// LINE by default; RING after assignment by the enclosing Ring.
+    BeamlineTopology topology = BeamlineTopology::LINE;
+    /// Enclosing RING's name (required for RING), empty for LINE; stored by value.
+    std::string ownerName;
 };
 
 enum class ApertureType : unsigned short { RECTANGULAR, ELLIPTICAL };
@@ -151,6 +192,15 @@ public:
     /// @return The copied structure.
     virtual ElementBase* copyStructure();
 
+    /**
+     * @brief Create mutable per-run behavior for this placed element.
+     *
+     * Ordinary local-field elements use the default null implementation and
+     * continue through apply(). Elements requiring coordinated, stateful work
+     * override this factory. Ownership transfers to the tracking run.
+     */
+    virtual std::unique_ptr<ElementInteraction> createInteraction() const;
+
     /// @brief Test if the element can be shared.
     /// @return True if the element is sharable.
     bool isSharable() const;
@@ -184,6 +234,69 @@ public:
     /// @return The element type string.
     static std::string getTypeString(ElementType type);
 
+    /* ======================= Beamline membership =========================== */
+
+    /// Read the logical sequence tag; the returned reference is owned by this element.
+    /// See BeamlineMembership for its distinction from map ownership and field support.
+    const BeamlineMembership& getBeamlineMembership() const;
+
+    /// Return the topology of the owning beam sequence.
+    BeamlineTopology getBeamlineTopology() const;
+
+    /// Return the owning RING name, or an empty string for LINE membership.
+    const std::string& getBeamlineOwnerName() const;
+
+    /// @brief Whether this runtime occurrence owns at least one calculated linear transfer map.
+    bool hasLinearTransferMaps() const;
+
+    /**
+     * @brief Maps attached to this nominal body by the design-orbit threader.
+     *
+     * OrbitThreader appends in reference-path order. One element may receive several
+     * segments; all nominal owners of a shared segment hold the same immutable record.
+     * Field contribution alone does not imply ownership: a magnet's fringe can act
+     * in a drift-owned map. These are runtime results, not maps of isolated fields.
+     * Shared occurrences expose the most recent publication on any alias. Use the
+     * beamline's ordered owner snapshot for maps belonging to that lattice's pass.
+     *
+     * The vector belongs to this element. Copy an attachment to pin its map across
+     * vector clearing or recalculation. Polynomial access ends at map-storage release
+     * or Kokkos finalization. Clones start with an empty vector.
+     * @see OpalBeamline::getLinearTransferMapsInReferenceOrder()
+     */
+    const std::vector<LinearTransferMapAttachment>& getLinearTransferMaps() const;
+
+    /// Remove attachments only; the beamline pass, membership and overlap flag are unchanged.
+    void clearLinearTransferMaps();
+
+    /**
+     * @brief Whether the map-enabled design pass observed shared field support.
+     *
+     * True if this occurrence participated in a sampled support set containing more
+     * than one element along the requested reference interval. This is an accumulated
+     * flag for that pass, not an overlap partner list or a full 3D intersection test.
+     * Support selection can include a field-free drift; it does not test whether each
+     * selected element contributes a nonzero field. Thus true need not mean overlapping
+     * nominal bodies or an invalid lattice.
+     *
+     * Initially false, not inherited by clones, and reset before map-enabled design
+     * threading. Secondary-species threading leaves the design result unchanged.
+     * @see LinearTransferMapMetadata::includesOverlappingFields
+     */
+    bool isOverlapping() const;
+
+    /// @brief Set overlap participation discovered by the design-orbit threader.
+    void setOverlapping(bool overlapping);
+
+    /// Assign the logical sequence tag only; does not change placement, maps or overlap flags.
+    /// @param topology LINE or RING.
+    /// @param ownerName Enclosing RING name, or empty for LINE.
+    /// @throws GeneralOpalException If RING has an empty name or LINE a nonempty name.
+    void setBeamlineMembership(BeamlineTopology topology, std::string ownerName = {});
+
+    /// Restore {BeamlineTopology::LINE, ""} only; maps and overlap flags are unchanged.
+    void clearBeamlineMembership();
+
     /// @brief Apply a visitor.
     /// @note This method must be overridden by derived classes. It should call
     ///       the method of the visitor corresponding to the element class. If
@@ -206,6 +319,19 @@ public:
     /// @param r The point to test.
     /// @return True if r is inside the field interval.
     virtual bool isInside(const Vector_t<double, 3>& r) const;
+
+    /**
+     * @brief Nominal body containment, independent of longitudinal field support.
+     *
+     * The local longitudinal interval is [0,L), with arc coordinates for a sector bend.
+     * The transverse aperture is respected. A drift can own this interval even when a
+     * neighbouring magnet contributes a fringe field there. Zero-length bodies own no interval.
+     * This defines transfer-map ownership, not the region used for field evaluation.
+     * @param r Position [m] in the element entrance frame, not the lab frame.
+     * @return Whether the point belongs to the nominal body and transverse aperture.
+     * @see OpalBeamline::getBodyElements()
+     */
+    virtual bool isInsideBody(const Vector_t<double, 3>& r) const;
 
     /// @brief Get the bounding box.
     /// @return The bounding box in lab coordinates.
@@ -278,6 +404,10 @@ public:
      */
     virtual void apply(const std::shared_ptr<ParticleContainer_t>& pc);
 
+    /// Apply the field at an explicit RK stage time. Static elements reuse their ordinary kernel.
+    virtual void applyAtTime(
+            const std::shared_ptr<ParticleContainer_t>& pc, const opalx::FieldEvaluationTime& time);
+
     /**
      * @brief Apply to particle with position R and momentum P
      *
@@ -309,6 +439,16 @@ public:
             const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, const double& t,
             Vector_t<double, 3>& E, Vector_t<double, 3>& B);
 
+    /** Scalar aperture/material predicate for orbit optics, independent of field
+     * candidate selection. The default preserves the native reference callback;
+     * elements may override it to check loss without evaluating unused fields.
+     */
+    virtual bool isReferenceParticleLost(
+            const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, double t) {
+        Vector_t<double, 3> electric(0.), magnetic(0.);
+        return applyToReferenceParticle(R, P, t, electric, magnetic);
+    }
+
     /**
      * @brief Mark local particles inside the element's longitudinal window but
      * outside its transverse aperture in pc->InvalidMask.
@@ -316,13 +456,21 @@ public:
      * Called by ParallelTracker::applyElementApertures with the bunch in the
      * element-local frame. ORs into InvalidMask and never clears existing
      * marks; the tracker's end-of-step deletion flushes all marks. The
-     * z-window is [zBegin, zEnd) from getGeometry().getElemLength(), since the
-     * aperture is a geometric property of the element.
+     * z-window is [startZ, startZ + L) from getGeometry().getStartZ() and
+     * getGeometry().getElementLength(), since the aperture is a geometric property of the
+     * element.
      * No-op when getFlagDeleteOnTransverseExit() is false.
      *
      * @return local number of newly marked particles
      */
     virtual size_t markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc);
+
+    /** Mark using element-local positions computed in registers from the source frame.
+     * Null transform means positions are already local. Particle R/P/E/B and spin are
+     * read-only; only InvalidMask is updated. Specialized apertures override this overload
+     * as well as retaining the legacy one-argument entry point. */
+    virtual size_t markOutsideAperture(
+            const std::shared_ptr<ParticleContainer_t>& pc, const CoordinateSystemTrafo* toLocal);
 
     // Design energy for elements such as RF-cavities
     virtual double getDesignEnergy() const;
@@ -417,6 +565,7 @@ protected:
     bool online_m;
 
 private:
+    friend struct LatticeConfiguration;  // COF/TRACK configuration comparison.
     // Not implemented.
     void operator=(const ElementBase&);
 
@@ -424,6 +573,16 @@ private:
     // The element's name
     std::string elementID;
     static const std::map<ElementType, std::string> elementTypeToString_s;
+
+    // --- Beamline membership ---
+    /// Logical sequence tag, preserved by the copy constructor; see BeamlineMembership.
+    BeamlineMembership beamlineMembership_m;
+
+    /// Shared immutable map attachments. Runtime results below are deliberately not copied.
+    friend class OpalBeamline;
+    std::vector<LinearTransferMapAttachment> linearTransferMaps_m;
+    /// Reference-pass support-overlap diagnostic, not static lattice membership.
+    bool isOverlapping_m{false};
 
     // --- User-defined attributes ---
     AttributeSet userAttribs;

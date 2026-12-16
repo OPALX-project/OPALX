@@ -27,14 +27,9 @@
 #include <memory>
 
 #include "Algorithms/CoordinateSystemTrafo.h"
-#include "Algorithms/Matrix.h"
 #include "Attributes/Attributes.h"
 #include "Distribution/Distribution.h"
 #include "Manager/BaseManager.h"
-#include "Manager/PicManager.h"
-#include "PartBunch/FieldContainer.hpp"
-#include "PartBunch/FieldSolver.hpp"
-#include "PartBunch/LoadBalancer.hpp"
 #include "PartBunch/ParticleContainer.hpp"
 #include "Random/Distribution.h"
 #include "Random/InverseTransformSampling.h"
@@ -61,11 +56,11 @@ enum class DistributionType : short {
     FLATTOP,
     OPALFLATTOP,
     FROMFILE,
-    EMITTEDFROMFILE
+    EMITTEDFROMFILE,
+    KV  ///< Transverse KV shell from named MATCH, prescribed longitudinal widths.
 };
 
 using ParticleContainer_t = ParticleContainer<double, 3>;
-using FieldContainer_t    = FieldContainer<double, 3>;
 
 class Distribution : public Definition {
 public:
@@ -95,6 +90,11 @@ public:
     /// Return the number of macroparticles assigned to this distribution.
     /// If 0, the distribution did not specify its own NPARTDIST.
     size_t getNumParticles() const;
+
+    /// Optional MATCH reference, resolved for the actual source/beam at TRACK setup.
+    /// Transverse sigma and all correlation inputs are overridden; longitudinal
+    /// widths remain explicit. The registry-owned Distribution stores no result.
+    std::string getMomentsName() const;
 
     Inform& printInfo(Inform& os) const;
 

@@ -18,6 +18,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../TemporaryDirectory.h"
+
 #include "Fields/Fieldmap.h"
 #include "Fields/G4BL2DMagnetoStatic.h"
 #include "Ippl.h"
@@ -97,19 +99,17 @@ protected:
         ippl::finalize();
     }
 
-    void SetUp() override {
-        tmpDir_ = std::filesystem::temp_directory_path() / "opalx_g4bl2d_test";
-        std::filesystem::create_directories(tmpDir_);
-    }
+    void SetUp() override { tmpDir_ = temporaryDirectory_.create("opalx-g4bl2d-magnetostatic"); }
 
     void TearDown() override {
         Fieldmap::clearDictionary();
-        std::filesystem::remove_all(tmpDir_);
+        temporaryDirectory_.reset();
     }
 
     std::string tmpFile(const std::string& name) const { return (tmpDir_ / name).string(); }
 
     std::filesystem::path tmpDir_;
+    opalx::test::TemporaryDirectory temporaryDirectory_;
 };
 
 // ===========================================================================
@@ -511,7 +511,8 @@ TEST_F(G4BL2DMagnetoStaticTest, MissingBrIsZero) {
 // Test: unsupported G4beamline constructs are rejected with a clear error
 // ===========================================================================
 TEST_F(G4BL2DMagnetoStaticTest, UnsupportedConstructsThrow) {
-    // 3D cartesian `grid` map
+    // A 3D cartesian `grid` map is no longer this reader's business: it is handled by
+    // G4BL3DGrid. Check it is routed there rather than rejected.
     {
         const std::string path = tmpFile("grid.g4blmap");
         std::ofstream f(path);
@@ -520,7 +521,7 @@ TEST_F(G4BL2DMagnetoStaticTest, UnsupportedConstructsThrow) {
         f << "data\n";
         f << "-1.0e+01\t-1.0e+01\t-1.0e+01\t0.0\t0.0\t0.0\n";
         f.close();
-        EXPECT_THROW(Fieldmap::getFieldmap(path), GeneralOpalException);
+        EXPECT_EQ(Fieldmap::readHeader(path), TG4BL3DGrid);
     }
 
     // one-point-per-row `data` block inside a cylinder map

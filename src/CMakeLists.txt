@@ -35,7 +35,8 @@ endif()
 
 set(OPALX_COMPILE_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
 set(OPALX_COMPILE_LINE "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
-set(OPALX_COMPILE_OPTIONS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${CMAKE_BUILD_TYPE}}")
+string(TOUPPER "${CMAKE_BUILD_TYPE}" OPALX_BUILD_TYPE_UPPER)
+set(OPALX_COMPILE_OPTIONS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${OPALX_BUILD_TYPE_UPPER}}")
 set(OPALX_BUGREPORT "https://github.com/OPALX-project/OPALX/issues")
 set(OPALX_VERSION_MAJOR_VALUE "${PROJECT_VERSION_MAJOR}")
 set(OPALX_VERSION_MINOR_VALUE "${PROJECT_VERSION_MINOR}")
@@ -89,7 +90,29 @@ target_include_directories(
   PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 
+# Shared host exceptions avoid a circular dependency between TPS and OPALX.
+add_library(opalx_exceptions
+  Utilities/OpalException.cpp
+  Utilities/ArithmeticError.cpp
+  Utilities/CLRangeError.cpp
+  Utilities/DivideError.cpp
+  Utilities/DomainError.cpp
+  Utilities/FormatError.cpp
+  Utilities/LogicalError.cpp
+)
+target_compile_features(opalx_exceptions PUBLIC cxx_std_20)
+set_target_properties(opalx_exceptions PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(opalx_exceptions PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/opalx>)
+install(TARGETS opalx_exceptions EXPORT OPALXTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES ${PROJECT_SOURCE_DIR}/LICENSE
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/opalx)
+
 # Subdirectories
+add_subdirectory(tps)
 add_subdirectory (AbsBeamline)
 add_subdirectory (AbstractObjects)
 add_subdirectory (Algorithms)
@@ -105,11 +128,13 @@ add_subdirectory (Expressions)
 add_subdirectory (Fields)
 add_subdirectory (Filters)
 add_subdirectory (Lines)
+add_subdirectory (Moments)
 add_subdirectory (OpalConfigure)
 add_subdirectory (OpalParser)
 add_subdirectory (PartBunch)
 add_subdirectory (Physics)
 add_subdirectory (Processes)
+add_subdirectory (SpaceCharge)
 add_subdirectory (Steppers)
 add_subdirectory (Structure)
 add_subdirectory (Tables)
@@ -120,21 +145,19 @@ add_subdirectory (ValueDefinitions)
 include(${PROJECT_SOURCE_DIR}/cmake/PlatformOptions.cmake)
 
 target_link_libraries(opalx PUBLIC
+    TPS::tps
     MPI::MPI_CXX
     IPPL::ippl
-    H5hut
-    ${HDF5_LIBRARIES}
+    H5hut::H5hut
+    ${OPALX_HDF5_TARGET}
     ZLIB::ZLIB
 )
+target_link_libraries(opalx PRIVATE OPALX::lapacke)
 
-target_include_directories(opalx PRIVATE
-  ${HDF5_INCLUDE_DIR}
-  ${H5HUT_INCLUDE_DIR}
-  ZLIB::ZLIB
-)
 
 # CLI executable
 add_executable(opalx_exe Main.cpp)
+target_compile_definitions(opalx_exe PRIVATE OPALX_BUILD_CONFIG="$<CONFIG>")
 target_link_libraries(opalx_exe PUBLIC opalx)
 target_include_directories(opalx_exe PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 

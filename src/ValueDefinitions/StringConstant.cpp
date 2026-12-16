@@ -42,7 +42,8 @@ StringConstant::StringConstant()
     // no string constant should be defined for them
 
     // Element / TYPE
-    CREATE_STRINGCONSTANT("RING");
+    // RING is registered as a beam-sequence keyword. String attributes still
+    // accept the non-string RING object name as the literal value "RING".
     CREATE_STRINGCONSTANT("CARBONCYCL");
     CREATE_STRINGCONSTANT("CYCIAE");
     CREATE_STRINGCONSTANT("AVFEQ");
@@ -73,6 +74,7 @@ StringConstant::StringConstant()
     CREATE_STRINGCONSTANT("EMITTEDFROMFILE");
     CREATE_STRINGCONSTANT("GAUSS");
     CREATE_STRINGCONSTANT("MULTIVARIATEGAUSS");
+    CREATE_STRINGCONSTANT("KV");
     CREATE_STRINGCONSTANT("BINOMIAL");
     CREATE_STRINGCONSTANT("FLATTOP");
     CREATE_STRINGCONSTANT("OPALFLATTOP");
@@ -134,6 +136,7 @@ StringConstant::StringConstant()
     CREATE_STRINGCONSTANT("BEAMSTRIPPING");
 
     // FieldSolver / FSTYPE
+    CREATE_STRINGCONSTANT("AXISYMMETRIC");
     CREATE_STRINGCONSTANT("FFT");
     CREATE_STRINGCONSTANT("P3M");
     /// \todo find a better way to say open solver! (Issue #158)

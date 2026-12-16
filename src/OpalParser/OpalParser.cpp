@@ -25,9 +25,14 @@
 #include "AbstractObjects/OpalData.h"
 #include "AbstractObjects/ValueDefinition.h"
 #include "Attributes/Attributes.h"
+#include "BasicActions/Call.h"
+#include "BasicActions/Option.h"
 #include "OpalParser/CompoundStatement.h"
 #include "OpalParser/IfStatement.h"
+#include "OpalParser/MacroCmd.h"
+#include "OpalParser/MacroStream.h"
 #include "OpalParser/WhileStatement.h"
+#include "Track/TrackCmd.h"
 
 #include <cmath>
 #include <ctime>
@@ -37,6 +42,7 @@
 #include <new>
 #include "OpalParser/SimpleStatement.h"
 #include "OpalParser/Token.h"
+#include "OpalParser/TokenStream.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utilities/ParseError.h"
@@ -115,7 +121,44 @@ void OpalParser::parse(Statement& stat) const {
     }
 }
 
+void OpalParser::validate(Statement& statement) const {
+    OpalParser checker;
+    validateBody(statement, checker);
+}
+
+void OpalParser::validateBody(Statement& statement, const OpalParser& checker) {
+    OpalData::SyntaxScope scope;
+    auto boundary = std::make_shared<MacroStream>("syntax body boundary");
+    boundary->start();
+    inputStack.push_back(boundary);
+    try {
+        statement.execute(checker);
+    } catch (...) {
+        inputStack.pop_back();
+        throw;
+    }
+    inputStack.pop_back();
+}
+
 void OpalParser::execute(Object* object, const std::string& name) const {
+    if (Options::syntaxOnly) {
+        // Expand known macros and consume TRACK blocks in their proper grammar.
+        // CALL and OPTION are parsed, but cannot read files or publish settings.
+        if (dynamic_cast<MacroCmd*>(object) || dynamic_cast<TrackCmd*>(object)) object->execute();
+        return;
+    }
+    if (Options::parseOnly) {
+        // Only input-processing commands may execute. In particular, do not update
+        // simulation definitions: element updates can load maps and create output.
+        // OpalData::update only invalidates expressions in this mode.
+        OpalData::getInstance()->update();
+        if (dynamic_cast<Call*>(object) || dynamic_cast<Option*>(object)
+            || dynamic_cast<MacroCmd*>(object) || dynamic_cast<TrackCmd*>(object)) {
+            object->execute();
+        }
+        return;
+    }
+
     // Trace execution.
     if (Options::mtrace && object->shouldTrace()) {
         double time = double(clock()) / double(CLOCKS_PER_SEC);
@@ -148,9 +191,9 @@ void OpalParser::parseAction(Statement& stat) const {
     std::string cmdName = parseString(stat, "Command name expected");
 
     if (cmdName == "STOP") {
-        stopFlag = true;
+        if (!Options::syntaxOnly) stopFlag = true;
     } else if (cmdName == "QUIT") {
-        stopFlag = true;
+        if (!Options::syntaxOnly) stopFlag = true;
     } else if (cmdName == "HELP" && stat.delimiter(',')) {
         cmdName = parseString(stat, "Object name expected");
         printHelp(cmdName);
@@ -221,13 +264,13 @@ void OpalParser::parseAssign(Statement& stat) const {
         if (code != 0) {
             throw ParseError(
                     "OpalParser::parseAssign()", "Invalid type specification for this value.");
-        } else if ((object = OpalData::getInstance()->find(objName)) == 0) {
+        } else if ((object = OpalData::getInstance()->findForWrite(objName)) == 0) {
             throw ParseError(
                     "OpalParser::parseAssign()", "The object \"" + objName + "\" is unknown.");
         }
     } else {
         // Assignment to variable-like object.
-        if ((object = OpalData::getInstance()->find(objName)) == 0) {
+        if ((object = OpalData::getInstance()->findForWrite(objName)) == 0) {
             Object* model = 0;
             switch (code) {
                 case 0x01:  // CONSTANT
@@ -262,7 +305,7 @@ void OpalParser::parseAssign(Statement& stat) const {
             } else {
                 throw ParseError("OpalParser::parseAssign()", "Invalid <type> field.");
             }
-        } else if (object->isTreeMember(realConstant)) {
+        } else if (object->isTreeMember(realConstant) && !Options::syntaxOnly) {
             throw ParseError(
                     "OpalParser::parseAssign()",
                     "You cannot redefine the constant \"" + objName + "\".");
@@ -378,6 +421,9 @@ void OpalParser::parseMacro(const std::string& macName, Statement& stat) const {
     // Skip argument list.
     int par_level = 1;
     while (true) {
+        if (stat.atEnd()) {
+            throw ParseError("OpalParser::parseMacro()", "MACRO argument list is not closed.");
+        }
         if (stat.delimiter('(')) {
             ++par_level;
         } else if (stat.delimiter(')')) {
@@ -411,14 +457,8 @@ void OpalParser::parseMacro(const std::string& macName, Statement& stat) const {
         if (Object* macro = OpalData::getInstance()->find(macName)) {
             // Backtrack to first argument.
             stat.restore();
-            Object* instance = 0;
-            try {
-                instance = macro->makeInstance(macName, stat, this);
-                execute(instance, macName);
-            } catch (...) {
-                delete instance;
-                throw;
-            }
+            std::unique_ptr<Object> instance(macro->makeInstance(macName, stat, this));
+            execute(instance.get(), macName);
         } else {
             throw ParseError("OpalParser::parseMacro()", "Macro \"" + macName + "\" is unknown.");
         }
@@ -453,6 +493,8 @@ void OpalParser::parseBracketList(char close, Statement& stat) {
 
         token = readToken();
     }
+    if (Options::parseOnly)
+        throw ParseError("OpalParser::parseBracketList", "Unclosed bracket in input.");
 }
 
 void OpalParser::parseTokenList(Statement& stat) {
@@ -473,6 +515,8 @@ void OpalParser::parseTokenList(Statement& stat) {
 
         token = readToken();
     }
+    if (Options::parseOnly && token.isEOF())
+        throw ParseError("OpalParser::parseTokenList", "Statement is not terminated by ';'.");
 }
 
 Token OpalParser::readToken() {
@@ -545,6 +589,9 @@ Statement* OpalParser::readStatement(TokenStream* is) const {
                     parseTokenList(*stat);
                 }
             }
+            if (Options::parseOnly && token.isEOF())
+                throw ParseError(
+                        "OpalParser::readStatement", "Statement is not terminated by ';'.");
             stat->start();
         } else if (token.isDel(';')) {
             // Skip empty statement.
@@ -561,6 +608,12 @@ Statement* OpalParser::readStatement(TokenStream* is) const {
             throw ParseError("OpalParser::readStatement()", "Command should begin with a <name>.");
         }
     } catch (ParseError& ex) {
+        if (Options::parseOnly) {
+            Inform errorMsg("Error", std::cerr);
+            if (stat) stat->printWhere(errorMsg, false);
+            delete stat;
+            throw;
+        }
         *ippl::Error << "\n*** Parse error detected by function \""
                      << "OpalParser::readStatement()"
                      << "\"\n";
@@ -584,7 +637,7 @@ Statement* OpalParser::readStatement(TokenStream* is) const {
 
 void OpalParser::run() const {
     stopFlag = false;
-    while (Statement* stat = readStatement(&*inputStack.back())) {
+    while (std::unique_ptr<Statement> stat{readStatement(&*inputStack.back())}) {
         try {
             // The dispatch via Statement::execute() allows a special
             // treatment of structured statements.
@@ -605,14 +658,19 @@ void OpalParser::run() const {
             MPI_Abort(MPI_COMM_WORLD, -100);
         }
 
-        delete stat;
         if (stopFlag) break;
     }
 }
 
 void OpalParser::run(TokenStream* is) const {
+    // Callers transfer ownership, including fresh macro/compound streams.
     inputStack.push_back(std::shared_ptr<TokenStream>(is));
-    run();
+    try {
+        run();
+    } catch (...) {
+        inputStack.pop_back();
+        throw;
+    }
     inputStack.pop_back();
 }
 

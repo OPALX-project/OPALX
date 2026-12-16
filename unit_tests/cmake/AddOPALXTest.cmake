@@ -11,6 +11,7 @@
 #   [SOURCES <src1> <src2> ...]        # default: <name>.cpp
 #   [ARGS <arg1> <arg2> ...]           # args passed to the test binary
 #   [MPI_ARGS <arg1> <arg2> ...]       # extra args for mpiexec
+#   [CTEST_NAME <name>]                # optional CTest name, independent of target name
 #   [NUM_PROCS <N>]                    # default: OPALX_DEFAULT_TEST_PROCS (1)
 #   [TIMEOUT <sec>]                    # default: 300
 #   [WORKING_DIRECTORY <dir>]          # default: current binary dir
@@ -19,6 +20,7 @@
 #   [NO_MPI]                           # run without mpiexec
 #   [REQUIRE_MPI]                      # disable test if MPI not found
 #   [RUN_SERIAL]                       # ctest runs this test serially
+#   [SINGLE_THREAD]                    # one OpenMP thread, not pinned to a core by Open MPI
 #   [USE_GTEST_MAIN]                   # link GTest::gtest_main instead of gtest
 #   [PROPERTIES <ctest-prop> <val> ...]# extra set_tests_properties
 # )
@@ -28,15 +30,10 @@
 set(OPALX_DEFAULT_TEST_PROCS "1" CACHE STRING "Default MPI ranks per unit test")
 
 function(add_opalx_test TEST_NAME)
-  set(options NO_MPI REQUIRE_MPI RUN_SERIAL USE_GTEST_MAIN)
-  set(oneValueArgs NUM_PROCS TIMEOUT WORKING_DIRECTORY)
+  set(options NO_MPI REQUIRE_MPI RUN_SERIAL SINGLE_THREAD USE_GTEST_MAIN)
+  set(oneValueArgs NUM_PROCS TIMEOUT WORKING_DIRECTORY CTEST_NAME)
   set(multiValueArgs LABELS ARGS MPI_ARGS SOURCES LAUNCH PROPERTIES)
   cmake_parse_arguments(TEST "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
-
-  if("${TEST_NAME}" IN_LIST OPALX_DISABLED_TEST_LIST)
-    message(STATUS "Skipping disabled test: ${TEST_NAME}")
-    return()
-  endif()
 
   if(TEST_SOURCES)
     set(_sources ${TEST_SOURCES})
@@ -112,7 +109,11 @@ function(add_opalx_test TEST_NAME)
 
   # Name prefix for nicer grouping: unit.<relpath>.<name> file(RELATIVE_PATH _rel
   # "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}") string(REPLACE "/" "." _rel "${_rel}")
-  set(_ctest_name "${TEST_NAME}")
+  if(TEST_CTEST_NAME)
+    set(_ctest_name "${TEST_CTEST_NAME}")
+  else()
+    set(_ctest_name "${TEST_NAME}")
+  endif()
 
   # Register the test
   if(BUILD_TESTING)
@@ -132,6 +133,15 @@ function(add_opalx_test TEST_NAME)
     # Run serially if requested
     if(TEST_RUN_SERIAL)
       set_tests_properties(${_ctest_name} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+
+    # Open MPI pins every `mpiexec -n 1` job to the same first core, so concurrent one-rank
+    # tests share it while other cores idle; unpinned, one OpenMP thread each keeps them from
+    # oversubscribing the machine. Launchers other than Open MPI ignore the second variable.
+    if(TEST_SINGLE_THREAD)
+      set_tests_properties(
+        ${_ctest_name} PROPERTIES ENVIRONMENT
+                                  "OMP_NUM_THREADS=1;OMPI_MCA_hwloc_base_binding_policy=none")
     endif()
 
     # Extra user-specified CTest properties (if any)

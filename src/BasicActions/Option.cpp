@@ -21,6 +21,7 @@
 #include "Ippl.h"
 
 #include "AbstractObjects/OpalData.h"
+#include "Algorithms/LinearTransferMapBuilder.h"
 #include "Attributes/Attributes.h"
 #include "OpalParser/FileStream.h"
 #include "Utilities/ExpressionRandom.h"
@@ -32,6 +33,8 @@
 
 #include "Utilities/BiMap.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <ctime>
 #include <iostream>
@@ -59,6 +62,7 @@ namespace {
         SEED,
         TELL,
         PSDUMPFREQ,
+        C0PSDUMPFREQ,
         STATDUMPFREQ,
         CHECKPOINTFREQ,
         STEPINFOFQ,
@@ -83,6 +87,10 @@ namespace {
         RNGTYPE,
         ENABLEHDF5,
         ENABLEVTK,
+        ENABLELINEARTRANSFERMAPS,
+        LINEARTRANSFERMAPRICHARDSON,
+        LINEARTRANSFERMAPSTEPS,
+        LINEARTRANSFERMAPINTEGRATOR,
         ASCIIDUMP,
         BOUNDPDESTROY,
         BEAMHALOBOUNDARY,
@@ -99,6 +107,7 @@ namespace {
         QM_MODE,
         AGGRESSIVE_STATE_SYNC,
         LOADBALANCINGTHRESHOLD,
+        LOADBALANCINGPAIRWEIGHT,
         SIZE
     };
 }  // namespace
@@ -134,6 +143,13 @@ Option::Option()
             "i.e. dump data when step%psDumpFreq==0; 0 disables phase space dumps. "
             "Its default value is 10.",
             psDumpFreq);
+
+    itsAttr[C0PSDUMPFREQ] = Attributes::makeReal(
+            "C0PSDUMPFREQ",
+            "Optional phase-space dump frequency for particle container 0. "
+            "A negative value follows PSDUMPFREQ; zero disables container-0 HDF5 dumps. "
+            "Positive values are checked on global PSDUMPFREQ dump steps.",
+            c0PsDumpFreq);
 
     itsAttr[STATDUMPFREQ] = Attributes::makeReal(
             "STATDUMPFREQ",
@@ -302,6 +318,31 @@ Option::Option()
     itsAttr[ENABLEVTK] = Attributes::makeBool(
             "ENABLEVTK", "If true, writing of VTK files are enabled", enableVTK);
 
+    itsAttr[ENABLELINEARTRANSFERMAPS] = Attributes::makeBool(
+            "ENABLELINEARTRANSFERMAPS",
+            "If true, calculate first-order external-field transfer maps during design-orbit "
+            "threading.",
+            enableLinearTransferMaps);
+
+    itsAttr[LINEARTRANSFERMAPRICHARDSON] = Attributes::makeReal(
+            "LINEARTRANSFERMAPRICHARDSON",
+            "Richardson levels (integer 0..4). Zero retains centered differences; each level "
+            "adds twelve rays per segment. This does not change ray integration order.",
+            linearTransferMapRichardsonLevels);
+    itsAttr[LINEARTRANSFERMAPSTEPS] = Attributes::makeRealArray(
+            "LINEARTRANSFERMAPSTEPS",
+            "Six positive starting perturbations in (x,x',y,y',zeta,delta); positions in metres, "
+            "slopes and delta dimensionless. The delta amplitude must be less than one.");
+    Attributes::setRealArray(
+            itsAttr[LINEARTRANSFERMAPSTEPS],
+            std::vector<double>(linearTransferMapSteps.begin(), linearTransferMapSteps.end()));
+    itsAttr[LINEARTRANSFERMAPINTEGRATOR] = Attributes::makePredefinedString(
+            "LINEARTRANSFERMAPINTEGRATOR",
+            "Integrator for map reference and shadow rays only: BORIS (alias LF2), "
+            "fixed-step RK4 or fixed-step DOP853 (eighth-order formula, no adaptive controller). "
+            "Independent of Richardson differentiation; does not change particle TRACK.",
+            {"BORIS", "LF2", "RK4", "DOP853"}, linearTransferMapIntegrator);
+
     itsAttr[ASCIIDUMP] = Attributes::makeBool(
             "ASCIIDUMP", "If true, some of the elements dump in ASCII instead of HDF5", asciidump);
 
@@ -330,7 +371,10 @@ Option::Option()
             writeBendTrajectories);
 
     itsAttr[VERSION] = Attributes::makeReal(
-            "VERSION", "Version of OPAL for which input file was written", version);
+            "VERSION",
+            "Optional OPALX release the input was written for, as major * 10000 + minor * 100 "
+            "(10100 for 1.1). Default: this release",
+            version);
 
     itsAttr[MEMORYDUMP] =
             Attributes::makeBool("MEMORYDUMP", "If true, write memory to SDDS file", memoryDump);
@@ -364,7 +408,7 @@ Option::Option()
     itsAttr[AGGRESSIVE_STATE_SYNC] = Attributes::makeBool(
             "AGGRESSIVE_STATE_SYNC",
             "If true, every mutation of the shared BunchStateHandler flags "
-            "(moments-dirty, unitless-positions, emitting-now) "
+            "(unitless-positions, emitting-now) "
             "performs an MPI allreduce so that all ranks converge to the same "
             "value. Guards against rank-local divergence at the cost of an extra "
             "collective on every state change. Default: false.",
@@ -376,6 +420,13 @@ Option::Option()
             "a rank exceeds this threshold, load balancing will be triggered. Default is 0.05 "
             "(5%). This threshold is only tested every `repartFreq` steps.",
             loadBalancingThreshold);
+
+    itsAttr[LOADBALANCINGPAIRWEIGHT] = Attributes::makeReal(
+            "LOADBALANCINGPAIRWEIGHT",
+            "Share of the ORB load-balancing weight that follows the P3M particle-particle pair "
+            "count; the rest follows the particle count. 0 balances particle counts only, 1 pair "
+            "counts only. Values above 0 require the P3M field solver. Default is 0.",
+            loadBalancingPairWeight);
 
     registerOwnership(AttributeHandler::STATEMENT);
 
@@ -389,6 +440,7 @@ Option::Option(const std::string& name, Option* parent) : Action(name, parent) {
     Attributes::setBool(itsAttr[WARN], warn);
     Attributes::setReal(itsAttr[SEED], seed);
     Attributes::setReal(itsAttr[PSDUMPFREQ], psDumpFreq);
+    Attributes::setReal(itsAttr[C0PSDUMPFREQ], c0PsDumpFreq);
     Attributes::setReal(itsAttr[STATDUMPFREQ], statDumpFreq);
     Attributes::setReal(itsAttr[CHECKPOINTFREQ], checkpointFreq);
     Attributes::setReal(itsAttr[STEPINFOFQ], stepInfoFreq);
@@ -416,6 +468,13 @@ Option::Option(const std::string& name, Option* parent) : Action(name, parent) {
     Attributes::setReal(itsAttr[NLHS], nLHS);
     Attributes::setBool(itsAttr[ENABLEHDF5], enableHDF5);
     Attributes::setBool(itsAttr[ENABLEVTK], enableVTK);
+    Attributes::setBool(itsAttr[ENABLELINEARTRANSFERMAPS], enableLinearTransferMaps);
+    Attributes::setReal(itsAttr[LINEARTRANSFERMAPRICHARDSON], linearTransferMapRichardsonLevels);
+    Attributes::setRealArray(
+            itsAttr[LINEARTRANSFERMAPSTEPS],
+            std::vector<double>(linearTransferMapSteps.begin(), linearTransferMapSteps.end()));
+    Attributes::setPredefinedString(
+            itsAttr[LINEARTRANSFERMAPINTEGRATOR], linearTransferMapIntegrator);
     Attributes::setBool(itsAttr[ASCIIDUMP], asciidump);
     Attributes::setReal(itsAttr[BOUNDPDESTROY], boundpDestroy);
     Attributes::setReal(itsAttr[BEAMHALOBOUNDARY], beamHaloBoundary);
@@ -430,6 +489,7 @@ Option::Option(const std::string& name, Option* parent) : Action(name, parent) {
             itsAttr[QM_MODE], useQMAttributes ? std::string("ATTRIBUTES") : std::string("SINGLE"));
     Attributes::setBool(itsAttr[AGGRESSIVE_STATE_SYNC], aggressiveStateSync);
     Attributes::setReal(itsAttr[LOADBALANCINGTHRESHOLD], loadBalancingThreshold);
+    Attributes::setReal(itsAttr[LOADBALANCINGPAIRWEIGHT], loadBalancingPairWeight);
 }
 
 Option::~Option() {}
@@ -437,19 +497,44 @@ Option::~Option() {}
 Option* Option::clone(const std::string& name) { return new Option(name, this); }
 
 void Option::execute() {
+    // Validate the complete map configuration before publishing any of its globals.
+    LinearTransferMapBuilder::Settings mapSettings;
+    const double levels = Attributes::getReal(itsAttr[LINEARTRANSFERMAPRICHARDSON]);
+    if (!std::isfinite(levels) || levels < 0.0 || std::floor(levels) != levels
+        || levels > LinearTransferMapBuilder::Settings::maximumRichardsonLevels)
+        throw OpalException(
+                "Option::execute",
+                "LINEARTRANSFERMAPRICHARDSON must be an integer from 0 through 4.");
+    mapSettings.richardsonLevels = static_cast<unsigned>(levels);
+    const auto steps             = Attributes::getRealArray(itsAttr[LINEARTRANSFERMAPSTEPS]);
+    if (steps.size() != 6)
+        throw OpalException(
+                "Option::execute", "LINEARTRANSFERMAPSTEPS requires exactly six values.");
+    std::copy(steps.begin(), steps.end(), mapSettings.finiteDifferenceSteps.begin());
+    mapSettings.integrationMethod = ExternalFieldRayTracker::parseIntegrationMethod(
+            Attributes::getString(itsAttr[LINEARTRANSFERMAPINTEGRATOR]));
+    mapSettings.validate();
+
     // Store the option flags.
-    echo                  = Attributes::getBool(itsAttr[ECHO]);
-    info                  = Attributes::getBool(itsAttr[INFO]);
-    mtrace                = Attributes::getBool(itsAttr[TRACE]);
-    warn                  = Attributes::getBool(itsAttr[WARN]);
-    psDumpEachTurn        = Attributes::getBool(itsAttr[PSDUMPEACHTURN]);
-    remotePartDel         = Attributes::getReal(itsAttr[REMOTEPARTDEL]);
-    rhoDump               = Attributes::getBool(itsAttr[RHODUMP]);
-    ebDump                = Attributes::getBool(itsAttr[EBDUMP]);
-    rankDump              = Attributes::getBool(itsAttr[RANKDUMP]);
-    csrDump               = Attributes::getBool(itsAttr[CSRDUMP]);
-    enableHDF5            = Attributes::getBool(itsAttr[ENABLEHDF5]);
-    enableVTK             = Attributes::getBool(itsAttr[ENABLEVTK]);
+    echo           = Attributes::getBool(itsAttr[ECHO]);
+    info           = Attributes::getBool(itsAttr[INFO]);
+    mtrace         = Attributes::getBool(itsAttr[TRACE]);
+    warn           = Attributes::getBool(itsAttr[WARN]);
+    psDumpEachTurn = Attributes::getBool(itsAttr[PSDUMPEACHTURN]);
+    remotePartDel  = Attributes::getReal(itsAttr[REMOTEPARTDEL]);
+    rhoDump        = Attributes::getBool(itsAttr[RHODUMP]);
+    ebDump         = Attributes::getBool(itsAttr[EBDUMP]);
+    rankDump       = Attributes::getBool(itsAttr[RANKDUMP]);
+    csrDump        = Attributes::getBool(itsAttr[CSRDUMP]);
+    enableHDF5     = Attributes::getBool(itsAttr[ENABLEHDF5]);
+    enableVTK      = Attributes::getBool(itsAttr[ENABLEVTK]);
+
+    enableLinearTransferMaps          = Attributes::getBool(itsAttr[ENABLELINEARTRANSFERMAPS]);
+    linearTransferMapRichardsonLevels = mapSettings.richardsonLevels;
+    linearTransferMapSteps            = mapSettings.finiteDifferenceSteps;
+    linearTransferMapIntegrator =
+            ExternalFieldRayTracker::integrationMethodName(mapSettings.integrationMethod);
+
     idealized             = Attributes::getBool(itsAttr[IDEALIZED]);
     asciidump             = Attributes::getBool(itsAttr[ASCIIDUMP]);
     version               = Attributes::getReal(itsAttr[VERSION]);
@@ -479,6 +564,14 @@ void Option::execute() {
                 "Option::execute",
                 "LOADBALANCINGTHRESHOLD must be in the range [0, 1]. Current value: "
                         + std::to_string(loadBalancingThreshold));
+    }
+
+    loadBalancingPairWeight = Attributes::getReal(itsAttr[LOADBALANCINGPAIRWEIGHT]);
+    if (!(loadBalancingPairWeight >= 0.0 && loadBalancingPairWeight <= 1.0)) {
+        throw OpalException(
+                "Option::execute",
+                "LOADBALANCINGPAIRWEIGHT must be in the range [0, 1]. Current value: "
+                        + std::to_string(loadBalancingPairWeight));
     }
 
     /// note: rangen is used only for the random number generator in the OPAL language
@@ -511,6 +604,10 @@ void Option::execute() {
         if (psDumpFreq < 0) {
             throw OpalException("Option::execute", "PSDUMPFREQ must be non-negative.");
         }
+    }
+
+    if (itsAttr[C0PSDUMPFREQ]) {
+        c0PsDumpFreq = int(Attributes::getReal(itsAttr[C0PSDUMPFREQ]));
     }
 
     if (itsAttr[STATDUMPFREQ]) {

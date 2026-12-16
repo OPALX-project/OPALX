@@ -43,8 +43,11 @@ class Beamline;
 class FlaggedElmPtr;
 
 // Specific element classes interacting with a BeamlineVisitor
+class Box;
 class Collimator;
 class Drift;
+class BeamBeam;
+class FieldmapElement;
 class Laser;
 class Marker;
 class Monitor;
@@ -61,6 +64,12 @@ class Offset;
 class VerticalFFAMagnet;
 class Probe;
 
+namespace endfieldmodel {
+    class Enge;
+    class Tanh;
+    class AsymmetricEnge;
+}  // namespace endfieldmodel
+
 class BeamlineVisitor {
 public:
     BeamlineVisitor();
@@ -74,9 +83,13 @@ public:
 
     /// Apply the algorithm to an arbitrary element.
     virtual void visitElementBase(const ElementBase&) = 0;
+    virtual void visitCyclotronSector(const class CyclotronSector&);
 
     /// Apply the algorithm to a constant E-field cavity element.
     virtual void visitConstantEFieldCavity(const ConstantEFieldCavity&) = 0;
+
+    /// Apply the algorithm to a box absorber.
+    virtual void visitBox(const Box&) = 0;
 
     /// Apply the algorithm to a collimator.
     virtual void visitCollimator(const Collimator&) = 0;
@@ -86,6 +99,23 @@ public:
 
     /// Apply the algorithm to a drift space.
     virtual void visitDrift(const Drift&) = 0;
+
+    /// Apply the algorithm to a beam-beam interaction element.
+    // Keep a default no-op so adding BeamBeam does not make existing specialized
+    // visitors abstract. Visitors that handle BeamBeam explicitly override this.
+    virtual void visitBeamBeam(const BeamBeam&) {}
+
+    /// Apply the algorithm to a drift space.
+    virtual void visitEnge(const endfieldmodel::Enge&) = 0;
+
+    /// Apply the algorithm to a drift space.
+    virtual void visitTanh(const endfieldmodel::Tanh&) = 0;
+
+    /// Apply the algorithm to a drift space.
+    virtual void visitAsymmetricEnge(const endfieldmodel::AsymmetricEnge&) = 0;
+
+    /// Apply the algorithm to a field-map-driven element.
+    virtual void visitFieldmapElement(const FieldmapElement&) = 0;
 
     /// Apply the algorithm to a laser element.
     virtual void visitLaser(const Laser&) = 0;

@@ -5,10 +5,8 @@
 
 #include <cmath>
 
-Uniform::Uniform(
-        std::shared_ptr<ParticleContainer_t> pc, std::shared_ptr<FieldContainer_t> fc,
-        Distribution_t* opalDist)
-    : SamplingBase(pc, fc, opalDist),
+Uniform::Uniform(std::shared_ptr<ParticleContainer_t> pc, Distribution_t* opalDist)
+    : SamplingBase(pc, opalDist),
       semiAxes_m(opalDist->getSigmaR()),
       avrgpz_m(opalDist->getAvrgpz()) {
     initRandomPool();
@@ -74,6 +72,5 @@ void Uniform::generateParticles(size_t& numberOfParticles, Vector_t<double, 3> /
     Kokkos::fence();
 
     fillPolarization(offset, nlocal);
-    pc_m->markMomentsDirty();
     hasEmittedOnce_m = true;
 }

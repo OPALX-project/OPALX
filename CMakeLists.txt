@@ -8,18 +8,16 @@ cmake_minimum_required(VERSION 3.24)
 # ------------------------------------------------------------------------------
 cmake_policy(VERSION ${CMAKE_MAJOR_VERSION}.${CMAKE_MINOR_VERSION})
 
-# but disable c++20 module scanning until we have better support for it this
-# seems to cause some problems when using gcc@14
-if(POLICY CMP0155)
-  cmake_policy(SET CMP0155 OLD)
-endif()
+# OPALX does not use C++20 modules. Disable scanning explicitly instead of
+# selecting deprecated CMP0155 behavior (scanning also caused GCC 14 problems).
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # ------------------------------------------------------------------------------
 # Project declaration and version
 # ------------------------------------------------------------------------------
 project(
   OPALX
-  VERSION 0.9
+  VERSION 1.1.0
   LANGUAGES C CXX)
 
 # ------------------------------------------------------------------------------
@@ -98,7 +96,6 @@ include(CTest)
 include(Messages)
 include(CompilerOptions)
 include(Dependencies)
-include(FailingTests)
 
 # ------------------------------------------------------------------------------
 # Deprecated vars
@@ -165,7 +162,21 @@ message(STATUS "Project Name ${PROJECT_NAME}")
 # Print relevant paths
 message(STATUS "IPPL_INC: ${IPPL_INCLUDE_DIR}")
 message(STATUS "IPPL_LIB: ${IPPL_LIBRARY}")
-message(STATUS "HDF5 libraries: ${HDF5_LIBRARIES}")
-message(STATUS "HDF5 include dir: ${HDF5_INCLUDE_DIR}")
-message(STATUS "H5HUT libraries: ${H5HUT_LIBRARIES}")
-message(STATUS "H5HUT include dir: ${H5HUT_INCLUDE_DIR}")
+
+# API documentation from source comments.
+option(OPALX_BUILD_DOCS "Enable OPALX and focused TPS API Doxygen targets" OFF)
+if(OPALX_BUILD_DOCS)
+  find_package(Doxygen REQUIRED)
+  configure_file(Doxyfile.in ${PROJECT_BINARY_DIR}/Doxyfile @ONLY)
+  add_custom_target(opalx_docs
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${PROJECT_BINARY_DIR}/docs
+    COMMAND ${DOXYGEN_EXECUTABLE} ${PROJECT_BINARY_DIR}/Doxyfile
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    COMMENT "Generating OPALX API documentation")
+  configure_file(cmake/Doxyfile.tps.in ${PROJECT_BINARY_DIR}/Doxyfile.tps @ONLY)
+  add_custom_target(tps_docs
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${PROJECT_BINARY_DIR}/docs/tps
+    COMMAND ${DOXYGEN_EXECUTABLE} ${PROJECT_BINARY_DIR}/Doxyfile.tps
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    COMMENT "Generating TPS API documentation")
+endif()

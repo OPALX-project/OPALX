@@ -1,8 +1,11 @@
 set (_SRCS
+    BeamBeamRep.cpp
+    BoxRep.cpp
     CollimatorRep.cpp
     ConstantEFieldCavityRep.cpp
     ConstantFocusingRep.cpp
     DriftRep.cpp
+    FieldmapElementRep.cpp
     LaserRep.cpp
     MarkerRep.cpp
     MonitorRep.cpp
@@ -16,10 +19,13 @@ set (_SRCS
     )
 
 set (HDRS
+    BeamBeamRep.h
+    BoxRep.h
     CollimatorRep.h
     ConstantEFieldCavityRep.h
     ConstantFocusingRep.h
     DriftRep.h
+    FieldmapElementRep.h
     LaserRep.h
     MarkerRep.h
     MonitorRep.h
@@ -30,6 +36,8 @@ set (HDRS
     TravelingWaveRep.h
     SolenoidRep.h
     ProbeRep.h
+    MultipoleTRep.h
+    VariableRFCavityRep.h
 )
 
 target_include_directories(opalx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

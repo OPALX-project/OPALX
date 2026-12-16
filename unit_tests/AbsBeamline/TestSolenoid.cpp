@@ -2,9 +2,15 @@
 #include "AbstractObjects/OpalData.h"
 #include "Algorithms/DefaultVisitor.h"
 #include "Algorithms/IndexMap.h"
+#include "Algorithms/OrbitThreader.h"
+#include "Algorithms/PartData.h"
+#include "Algorithms/StepSizeConfig.h"
 #include "BeamlineCore/DriftRep.h"
+#include "BeamlineCore/MarkerRep.h"
 #include "BeamlineCore/MultipoleRep.h"
+#include "BeamlineCore/RBendRep.h"
 #include "BeamlineCore/RFCavityRep.h"
+#include "BeamlineCore/SBendRep.h"
 #include "BeamlineCore/SolenoidRep.h"
 #include "BeamlineCore/TravelingWaveRep.h"
 #include "BeamlineGeometry/Geometry.h"
@@ -16,9 +22,13 @@
 #include "Structure/DataSink.h"
 #include "Structure/FieldSolverCmd.h"
 #include "Structure/MeshGenerator.h"
+#include "Utilities/Options.h"
 
 #include "gtest/gtest.h"
 
+#include "../TemporaryDirectory.h"
+
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -33,7 +43,6 @@ protected:
         ippl::initialize(argc, argv);
         gmsg                = new Inform(nullptr, -1);
         Options::enableHDF5 = false;
-        std::filesystem::create_directories("data");
     }
 
     static void TearDownTestSuite() {
@@ -43,16 +52,23 @@ protected:
     }
 
     void SetUp() override {
+        oldInputFn_                       = OpalData::getInstance()->getInputFn();
+        Options::enableLinearTransferMaps = false;
+        directory_.create("opalx-solenoid");
         const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
-        testStem_        = std::string("solenoid_") + info->name();
+        // Give diagnostic writers an absolute stem so their files stay in this directory.
+        testStem_ = (directory_.path() / (std::string("solenoid_") + info->name())).string();
         OpalData::getInstance()->storeInputFn(testStem_ + ".opal");
         OpalData::getInstance()->setOpenMode(OpalData::OpenMode::WRITE);
-        cleanupOutputs();
     }
 
     void TearDown() override {
+        Options::enableLinearTransferMaps = false;
         Fieldmap::freeMap(fieldmapFile_.string());
-        cleanupOutputs();
+        dataSink_m.reset();
+        fsCmdBase_m.reset();
+        OpalData::getInstance()->storeInputFn(oldInputFn_);
+        directory_.reset();
     }
 
     class TestableFieldSolverCmd : public FieldSolverCmd {
@@ -94,7 +110,8 @@ protected:
                 /*qi=*/std::vector{1.0}, /*mi=*/std::vector{1.0},
                 /*beams=*/std::vector<Beam*>{opBeam},
                 /*totalParticlesPerBeam=*/std::vector<size_t>{numParticles},
-                /*lbt=*/1.0, /*integration_method=*/"LF2", fsCmdBase_m.get(), dataSink_m.get());
+                /*lbt=*/1.0, /*integration_method=*/"LF2",
+                opalx::spacecharge::CartesianDomainConfig3D{.periodicParticleBoundary = true});
         bunch->getParticleContainer()->createParticles(numParticles);
         return bunch;
     }
@@ -102,7 +119,7 @@ protected:
     std::filesystem::path writeXZFieldmap(
             const std::string& filename, double zBeginCm, double zEndCm, int nz, double rBeginCm,
             double rEndCm, int nr, double bzValue = 1.0, double brValue = 0.0) {
-        fieldmapFile_ = std::filesystem::path("data") / filename;
+        fieldmapFile_ = directory_.path() / filename;
         std::ofstream out(fieldmapFile_);
         out << "2DMagnetoStatic XZ\n";
         out << zBeginCm << " " << zEndCm << " " << nz - 1 << "\n";
@@ -115,21 +132,7 @@ protected:
         return fieldmapFile_;
     }
 
-    std::filesystem::path outputPath(const std::string& suffix) const {
-        return std::filesystem::path("data") / (testStem_ + suffix);
-    }
-
-    void cleanupOutputs() const {
-        std::filesystem::remove(outputPath("_ElementPositions.txt"));
-        std::filesystem::remove(outputPath("_ElementPositions.py"));
-        std::filesystem::remove(outputPath("_ElementPositions.sdds"));
-        std::filesystem::remove(outputPath("_ElementPositions.vtk"));
-        std::filesystem::remove(outputPath("_ElementPositions.html"));
-        std::filesystem::remove(outputPath("_ElementPositions.gpl"));
-        if (!fieldmapFile_.empty()) {
-            std::filesystem::remove(fieldmapFile_);
-        }
-    }
+    std::filesystem::path outputPath(const std::string& suffix) const { return testStem_ + suffix; }
 
     static std::tuple<double, double, double> parsePositionLine(const std::string& line) {
         const auto quote = line.rfind('"');
@@ -150,6 +153,8 @@ protected:
         return tokens;
     }
 
+    opalx::test::TemporaryDirectory directory_;
+    std::string oldInputFn_;
     std::string testStem_;
     std::filesystem::path fieldmapFile_;
     std::shared_ptr<FieldSolverCmd> fsCmdBase_m;
@@ -283,6 +288,55 @@ TEST_F(SolenoidPlacementTest, LatticeExportsUseFieldMapEdgesAndSolenoidMeshType)
             std::string::npos);
 }
 
+TEST_F(SolenoidPlacementTest, LinearTransferMapUsesTabulatedFieldMap) {
+    const auto mapFile = writeXZFieldmap("solenoid_transfer.map", 0.0, 20.0, 21, 0.0, 3.0, 4, 0.1);
+
+    auto bunch = makeBunch(0);
+    DummyBeamline beamlineForVisitor;
+    DefaultVisitor visitor(beamlineForVisitor, false, false);
+
+    SolenoidRep solenoid("SOL_MAP");
+    solenoid.getGeometry().setElementLength(0.2);
+    solenoid.setFieldMapFN(mapFile.string());
+    solenoid.setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector_t<double, 3>(0.0), Quaternion()));
+    solenoid.fixPosition();
+
+    OpalBeamline beamline;
+    beamline.visit(solenoid, visitor, *bunch);
+    beamline.prepareSections();
+    beamline.activateElements();
+
+    StepSizeConfig stepSizes;
+    stepSizes.push_back(1.0e-11, 0.25, 128);
+    stepSizes.resetIterator();
+
+    Options::enableLinearTransferMaps = true;
+    PartData reference(1.0, 9.382720813e8, 1.0e6);
+    OrbitThreader threader(
+            reference, Vector_t<double, 3>(0.0), Vector_t<double, 3>(0.0, 0.0, 1.0), 0.0, 0.0, 0.0,
+            1.0e-11, stepSizes, beamline, /*isDesignBeam=*/true);
+    ASSERT_NO_THROW(threader.execute());
+
+    const auto elements = beamline.getElements();
+    ASSERT_EQ(elements.size(), 1u);
+    const auto& maps = (*elements.begin())->getLinearTransferMaps();
+    ASSERT_EQ(maps.size(), 1u);
+    EXPECT_NEAR(
+            maps.front().map->metadata().exit.pathLength
+                    - maps.front().map->metadata().entrance.pathLength,
+            0.2, 2.0e-5);
+    double transverseCoupling = 0.0;
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            ASSERT_TRUE(std::isfinite(maps.front().map->matrix()(row, column)));
+            if ((row < 2) != (column < 2)) {
+                transverseCoupling += std::abs(maps.front().map->matrix()(row, column));
+            }
+        }
+    }
+    EXPECT_GT(transverseCoupling, 1.0e-8);
+}
+
 TEST_F(SolenoidPlacementTest, ElementPositionsSDDSMarksSolenoidColumn) {
     auto solenoid = std::make_shared<SolenoidRep>("SOL1");
 
@@ -309,6 +363,63 @@ TEST_F(SolenoidPlacementTest, ElementPositionsSDDSMarksSolenoidColumn) {
         foundSolenoidRow = true;
     }
     EXPECT_TRUE(foundSolenoidRow);
+}
+
+TEST_F(SolenoidPlacementTest, SBendMeshesAsCurvedDipole) {
+    SBendRep bend("B1");
+    bend.getGeometry() = Geometry::makeSBend(1.0, Physics::pi / 2.0);
+    bend.setAperture(ApertureType::RECTANGULAR, {0.2, 0.1, 1.0});
+
+    MeshGenerator mesh;
+    mesh.add(bend);
+    mesh.write(testStem_);
+
+    std::ifstream py(outputPath("_ElementPositions.py"));
+    ASSERT_TRUE(py.is_open());
+    const std::string script(
+            (std::istreambuf_iterator<char>(py)), std::istreambuf_iterator<char>());
+    EXPECT_NE(script.find("color = [1]"), std::string::npos);
+    EXPECT_NE(script.find("numVertices = [76]"), std::string::npos);
+    EXPECT_EQ(script.find("triangles = []]"), std::string::npos);
+}
+
+TEST_F(SolenoidPlacementTest, DefaultUnboundedApertureIsNotADriftMeshReference) {
+    MarkerRep marker("M1");
+    double minor = 0.0;
+    double major = 0.0;
+    EXPECT_FALSE(MeshGenerator::getTransverseSupport(marker, minor, major));
+
+    SBendRep bend("B1");
+    bend.setAperture(ApertureType::RECTANGULAR, {2.0, 1.0, 1.0});
+    ASSERT_TRUE(MeshGenerator::getTransverseSupport(bend, minor, major));
+    EXPECT_DOUBLE_EQ(minor, 2.0);
+    EXPECT_DOUBLE_EQ(major, 1.0);
+
+    MeshGenerator mesh;
+    mesh.add(marker);
+    mesh.write(testStem_);
+
+    std::ifstream py(outputPath("_ElementPositions.py"));
+    ASSERT_TRUE(py.is_open());
+    const std::string script(
+            (std::istreambuf_iterator<char>(py)), std::istreambuf_iterator<char>());
+    EXPECT_NE(script.find("numVertices = [0]"), std::string::npos);
+    EXPECT_NE(script.find("triangles = [[ ]]"), std::string::npos);
+}
+
+TEST_F(SolenoidPlacementTest, EmptyMeshSerializesAsValidPython) {
+    RBendRep bend("RB1");
+
+    MeshGenerator mesh;
+    mesh.add(bend);
+    mesh.write(testStem_);
+
+    std::ifstream py(outputPath("_ElementPositions.py"));
+    ASSERT_TRUE(py.is_open());
+    const std::string script(
+            (std::istreambuf_iterator<char>(py)), std::istreambuf_iterator<char>());
+    EXPECT_NE(script.find("numVertices = [0]"), std::string::npos);
+    EXPECT_NE(script.find("triangles = [[ ]]"), std::string::npos);
 }
 
 TEST_F(SolenoidPlacementTest, DriftMeshesAsBlueCylinderUsingFirstNonDriftReference) {
@@ -381,20 +492,25 @@ TEST_F(SolenoidPlacementTest, RFCavityMeshesAsBulgedCellStructure) {
     EXPECT_NE(script.find("numVertices = [1008]"), std::string::npos);
 }
 
-TEST_F(SolenoidPlacementTest, TravelingWaveMeshesAsPeriodicStructure) {
+TEST_F(SolenoidPlacementTest, TravelingWaveExportUsesConfiguredCellCount) {
     TravelingWaveRep travelingWave("TW1");
     travelingWave.getGeometry().setElementLength(0.8);
     travelingWave.setElementPosition(0.0);
     travelingWave.setAperture(ApertureType::ELLIPTICAL, std::vector<double>{0.02, 0.03, 1.0});
 
-    MeshGenerator mesh;
-    mesh.add(travelingWave);
-    mesh.write(testStem_);
+    for (const auto& [cells, vertices] : std::vector<std::pair<int, int>>{{2, 1548}, {26, 15372}}) {
+        SCOPED_TRACE(cells);
+        travelingWave.setNumCells(cells);
+        MeshGenerator mesh;
+        mesh.add(travelingWave);
+        mesh.write(testStem_);
 
-    std::ifstream py(outputPath("_ElementPositions.py"));
-    ASSERT_TRUE(py.is_open());
-    const std::string script(
-            (std::istreambuf_iterator<char>(py)), std::istreambuf_iterator<char>());
-    EXPECT_NE(script.find("color = [7]"), std::string::npos);
-    EXPECT_NE(script.find("numVertices = [1152]"), std::string::npos);
+        std::ifstream py(outputPath("_ElementPositions.py"));
+        ASSERT_TRUE(py.is_open());
+        const std::string script(
+                (std::istreambuf_iterator<char>(py)), std::istreambuf_iterator<char>());
+        EXPECT_NE(script.find("color = [7]"), std::string::npos);
+        EXPECT_NE(
+                script.find("numVertices = [" + std::to_string(vertices) + "]"), std::string::npos);
+    }
 }

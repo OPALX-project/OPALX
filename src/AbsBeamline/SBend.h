@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 
+namespace device_external {
+    struct Builder;
+}
+
 /**
  * @class SBend
  * @brief Analytic sector bending magnet.
@@ -79,6 +83,14 @@ public:
     ///       in arc-length coordinates, matching isInside().
     size_t markOutsideAperture(const std::shared_ptr<ParticleContainer_t>& pc) override;
 
+    /** Mark using element-local positions computed in registers from the source frame.
+     * Null transform means positions are already local. Particle R/P/E/B and spin are
+     * read-only; only InvalidMask is updated. Specialized apertures override this overload
+     * as well as retaining the legacy one-argument entry point. */
+    virtual size_t markOutsideAperture(
+            const std::shared_ptr<ParticleContainer_t>& pc,
+            const CoordinateSystemTrafo* toLocal) override;
+
     /// @brief Calculate the SBend field extent in the element's coordinatesystem
     /// @param zBegin Where the field begins (negative for fringe fields)
     /// @param zEnd Where the field ends (larger than element length for fringe fields)
@@ -125,6 +137,8 @@ public:
     void setB(double B);
 
 private:
+    friend struct LatticeConfiguration;      // COF/TRACK configuration comparison.
+    friend struct device_external::Builder;  // Internal immutable device snapshot.
     /// @brief Compute the field on the host at position R.
     /// @param R Position.
     /// @param B Magnetic field (output).

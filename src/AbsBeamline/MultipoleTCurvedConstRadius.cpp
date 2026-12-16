@@ -19,24 +19,28 @@
 #include "MultipoleT.h"
 
 MultipoleTCurvedConstRadius::MultipoleTCurvedConstRadius(MultipoleT* element)
-    : MultipoleTBase(element), planarArcGeometry_m(Geometry::makeSBend(1.0, 1.0)) {}
+    : MultipoleTBase(element),
+      planarArcGeometry_m(
+              Geometry::makeSBend(
+                      element->getLength(), element->getBendAngle() / element->getLength())) {}
 
 void MultipoleTCurvedConstRadius::initialise() {
-    planarArcGeometry_m.setElementLength(element_m->getLength());
-    planarArcGeometry_m.setCurvature(element_m->getBendAngle() / element_m->getLength());
+    planarArcGeometry_m = Geometry::makeSBend(
+            element_m->getLength(), element_m->getBendAngle() / element_m->getLength());
     generateTanhCoefficients(element_m->getMaxFOrder() * 2 + 1);
 }
 
 void MultipoleTCurvedConstRadius::getField(
         const Kokkos::View<Vector_t<double, 3>*> R, Kokkos::View<Vector_t<double, 3>*> /*E*/,
-        const Kokkos::View<Vector_t<double, 3>*> B, const double scaling, const size_t count) {
+        const Kokkos::View<Vector_t<double, 3>*> B, opalx::FieldTimeSamples<double> scaling,
+        const size_t count) {
     // Local variables that are copied into the kernel
     const auto config           = element_m->getConfig();
     const auto tanhCoefficients = tanhCoefficientsGpu_m;
     // Kernel launch over all particles
     Kokkos::parallel_for(
             "MultipoleTCurvedConstRadius::getField()", count, KOKKOS_LAMBDA(const size_t i) {
-                computeBField(R(i), B(i), scaling, config, tanhCoefficients);
+                computeBField(R(i), B(i), scaling(i), config, tanhCoefficients);
             });
 }
 

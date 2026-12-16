@@ -29,7 +29,12 @@ set(CTEST_GROUP "Experimental")
 ctest_start(Experimental GROUP "${CTEST_GROUP}" APPEND)
 
 # --- run tests : we use srun and already control parallelism
-ctest_test(PARALLEL_LEVEL 1 RETURN_VALUE test_result)
+# The install label covers the end-to-end install test, which needs a cmake
+# executable at test time. Builds run under a uenv that provides one, but the
+# baremetal test stage does not share that environment, so the configure-time
+# path recorded in the test command is unusable here. Exclude the label;
+# unified build/test environments (e.g. the GitHub runners) still run it.
+ctest_test(PARALLEL_LEVEL 1 EXCLUDE_LABEL install RETURN_VALUE test_result)
 
 # --- submit test results ---
 ctest_submit()

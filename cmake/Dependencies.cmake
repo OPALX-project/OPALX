@@ -17,11 +17,12 @@ set(FETCHCONTENT_QUIET ON)
 
 include(FetchContent)
 include(CheckCCompilerFlag)
+include(LapackDependency)
 
 # ------------------------------------------------------------------------------
 # MPI
 # ------------------------------------------------------------------------------
-find_package(MPI COMPONENTS CXX REQUIRED)
+find_package(MPI REQUIRED COMPONENTS C CXX)
 colour_message(STATUS ${Green} "✅ MPI found ${MPI_CXX_VERSION}")
 
 # ------------------------------------------------------------------------------
@@ -92,7 +93,7 @@ endif()
 add_definitions (-DNOCTAssert)
 
 # Allow user to specify branch/tag, default to master. Numeric release versions such as
-# 3.2.0 are accepted as shorthand for IPPL-3.2.0.
+# 3.5.0 are accepted as shorthand for IPPL-3.5.0.
 set(IPPL_GIT_TAG "master" CACHE STRING "Branch, tag, commit, or release version for IPPL (default: master)")
 set(_opalx_ippl_fetch_ref "${IPPL_GIT_TAG}")
 if("${_opalx_ippl_fetch_ref}" MATCHES "^[0-9]+(\\.[0-9]+)*$")
@@ -111,11 +112,6 @@ else()
     message(STATUS "Fetching IPPL ref: ${_opalx_ippl_fetch_ref} (from IPPL_GIT_TAG=${IPPL_GIT_TAG})")
 endif()
 message(STATUS "IPPL shallow fetch: ${_opalx_ippl_git_shallow}")
-
-if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Choose build type" FORCE)
-endif()
-message(STATUS "Build type is: ${CMAKE_BUILD_TYPE}")
 
 FetchContent_Declare(
     IPPL
@@ -165,8 +161,8 @@ if(OPALX_USE_INSTALLED_HDF5)
 
     message(STATUS "⚙ Using system-installed HDF5")
 
-    # Require parallel HDF5 with C++ components disabled (we only use C libs)
-    find_package(HDF5 REQUIRED COMPONENTS C)
+    # FindHDF5 provides the HDF5::HDF5 target and its public headers.
+    find_package(HDF5 REQUIRED MODULE COMPONENTS C)
 
     if(NOT HDF5_FOUND)
         message(FATAL_ERROR "System HDF5 requested but not found.")
@@ -178,12 +174,10 @@ if(OPALX_USE_INSTALLED_HDF5)
         "Required version is >= 1.10.0")
     endif()
 
-    # Normalize your variable names
-    set(HDF5_INCLUDE_DIR ${HDF5_INCLUDE_DIRS})
-    set(HDF5_LIBRARIES   ${HDF5_LIBRARIES})
+    set(OPALX_HDF5_TARGET HDF5::HDF5)
 
     message(STATUS "✔ Found system HDF5 version: ${HDF5_VERSION}")
-    message(STATUS "✔ HDF5 include dir: ${HDF5_INCLUDE_DIR}")
+    message(STATUS "✔ HDF5 include dirs: ${HDF5_INCLUDE_DIRS}")
 
 else()
     message(STATUS "⚙ Building HDF5 from source (FetchContent)")
@@ -247,12 +241,10 @@ else()
         add_library(hdf5::hdf5 ALIAS hdf5-static)
     endif()
 
-    set(HDF5_LIBRARIES hdf5::hdf5)
-    message ("HDF5_FOUND and dir are ${HDF5_FOUND} ${HDF5_BINARY_DIR} and ${HDF5_LIBRARIES} and ${HDF5_VERSION}")
+    set(OPALX_HDF5_TARGET hdf5::hdf5)
 endif()
 
-message(STATUS "HDF5 libraries: ${HDF5_LIBRARIES}")
-message(STATUS "HDF5 include dir: ${HDF5_INCLUDE_DIR}")
+message(STATUS "HDF5 target: ${OPALX_HDF5_TARGET}")
 
 # ------------------------------------------------------------------------------
 # H5hut
@@ -260,73 +252,146 @@ message(STATUS "HDF5 include dir: ${HDF5_INCLUDE_DIR}")
 if(OPALX_USE_INSTALLED_H5HUT)
     message(STATUS "⚙ Using system-installed H5hut")
 
-    # If you know the module set these env variables
-    if(DEFINED ENV{H5HUT_INCLUDE_DIR} AND DEFINED ENV{H5HUT_LIBRARY_DIR})
-        set(H5HUT_INCLUDE_DIRS $ENV{H5HUT_INCLUDE_DIR})
-        set(H5HUT_LIBRARIES    $ENV{H5HUT_LIBRARY_DIR}/libh5hut.so)
-        message(STATUS "✔ Using H5hut include: ${H5HUT_INCLUDE_DIRS}")
-        message(STATUS "✔ Using H5hut library: ${H5HUT_LIBRARIES}")
-    endif()
-
-    # Prefer config mode first
     find_package(H5hut QUIET CONFIG)
-
-    if(NOT H5hut_FOUND)
-        # fallback to module mode if someone uses FindH5hut.cmake
+    if(NOT TARGET H5hut::H5hut AND NOT TARGET H5hut)
         find_package(H5hut REQUIRED MODULE)
     endif()
-
-    if(NOT H5hut_FOUND)
-        message(FATAL_ERROR "System H5hut requested, but not found.")
-    endif()
-
-    message(STATUS "✔ Found system H5Hut")
-
-    # Normalize variables for downstream use
-    set(H5HUT_INCLUDE_DIR ${H5HUT_INCLUDE_DIRS} CACHE PATH "H5hut include dir")
-    set(H5HUT_LIBRARY     ${H5HUT_LIBRARIES}    CACHE FILEPATH "H5hut library")
 else()
-    message(STATUS "⚙ Building H5Hut from source (FetchContent)")
-    set(H5hut_VERSION cmake)
-    set(H5hut_GIT https://github.com/H5hut/H5hut.git)
+    message(STATUS "⚙ Building H5hut from source (FetchContent)")
     set(H5hut_WITH_MPI ON)
-    set(fetch_string
-      GIT_TAG ${H5hut_VERSION}
-      GIT_REPOSITORY ${H5hut_GIT})
-
-    # Invoke cmake fetch/find
-    FetchContent_Declare(H5hut ${fetch_string})
-    set(OPALX_PREVIOUS_CMAKE_SKIP_INSTALL_RULES ${CMAKE_SKIP_INSTALL_RULES})
+    if(OPALX_USE_INSTALLED_HDF5)
+        # HDF5 2.x package configs publish parallel support under a new name.
+        if(DEFINED HDF5_PROVIDES_PARALLEL)
+            set(_opalx_hdf5_parallel "${HDF5_PROVIDES_PARALLEL}")
+        else()
+            set(_opalx_hdf5_parallel "${HDF5_IS_PARALLEL}")
+        endif()
+        # A plain variable is discarded when the fetched H5hut declares its own
+        # options and does not survive CMake GUI reconfigures (the symptom in
+        # issue #704). Publish it as a cache entry so every reconfigure, and the
+        # H5hut subproject, observe the same parallel HDF5 capability.
+        set(HDF5_ENABLE_PARALLEL "${_opalx_hdf5_parallel}" CACHE BOOL
+            "Parallel HDF5 capability observed by OPALX for the bundled H5hut" FORCE)
+        if(NOT HDF5_ENABLE_PARALLEL)
+            message(WARNING
+                "The system HDF5 appears to be serial (or its parallel capability could not "
+                "be determined). The bundled H5hut will build without parallel I/O and "
+                "parallel checkpointing will not work. Install a parallel HDF5, or point "
+                "OPALX at one via HDF5_ROOT / CMAKE_PREFIX_PATH.")
+        endif()
+        # H5hut falls back to this target name when hdf5-shared is absent.
+        if(NOT TARGET hdf5-shared AND NOT TARGET hdf5-static)
+            add_library(hdf5-static ALIAS HDF5::HDF5)
+        endif()
+    endif()
+    # Pin the exact revision rather than a moving branch: OPALX owns the install
+    # rules for this bundled dependency, so unannounced upstream changes to the
+    # target or its file sets would break the release install. This pin matches
+    # the revision used by IPPL's openPMD branch.
+    FetchContent_Declare(H5hut
+        GIT_REPOSITORY https://github.com/H5hut/H5hut.git
+        GIT_TAG b5c74f760bc9919d409f46b5472e9eedf9a764d5
+    )
+    # Bundled HDF5 does not generate the install export required by H5hut's
+    # package. Install the library and headers directly with OPALX instead.
+    set(_opalx_previous_skip_install_rules "${CMAKE_SKIP_INSTALL_RULES}")
     set(CMAKE_SKIP_INSTALL_RULES TRUE)
     FetchContent_MakeAvailable(H5hut)
-    set(CMAKE_SKIP_INSTALL_RULES ${OPALX_PREVIOUS_CMAKE_SKIP_INSTALL_RULES})
-    unset(OPALX_PREVIOUS_CMAKE_SKIP_INSTALL_RULES)
+    set(CMAKE_SKIP_INSTALL_RULES "${_opalx_previous_skip_install_rules}")
+    unset(_opalx_previous_skip_install_rules)
+    # The parent must not include the install script suppressed above.
+    set_property(DIRECTORY "${h5hut_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+    # OPALX owns the bundled H5hut's install rules because upstream's own rules
+    # were suppressed above. The library and headers are installed directly, and
+    # a generated config package makes the result consumable through
+    # find_package(H5hut), which the installed-dependency mode relies on.
+    # H5hut links the plain hdf5-static name, so it cannot join an
+    # install(EXPORT) set without pulling the whole HDF5 closure with it; a
+    # hand-written imported target avoids that coupling.
+    install(TARGETS H5hut FILE_SET public_headers
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+
+    set(_opalx_h5hut_package "${CMAKE_CURRENT_BINARY_DIR}/h5hut-package")
+    file(MAKE_DIRECTORY "${_opalx_h5hut_package}")
+    set(_opalx_h5hut_libdir "${CMAKE_INSTALL_LIBDIR}")
+    set(_opalx_h5hut_incdir "${CMAKE_INSTALL_INCLUDEDIR}")
+    file(CONFIGURE OUTPUT "${_opalx_h5hut_package}/H5hutConfig.cmake" CONTENT [=[
+# Generated by OPALX for the bundled H5hut. A find_package(H5hut CONFIG) call
+# resolves MPI, then defines an imported H5hut::H5hut target against the
+# artifacts installed alongside this file. The HDF5 that H5hut was built
+# against is installed into the same prefix, so the dependency is resolved by
+# path rather than through find_package's heuristics, which do not reliably
+# locate a prefix's own HDF5 installation.
+get_filename_component(_H5HUT_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+include(CMakeFindDependencyMacro)
+find_dependency(MPI COMPONENTS C CXX)
+find_dependency(ZLIB)
+# HDF5 builds with sz compression reference libaec; resolve the package when
+# present, environments without sz simply do not need it.
+find_package(libaec QUIET)
+if(NOT TARGET H5hut::H5hut)
+    add_library(H5hut::H5hut UNKNOWN IMPORTED)
+    set(_H5HUT_LIB NOTFOUND)
+    foreach(_libdir @_opalx_h5hut_libdir@ lib lib64)
+        foreach(_candidate libH5hut.so libH5hut.dylib libH5hut.a)
+            if(NOT _H5HUT_LIB AND EXISTS "${_H5HUT_PREFIX}/${_libdir}/${_candidate}")
+                set(_H5HUT_LIB "${_H5HUT_PREFIX}/${_libdir}/${_candidate}")
+            endif()
+        endforeach()
+    endforeach()
+    if(NOT _H5HUT_LIB)
+        message(FATAL_ERROR "H5hut: installed library not found under ${_H5HUT_PREFIX}")
+    endif()
+    # The bundled HDF5 installs its library alongside this package. Locate it
+    # by path; a static H5hut exposes those symbols to every consumer, so the
+    # dependency must propagate through the target either way.
+    set(_H5HUT_HDF5_LIB NOTFOUND)
+    foreach(_libdir @_opalx_h5hut_libdir@ lib lib64)
+        foreach(_candidate libhdf5.so libhdf5.a)
+            if(NOT _H5HUT_HDF5_LIB AND EXISTS "${_H5HUT_PREFIX}/${_libdir}/${_candidate}")
+                set(_H5HUT_HDF5_LIB "${_H5HUT_PREFIX}/${_libdir}/${_candidate}")
+            endif()
+        endforeach()
+    endforeach()
+    if(NOT _H5HUT_HDF5_LIB)
+        message(FATAL_ERROR "H5hut: installed HDF5 library not found under ${_H5HUT_PREFIX}")
+    endif()
+    set(_H5HUT_HDF5_LINK "${_H5HUT_HDF5_LIB}")
+    if(TARGET ZLIB::ZLIB)
+        string(APPEND _H5HUT_HDF5_LINK ";ZLIB::ZLIB")
+    endif()
+    set_target_properties(H5hut::H5hut PROPERTIES
+        IMPORTED_LOCATION "${_H5HUT_LIB}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_H5HUT_PREFIX}/@_opalx_h5hut_incdir@;${_H5HUT_PREFIX}/include"
+        INTERFACE_LINK_LIBRARIES "${_H5HUT_HDF5_LINK}")
+endif()
+unset(_H5HUT_PREFIX)
+]=] @ONLY)
+    get_directory_property(_opalx_h5hut_version DIRECTORY "${h5hut_SOURCE_DIR}"
+        DEFINITION PROJECT_VERSION)
+    write_basic_package_version_file(
+        "${_opalx_h5hut_package}/H5hutConfigVersion.cmake"
+        VERSION "${_opalx_h5hut_version}" COMPATIBILITY SameMajorVersion)
+    install(FILES "${_opalx_h5hut_package}/H5hutConfig.cmake"
+                  "${_opalx_h5hut_package}/H5hutConfigVersion.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/H5hut)
+
+    install(FILES "${h5hut_SOURCE_DIR}/license.txt"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/h5hut COMPONENT license)
 
     # Keep warnings enabled for OPALX while suppressing diagnostics from the fetched
     # third-party H5hut sources. Installed H5hut libraries are not compiled here.
     if(TARGET H5hut)
-      target_compile_options(H5hut PRIVATE
-        $<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang,NVHPC>:-w>
-        $<$<COMPILE_LANG_AND_ID:C,MSVC>:/w>)
+        target_compile_options(H5hut PRIVATE
+            $<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang,NVHPC>:-w>
+            $<$<COMPILE_LANG_AND_ID:C,MSVC>:/w>)
     endif()
-
-    # Check that kokkos actually has the platform backends that we need
-    if (H5hut_FOUND)
-      message(STATUS "H5hut ${H5hut_VERSION} found externally")
-    else()
-      message(STATUS "H5hut ${H5hut_VERSION} building from source in ${H5hut_SOURCE_DIR}")
-      set(H5hut_FOUND ON)
-    endif()
-
-    # The H5Hut CMake project itself creates the target "H5hut"
-    # and sets these variables:
-    #     H5HUT_INCLUDE_DIRS
-    #     H5HUT_LIBRARIES
-    set(H5HUT_INCLUDE_DIR ${H5HUT_INCLUDE_DIRS})
 endif()
 
-# Normalize exported variables used by your project
-message(STATUS "H5HUT include dir: ${H5HUT_INCLUDE_DIR}")
+if(NOT TARGET H5hut::H5hut)
+    add_library(H5hut::H5hut ALIAS H5hut)
+endif()
 
 # ------------------------------------------------------------------------------
 # GoogleTest

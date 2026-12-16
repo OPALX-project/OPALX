@@ -43,6 +43,7 @@
 #include "ValueDefinitions/StringConstant.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <list>
 #include <set>
@@ -56,6 +57,13 @@ void OpalData::ClearReference::operator()(Object* object) const { object->clear(
 struct OpalDataImpl {
     OpalDataImpl();
     ~OpalDataImpl();
+
+    struct SyntaxBindings {
+        std::map<std::string, Object*> names;
+        // Retain replaced objects too: aliases may still name them as parents.
+        std::vector<std::unique_ptr<Object>> owned;
+    };
+    std::vector<SyntaxBindings> syntaxBindings;
 
     // The main object directory.
     Directory mainDirectory;
@@ -96,6 +104,8 @@ struct OpalDataImpl {
 
     // Input file name
     std::string inputFn_m;
+
+    std::set<std::string> inputFiles_m;
 
     std::set<std::string> outFiles_m;
 
@@ -399,6 +409,17 @@ void OpalData::apply(const ObjectFunction& fun) {
     }
 }
 
+OpalData::SyntaxScope::SyntaxScope()
+    : owner_m(*OpalData::getInstance()), previous_m(Options::syntaxOnly) {
+    owner_m.p->syntaxBindings.emplace_back();
+    Options::syntaxOnly = true;
+}
+
+OpalData::SyntaxScope::~SyntaxScope() {
+    owner_m.p->syntaxBindings.pop_back();
+    Options::syntaxOnly = previous_m;
+}
+
 void OpalData::create(Object* newObject) {
     // Test for existing node with same name.
     const std::string name = newObject->getOpalName();
@@ -413,6 +434,12 @@ void OpalData::create(Object* newObject) {
 }
 
 void OpalData::define(Object* newObject) {
+    if (!p->syntaxBindings.empty()) {
+        auto& scope                           = p->syntaxBindings.back();
+        scope.names[newObject->getOpalName()] = newObject;
+        scope.owned.emplace_back(newObject);
+        return;
+    }
     // Test for existing node with same name.
     const std::string name = newObject->getOpalName();
     Object* oldObject      = p->mainDirectory.find(name);
@@ -489,7 +516,23 @@ void OpalData::erase(const std::string& name) {
     }
 }
 
-Object* OpalData::find(const std::string& name) { return p->mainDirectory.find(name); }
+Object* OpalData::find(const std::string& name) {
+    for (auto scope = p->syntaxBindings.rbegin(); scope != p->syntaxBindings.rend(); ++scope) {
+        const auto found = scope->names.find(name);
+        if (found != scope->names.end()) return found->second;
+    }
+    return p->mainDirectory.find(name);
+}
+
+Object* OpalData::findForWrite(const std::string& name) {
+    Object* original = find(name);
+    if (!original || p->syntaxBindings.empty()) return original;
+    auto& scope = p->syntaxBindings.back();
+    if (scope.names.count(name)) return original;
+    auto copy = std::unique_ptr<Object>(original->clone(name));
+    define(copy.get());
+    return copy.release();
+}
 
 double OpalData::getP0() const { return p->referenceMomentum->getReal() * Units::GeV2eV; }
 
@@ -575,6 +618,20 @@ void OpalData::storeTitle(const std::string& title) { p->itsTitle_m = title; }
 
 void OpalData::storeInputFn(const std::string& fn) { p->inputFn_m = fn; }
 
+void OpalData::registerInputFile(const std::string& fn) {
+    std::error_code error;
+    const auto path = std::filesystem::canonical(fn, error);
+    if (error)
+        throw OpalException(
+                "OpalData::registerInputFile",
+                "Cannot resolve input file " + fn + ": " + error.message());
+    p->inputFiles_m.insert(path.string());
+}
+
+std::vector<std::string> OpalData::getInputFiles() const {
+    return {p->inputFiles_m.begin(), p->inputFiles_m.end()};
+}
+
 void OpalData::printTitle(std::ostream& os) { os << p->itsTitle_m; }
 
 std::string OpalData::getTitle() { return p->itsTitle_m; }
@@ -607,6 +664,10 @@ void OpalData::update() {
              ++i) {
             (*i)->invalidate();
         }
+
+        // Validation needs fresh expressions, but must not update simulation
+        // definitions or dynamic tables (which may load external data).
+        if (Options::parseOnly) return;
 
         // Force refilling of dynamic tables.
         for (OpalDataImpl::tableIterator i = p->tableDirectory.begin();

@@ -9,6 +9,7 @@ set (_SRCS
     OpalFlatTop.cpp
     SamplingBase.cpp
     Uniform.cpp
+    Kv.cpp
     )
 
 set (HDRS
@@ -22,6 +23,7 @@ set (HDRS
     OpalFlatTop.h
     SamplingBase.hpp
     Uniform.h
+    Kv.h
     )
 
 target_include_directories(opalx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

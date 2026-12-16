@@ -210,6 +210,7 @@ void Astra1DMagnetoStatic::readMap() {
     const double norm = normalize_m ? Bz_max : 1.0;
 
     // Compute Fourier coefficients explicitly from the mirrored periodic samples.
+    // See Astra1DDynamic::readMap for why this is preferred over the FFT path.
     const int M = 2 * num_gridpz_m;
 
     double a0 = 0.0;
@@ -264,7 +265,8 @@ void Astra1DMagnetoStatic::freeMap() {
  *
  * @param pc Particle container
  */
-void Astra1DMagnetoStatic::applyField(std::shared_ptr<ParticleContainer_t> pc, double scale) {
+void Astra1DMagnetoStatic::applyField(
+        std::shared_ptr<ParticleContainer_t> pc, double scale, double) {
     const double zbegin = zbegin_m;
     const double zend   = zend_m;
     const double length = length_m;
