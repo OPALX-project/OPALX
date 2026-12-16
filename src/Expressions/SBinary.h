@@ -24,6 +24,7 @@
 #include "Expressions/SConstant.h"
 #include "Expressions/TFunction2.h"
 #include "Utilities/DomainError.h"
+#include "Utilities/Options.h"
 #include "Utilities/OverflowError.h"
 
 namespace Expressions {
@@ -123,7 +124,7 @@ namespace Expressions {
         PtrToScalar<T> result = new SBinary<T, U>(function, left, right);
 
         if (function.precedence != -2) {
-            if (isConst) {
+            if (isConst && !Options::syntaxOnly) {
                 // Replace constant expression by its value.
                 result = new SConstant<T>(result->evaluate());
             }

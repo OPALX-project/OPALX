@@ -23,6 +23,9 @@
 #include <string>
 
 namespace Options {
+    bool parseOnly  = false;
+    bool syntaxOnly = false;
+
     // The global program options.
     bool echo = false;
 

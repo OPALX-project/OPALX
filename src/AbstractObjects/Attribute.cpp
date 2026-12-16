@@ -18,6 +18,7 @@
 
 #include "AbstractObjects/Attribute.h"
 #include "AbstractObjects/AttributeBase.h"
+#include "AbstractObjects/Expressions.h"
 #include "Utilities/Options.h"
 
 #include "Utility/Inform.h"
@@ -74,11 +75,43 @@ bool Attribute::isReadOnly() const { return handler->isReadOnly(); }
 void Attribute::setReadOnly(bool flag) { handler->setReadOnly(flag); }
 
 void Attribute::parse(Statement& stat, bool eval) {
+    if (Options::syntaxOnly) {
+        // Parse the same expression grammar, but do not evaluate runtime values
+        // or install cached expressions into a borrowed attribute base.
+        const auto& type = handler->getType();
+        if (type == "real") {
+            Expressions::parseReal(stat);
+            return;
+        }
+        if (type == "logical") {
+            Expressions::parseBool(stat);
+            return;
+        }
+        if (type == "real array") {
+            Expressions::parseRealArray(stat);
+            return;
+        }
+        if (type == "logical array") {
+            Expressions::parseBoolArray(stat);
+            return;
+        }
+    }
     handler->parse(*this, stat, eval);
     isDefault = false;
 }
 
 void Attribute::parseComponent(Statement& stat, bool eval, int index) {
+    if (Options::syntaxOnly) {
+        const auto& type = handler->getType();
+        if (type == "real array") {
+            Expressions::parseReal(stat);
+            return;
+        }
+        if (type == "logical array") {
+            Expressions::parseBool(stat);
+            return;
+        }
+    }
     handler->parseComponent(*this, stat, eval, index);
     isDefault = false;
 }
