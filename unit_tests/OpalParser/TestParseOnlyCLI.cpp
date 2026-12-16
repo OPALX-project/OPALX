@@ -7,6 +7,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +30,7 @@ extern char** environ;
 namespace {
     namespace fs = std::filesystem;
     std::string executable;
+    std::string driver;
     std::vector<std::string> launcher;
 
     struct InputCase {
@@ -259,8 +261,10 @@ namespace {
     // The parent never initializes MPI/Kokkos or embeds OPALX. Build argv and the
     // environment before fork; the child only sets up descriptors/cwd and execs.
     // In particular, use argv directly rather than shell-interpreting test paths.
-    bool runOPALX(const fs::path& work, const fs::path& log, const InputCase& test) {
-        std::vector<std::string> command = launcher;
+    bool runOPALX(
+            const fs::path& work, const fs::path& log, const InputCase& test,
+            const std::vector<std::string>& childLauncher) {
+        std::vector<std::string> command = childLauncher;
         command.push_back(executable);
         const auto arguments =
                 test.arguments.empty()
@@ -272,12 +276,31 @@ namespace {
             argv.push_back(argument.data());
         argv.push_back(nullptr);
 
-        // Only the child sees the generated startup directory. The caller's
-        // environment and real init.opal remain untouched, including on failure.
+        // Keep launcher HOME/XDG/scratch files beside the checked input tree, all
+        // owned by this case's TemporaryDirectory. Never inherit user locations.
+        // OPALX still reads the generated HOME/init.opal, checked separately below.
+        const auto workspace                            = work.parent_path();
+        const std::map<std::string, fs::path> locations = {
+                {"HOME", workspace / "home"},
+                {"XDG_CONFIG_HOME", workspace / "home/.config"},
+                {"XDG_CACHE_HOME", workspace / "home/.cache"},
+                {"XDG_DATA_HOME", workspace / "home/.local/share"},
+                {"XDG_STATE_HOME", workspace / "home/.local/state"},
+                {"XDG_RUNTIME_DIR", workspace / "runtime"},
+                {"TMPDIR", workspace / "scratch"},
+                {"TMP", workspace / "scratch"},
+                {"TEMP", workspace / "scratch"}};
+        for (const auto& [name, path] : locations) {
+            fs::create_directories(path);
+            fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace);
+        }
         std::vector<std::string> environment;
-        for (char** item = environ; *item; ++item)
-            if (std::strncmp(*item, "HOME=", 5) != 0) environment.emplace_back(*item);
-        environment.push_back("HOME=" + (work / "home").string());
+        for (char** item = environ; *item; ++item) {
+            const std::string entry(*item);
+            if (!locations.count(entry.substr(0, entry.find('=')))) environment.push_back(entry);
+        }
+        for (const auto& [name, path] : locations)
+            environment.push_back(name + "=" + path.string());
         std::vector<char*> envp;
         for (auto& item : environment)
             envp.push_back(item.data());
@@ -324,8 +347,10 @@ namespace {
         const auto& test = GetParam();
         opalx::test::TemporaryDirectory directory("opalx-parse");
         const auto work = directory.path() / "work";
-        fs::create_directories(work / "home");
-        writeFile(work / "home/init.opal", test.startup);
+        fs::create_directories(work);
+        const auto home = directory.path() / "home";
+        fs::create_directories(home);
+        writeFile(home / "init.opal", test.startup);
         writeFile(work / "input.in", test.input);
         writeFile(work / "errormsg.txt", "preserve me");
         for (const auto& [name, content] : test.files)
@@ -333,16 +358,54 @@ namespace {
         const auto before = snapshot(work);
         // Keep captured output outside the checked input tree.
         const auto log     = directory.path() / "output.log";
-        const bool success = runOPALX(work, log, test);
+        const bool success = runOPALX(work, log, test, launcher);
         const auto output  = readFile(log);
         EXPECT_EQ(success, test.valid) << output;
         EXPECT_EQ(output.find("Syntax validation succeeded") != std::string::npos, test.valid)
                 << output;
         if (!test.diagnostic.empty())
             EXPECT_NE(output.find(test.diagnostic), std::string::npos) << output;
+        EXPECT_EQ(readFile(home / "init.opal"), test.startup);
         const auto after = snapshot(work);
         EXPECT_EQ(before.files, after.files) << output;
         EXPECT_EQ(before.directories, after.directories) << output;
+    }
+
+    TEST(ParseOnlyIsolation, LauncherFilesStayWithinWorkspace) {
+        opalx::test::TemporaryDirectory directory("opalx-launcher");
+        const auto work = directory.path() / "work";
+        const auto home = directory.path() / "home";
+        fs::create_directories(work);
+        fs::create_directories(home);
+        const InputCase test{.name = "launcher", .input = "REAL x=1;"};
+        writeFile(work / "input.in", test.input);
+        writeFile(home / "init.opal", "");
+        const auto before = snapshot(work);
+        std::vector<std::string> wrapped{driver, "--fixture-launcher"};
+        wrapped.insert(wrapped.end(), launcher.begin(), launcher.end());
+        const auto log = directory.path() / "output.log";
+        ASSERT_TRUE(runOPALX(work, log, test, wrapped)) << readFile(log);
+        EXPECT_EQ(before.files, snapshot(work).files);
+        EXPECT_EQ(before.directories, snapshot(work).directories);
+        EXPECT_EQ(readFile(home / "init.opal"), "");
+        EXPECT_EQ(readFile(home / ".config/uenv/config.toml"), "generated launcher config");
+        for (const auto& relative :
+             {"home/.cache", "home/.local/share", "home/.local/state", "runtime", "scratch"})
+            EXPECT_EQ(readFile(directory.path() / relative / "launcher.fixture"), "generated");
+    }
+
+    // Native stand-in for a launcher which writes HOME/XDG configuration before
+    // executing its child. It needs no external script, input or reference data.
+    int fixtureLauncher(int argc, char** argv) {
+        if (argc < 3) return 2;
+        const auto home = fs::path(std::getenv("HOME"));
+        fs::create_directories(home / ".config/uenv");
+        writeFile(home / ".config/uenv/config.toml", "generated launcher config");
+        for (const auto* name :
+             {"XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "TMPDIR"})
+            writeFile(fs::path(std::getenv(name)) / "launcher.fixture", "generated");
+        execvp(argv[2], argv + 2);
+        return 127;
     }
 
     INSTANTIATE_TEST_SUITE_P(
@@ -353,6 +416,9 @@ namespace {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--fixture-launcher")
+        return fixtureLauncher(argc, argv);
+    driver = fs::absolute(argv[0]).string();
     ::testing::InitGoogleTest(&argc, argv);
     if (argc < 2 || (argc > 2 && std::string(argv[2]) != "--launcher")) {
         std::fprintf(stderr, "Usage: TestParseOnlyCLI OPALX_EXECUTABLE [--launcher COMMAND ...]\n");
