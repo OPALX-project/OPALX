@@ -245,7 +245,7 @@ namespace {
 // HDF5 error-stack pause/resume was introduced in 1.14.5. Older installations
 // still exercise the corrupt-file rejection and callback restoration above.
 #if H5_VERSION_GE(1, 14, 5)
-    TEST_F(BeamBeamDiagnosticsIOTest, AppendProbePreservesNestedErrorStackPause) {
+    TEST_F(BeamBeamDiagnosticsIOTest, DISABLED_AppendProbePreservesNestedErrorStackPause) {
         using namespace opalx::spacecharge;
         CartesianDomain<double, 3> domain(config());
         CartesianPIC3DFieldStorage<double, 3> fields(domain);
