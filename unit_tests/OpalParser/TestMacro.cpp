@@ -15,6 +15,7 @@
 #include "OpalParser/OpalParser.h"
 #include "OpalParser/SimpleStatement.h"
 #include "OpalParser/StringStream.h"
+#include "Utilities/Options.h"
 #include "Utilities/ParseError.h"
 #include "ValueDefinitions/RealConstant.h"
 #include "ValueDefinitions/RealVariable.h"
@@ -343,4 +344,25 @@ int main(int argc, char** argv) {
     OpalData::deleteInstance();
     ippl::finalize();
     return result;
+}
+
+TEST_F(MacroTest, NormalExecutionStillSkipsInactiveSyntax) {
+    ASSERT_FALSE(Options::parseOnly);
+    run("REAL X=1; IF (FALSE) { REAL BAD=1+; } ELSE { X=2; } "
+        "WHILE (FALSE) { REAL BAD=1+; }");
+    EXPECT_DOUBLE_EQ(real("X"), 2);
+}
+
+TEST_F(MacroTest, SyntaxScopeRestoresBindingsAndModeAfterAnException) {
+    run("REAL X=1;");
+    auto validate = [&] {
+        OpalData::SyntaxScope scope;
+        parser_m.parse(*statement("X=SQRT(-1)+missing;"));
+        parser_m.parse(*statement("REAL BRANCH_LOCAL=0;"));
+        throw std::runtime_error("validation interrupted");
+    };
+    EXPECT_THROW(validate(), std::runtime_error);
+    EXPECT_FALSE(Options::syntaxOnly);
+    EXPECT_DOUBLE_EQ(real("X"), 1);
+    EXPECT_EQ(OpalData::getInstance()->find("BRANCH_LOCAL"), nullptr);
 }

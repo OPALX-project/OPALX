@@ -68,6 +68,24 @@ public:
         bool active_m{true};
     };
 
+    /** Isolate names/assignments during inactive-body syntax validation.
+     * A separate scope per branch is required: validating both alternatives in
+     * the live directory would change the selected path or reject valid duplicate
+     * declarations in mutually exclusive branches. Existing bindings are borrowed
+     * for lookup and cloned only when assigned; no simulation state is copied.
+     */
+    class SyntaxScope {
+    public:
+        SyntaxScope();
+        ~SyntaxScope();
+        SyntaxScope(const SyntaxScope&)            = delete;
+        SyntaxScope& operator=(const SyntaxScope&) = delete;
+
+    private:
+        OpalData& owner_m;
+        bool previous_m;
+    };
+
     static OpalData* getInstance();
 
     static void deleteInstance();
@@ -106,6 +124,8 @@ public:
     /// Find entry.
     //  Identified by [b]name[/b].
     Object* find(const std::string& name);
+    /// Return a writable branch-local binding during SyntaxScope; ordinary find otherwise.
+    Object* findForWrite(const std::string& name);
 
     /// Return value of global reference momentum.
     double getP0() const;
