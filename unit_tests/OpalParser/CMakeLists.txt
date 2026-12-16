@@ -4,7 +4,11 @@ add_opalx_test(TestMacro LABELS parser)
 # expected MPI_Abort cannot terminate the driver or the other test cases.
 # All input fixtures are embedded in C++; register coverage without Python.
 add_executable(TestParseOnlyCLI TestParseOnlyCLI.cpp)
-target_link_libraries(TestParseOnlyCLI PRIVATE GTest::gtest MPI::MPI_CXX opalx_test_support)
+# The driver uses no MPI API. Linking MPI here would require its shared libraries
+# before the child launcher can establish the MPI runtime environment.
+target_link_libraries(TestParseOnlyCLI PRIVATE GTest::gtest opalx_test_support)
+# TemporaryDirectory declares an unused MPI overload; only its headers are needed.
+target_include_directories(TestParseOnlyCLI SYSTEM PRIVATE ${MPI_CXX_INCLUDE_DIRS})
 target_compile_features(TestParseOnlyCLI PRIVATE cxx_std_20)
 add_dependencies(TestParseOnlyCLI opalx_exe)
 
