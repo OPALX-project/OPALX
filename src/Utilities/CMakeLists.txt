@@ -1,4 +1,5 @@
 set (_SRCS
+    BeamBeamWindowAnimation.cpp
     ExternalFieldScratch.cpp
     ExpressionRandom.cpp
     ResultJson.cpp
@@ -20,6 +21,7 @@ set (_SRCS
     )
 
 set (HDRS
+    BeamBeamWindowAnimation.h
     ArithmeticError.h
     SingularMatrixError.h
     CLRangeError.h

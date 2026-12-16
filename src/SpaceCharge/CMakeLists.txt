@@ -15,6 +15,7 @@ set (HDRS
     )
 
 set (_PRIVATE_HDRS
+    BeamBeamFieldServices.h
     Analytic3D/FieldTensor.h
     Analytic3D/CoastingKvAlgorithm.h
     AxisymmetricRZ/AnnularPoissonSolver.h

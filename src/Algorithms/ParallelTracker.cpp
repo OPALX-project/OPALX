@@ -61,6 +61,7 @@
 #include "Structure/BoundaryGeometry.h"
 #include "Structure/BoundingBox.h"
 #include "Structure/CheckpointFile.h"
+#include "Utilities/DiagnosticOutput.h"
 #include "Utilities/ExternalFieldTiming.h"
 #include "Utilities/FieldEvaluationTime.h"
 #include "Utilities/LogicalError.h"
@@ -350,6 +351,21 @@ void ParallelTracker::execute() {
         restoreCavityPhases();
     }
 
+    // Build per-run behavior through the generic element interaction contract.
+    // The tracker does not inspect concrete element types here.
+    elementInteractions_m.initialize(itsOpalBeamline_m.getElements());
+    if (collectiveRK4_m && elementInteractions_m.size() != 0) {
+        throw OpalException(
+                "ParallelTracker::execute",
+                "Collective RK4 does not support element interactions such as BEAMBEAM.");
+    }
+    if (elementInteractions_m.size() != 0 && (ringPeriod_m > 0.0 || requestedTurns_m != 0)) {
+        throw OpalException(
+                "ParallelTracker::execute",
+                "BEAMBEAM supports one interaction in a single-pass LINE only; "
+                "RING/TURNS tracking cannot reuse a completed collective interaction.");
+    }
+
     if (!probeConfigs_m.empty()) {
         if (restarting_m || OpalData::getInstance()->hasPriorTrack())
             throw OpalException(
@@ -558,6 +574,12 @@ void ParallelTracker::execute() {
         }
     }
     std::vector<std::shared_ptr<OrbitThreader>> oths(nContainers);
+    if (nContainers > 0 && !itsBunch_m->usesIndependentOrbitThreader(0)) {
+        throw OpalException(
+                "ParallelTracker::execute",
+                "Primary container 0 must construct the design OrbitThreader; "
+                "ORBITTHREADER=FALSE is supported only for secondary beams.");
+    }
     bool designBeamAssigned = false;
     std::vector<std::unique_ptr<DirectedTurnCounter>> turnCounters(nContainers);
     if (kineticEnergyStop_m > 0 && (!hasCyclotronGaps() || nContainers != 1))
@@ -567,6 +589,11 @@ void ParallelTracker::execute() {
         const auto& pc = itsBunch_m->getParticleContainer(ci);
         if (!pc || !pc->getReference() || itsBunch_m->isFollower(ci)) {
             continue;  // a decay daughter container uses its root's orbit, set below
+        }
+        if (!itsBunch_m->usesIndependentOrbitThreader(ci)) {
+            m << level2 << "Container " << ci
+              << " will reuse the primary design OrbitThreader element map." << endl;
+            continue;
         }
 
         const bool isDesignBeam = !designBeamAssigned;
@@ -591,6 +618,18 @@ void ParallelTracker::execute() {
                 isDesignBeam, ringPeriod_m);
         oths[ci]->execute();
     }
+    if (oths.empty() || !oths[0]) {
+        throw OpalException(
+                "ParallelTracker::execute",
+                "The primary particle container requires an OrbitThreader.");
+    }
+    for (size_t ci = 1; ci < nContainers; ++ci) {
+        if (!itsBunch_m->isFollower(ci) && !oths[ci] && itsBunch_m->getParticleContainer(ci)) {
+            oths[ci] = oths[0];
+        }
+    }
+    // Resolve independent roots first, including roots sharing the primary map,
+    // so daughters also work when their root appears later in the container list.
     for (size_t ci = 0; ci < nContainers; ++ci) {
         if (itsBunch_m->isFollower(ci)) {
             oths[ci] = oths[itsBunch_m->getPcRoot(ci)];
@@ -903,7 +942,7 @@ void ParallelTracker::execute() {
                     resetFields();
                     m << level4 << "E and B fields reset before the first half drift at step "
                       << step << "." << endl;
-                    computeSpaceChargeFields();
+                    computeSpaceChargeFields(*oths[0]);
                     m << level4 << "Pre-step space charge field computation done at step " << step
                       << "." << endl;
                 }
@@ -933,11 +972,21 @@ void ParallelTracker::execute() {
                     phaseProfile.switchTo(Stage::SpaceCharge);
                     resetFields();
                     m << level4 << "E and B fields reset at step " << step << "." << endl;
-                    computeSpaceChargeFields(birthsIncluded);
+                    computeSpaceChargeFields(*oths[0], birthsIncluded);
                     m << level4 << "Midpoint space charge field computation done at step " << step
                       << "." << endl;
                 }
+                ElementInteractionContext diagnosticsContext{*itsBunch_m};
+                diagnosticsContext.message = &m;
+                elementInteractions_m.execute(
+                        ElementInteractionPhase::Diagnostics, diagnosticsContext);
+
                 if (!emitBeforeSolve) emit();
+                ElementInteractionContext afterEmissionContext{*itsBunch_m};
+                afterEmissionContext.message           = &m;
+                afterEmissionContext.spaceChargeSolver = spaceChargeSolver_m;
+                elementInteractions_m.execute(
+                        ElementInteractionPhase::AfterEmission, afterEmissionContext);
 
                 // External field computation
                 phaseProfile.switchTo(Stage::External);
@@ -1640,6 +1689,10 @@ ParallelTracker::SpaceChargeEmissionProgress ParallelTracker::spaceChargeEmissio
     return progress;
 }
 
+void ParallelTracker::computeSpaceChargeFields(OrbitThreader& sourceOth, bool birthsIncluded) {
+    solveSpaceChargeFields(sourceOth, birthsIncluded, std::nullopt);
+}
+
 /**
  * @copybrief ParallelTracker::computeSpaceChargeFields
  *
@@ -1649,8 +1702,9 @@ ParallelTracker::SpaceChargeEmissionProgress ParallelTracker::spaceChargeEmissio
  * - Inside the selected algorithm: temporary solver-specific frames are restored on success.
  * - After transform back: @f$R@f$, @f$E@f$, @f$B@f$ in the reference frame again.
  */
-void ParallelTracker::computeSpaceChargeFields(
-        bool birthsIncluded, std::optional<SpaceChargeEmissionProgress> progressBeforeBirth) {
+void ParallelTracker::solveSpaceChargeFields(
+        OrbitThreader& sourceOth, bool birthsIncluded,
+        std::optional<SpaceChargeEmissionProgress> progressBeforeBirth) {
     Inform m("ParallelTracker::computeSpaceChargeFields");
     if (spaceChargeSolver_m == nullptr) {
         throw OpalException(
@@ -1659,9 +1713,15 @@ void ParallelTracker::computeSpaceChargeFields(
                 "solver.");
     }
 
+    if (elementInteractions_m.suppressesDefaultSelfField()) {
+        return;
+    }
+
     const size_t totalParticles = itsBunch_m->getTotalNumAllContainers();
+    bool interactionHandled     = false;
     const bool solved           = spaceChargeSolver_m->solveForPopulation(
-            totalParticles, static_cast<size_t>(Options::minBinEmitted), [&] {
+            totalParticles, static_cast<size_t>(Options::minBinEmitted),
+            [&] {
                 // Ends when the context is returned, before the solve.
                 tracking_timing::Region prepareProfile(tracking_timing::Stage::SCPrepare);
                 const auto frames = makeSpaceChargeFrameTransforms();
@@ -1688,6 +1748,33 @@ void ParallelTracker::computeSpaceChargeFields(
                         frames};
                 return SpaceChargeSolveContext(
                         spaceChargeContainerActivity_m, std::move(stepState));
+            },
+            [&](const opalx::spacecharge::SpaceChargeSolveContext& context) {
+                if (elementInteractions_m.size() == 0) return false;
+                using namespace opalx::spacecharge;
+                auto stepState = context.stepState();
+                // Collective fixed domains use reference-local coordinates: rotate only.
+                // Ordinary solves retain master's translated frame and cathode convention.
+                const CoordinateSystemTrafo interactionToBeam(
+                        Vector_t<double, 3>(0.0), stepState.frames.trackerToSolve.getRotation());
+                const CoordinateFrameTransforms interactionFrames{
+                        interactionToBeam, interactionToBeam.inverted()};
+                stepState.frames = interactionFrames;
+                const SpaceChargeSolveContext interactionSolveContext(
+                        context.trackingActive(), std::move(stepState));
+                ElementInteractionContext interactionContext{*itsBunch_m};
+                interactionContext.sourceOrbitThreader    = &sourceOth;
+                interactionContext.referenceToBeamCSTrafo = &interactionFrames.trackerToSolve;
+                interactionContext.beamToReferenceCSTrafo = &interactionFrames.solveToTracker;
+                interactionContext.message                = &m;
+                interactionContext.endOfLine              = &globalEOL_m;
+                interactionContext.spaceChargeSolver      = spaceChargeSolver_m;
+                interactionContext.spaceChargeContext     = &interactionSolveContext;
+                interactionHandled =
+                        elementInteractions_m
+                                .execute(ElementInteractionPhase::SelfField, interactionContext)
+                                .selfFieldHandled;
+                return interactionHandled;
             });
     if (!solved) {
         m << level4
@@ -1695,7 +1782,31 @@ void ParallelTracker::computeSpaceChargeFields(
           << " particles are present (total=" << totalParticles << ")." << endl;
         return;
     }
+    if (!interactionHandled) {
+        dumpSpaceChargePrimaryFieldH5();
+    }
     m << level3 << "Compute space-charge fields done." << endl;
+}
+
+void ParallelTracker::dumpSpaceChargePrimaryFieldH5() const {
+    if (!itsDataSink_m || !itsBunch_m) {
+        return;
+    }
+
+    const long long step = itsBunch_m->getGlobalTrackStep();
+    if (!opalx::diagnostics::spaceChargeFieldDumpRequested(
+                std::getenv("OPALX_SC_FIELD_H5_STEPS"), step)) {
+        return;
+    }
+
+    const size_t nContainers = itsBunch_m->getNumParticleContainers();
+    std::vector<std::array<Vector_t<double, 3>, 2>> fdByContainer(nContainers);
+    const auto moments = momentsOfContainers(true, false, false, {});
+    for (auto& fields : fdByContainer) {
+        fields[0] = Vector_t<double, 3>(0.0);
+        fields[1] = Vector_t<double, 3>(0.0);
+    }
+    itsDataSink_m->dumpH5(*itsBunch_m, fdByContainer, moments);
 }
 
 void ParallelTracker::advanceCollectiveRK4(
@@ -1712,7 +1823,7 @@ void ParallelTracker::advanceCollectiveRK4(
     const bool birthsIncluded = itsBunch_m->getTotalNumAllContainers() > population;
     phaseProfile.switchTo(Stage::SpaceCharge);
     resetFields();
-    computeSpaceChargeFields(birthsIncluded, progress);
+    solveSpaceChargeFields(*oths[0], birthsIncluded, progress);
 
     phaseProfile.switchTo(Stage::Transport1);
     rk4Stepper_m.advance(*itsBunch_m, [&](double fraction, bool recordMonitors) {
@@ -2277,12 +2388,12 @@ void ParallelTracker::prepareBoundaryStep(
         }
         if (spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::PRESTEP) {
             resetFields();
-            computeSpaceChargeFields();
+            computeSpaceChargeFields(*oths[0]);
         }
         timeIntegration1(pusher);
         if (spaceChargeFieldUpdate_m == SpaceChargeFieldUpdate::MIDPOINT) {
             resetFields();
-            computeSpaceChargeFields();
+            computeSpaceChargeFields(*oths[0]);
         }
         computeExternalFields(oths);
         const bool crossed = boundaryCrossed(boundaryStepDt_m);
