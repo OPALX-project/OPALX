@@ -38,8 +38,8 @@ namespace opalx::spacecharge {
      *
      * R/P/E/B enter and return in tracker axes. A nontrivial solve transforms the primary into beam
      * axes, updates the mesh and layout, deposits charge, solves, gathers fields, and transforms
-     * back. Empty and single-particle primaries skip the field solve. Fixed-domain mode retains the
-     * beam-frame mesh and migrates only the primary for @c BeamBeam reuse.
+     * back. Empty and single-particle primaries skip the field solve. With PERIODICBOX the mesh
+     * keeps the box in the beam frame and only the primary migrates to it.
      *
      * A SelfFieldRequest of the step may add the mirror of the primary about a plane as a second
      * shifted-Green solve per energy bin (binned solves with a shifted-Green backend only, and

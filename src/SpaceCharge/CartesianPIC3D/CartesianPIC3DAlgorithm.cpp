@@ -247,10 +247,9 @@ namespace opalx::spacecharge {
     }
 
     SolveFrame CartesianPIC3DAlgorithm::solveFrame() const {
-        // Fixed bounds (also PERIODICBOX, whose particle wrap needs them) and a cathode plane
-        // (planeZ) are given in path-length coordinates.
-        if (config_m.periodicBox > 0.0 || bunchState_m->fixedCartesianDomain().has_value())
-            return SolveFrame::PathLength;
+        // The PERIODICBOX bounds, which the particle wrap needs, and a cathode plane (planeZ) are
+        // given in path-length coordinates.
+        if (config_m.periodicBox > 0.0) return SolveFrame::PathLength;
         // TYPE=NONE computes no field: its mesh update, migration and ORB work in any frame.
         if (poissonSolver_m->capabilities().isNoOp) return SolveFrame::Reference;
         if (config_m.dirichletPlane.enabled()) return SolveFrame::PathLength;
@@ -265,14 +264,8 @@ namespace opalx::spacecharge {
         chargeSnapshot_m.reset();
         SolvePlan plan = makeSolvePlan(context.stepState());
 
-        auto fixedState = bunchState_m->fixedCartesianDomain();
+        std::optional<CartesianDomainUpdater::FixedDomain> fixedState;
         if (config_m.periodicBox > 0.0) {
-            if (fixedState.has_value()) {
-                throw OpalException(
-                        "CartesianPIC3DAlgorithm::solve",
-                        "PERIODICBOX cannot be combined with fixed Cartesian bounds set on the "
-                        "bunch.");
-            }
             // updateMeshGeometry() places the nodes half a cell inside the domain, so the period
             // N h is the requested box only with bounds half a cell inside its faces.
             std::array<double, 3> lower, upper;
@@ -282,27 +275,9 @@ namespace opalx::spacecharge {
                 lower[d] = -0.5 * config_m.periodicBox + 0.5 * h;
                 upper[d] = 0.5 * config_m.periodicBox - 0.5 * h;
             }
-            fixedState = BunchStateHandler::FixedCartesianDomainState{lower, upper};
+            fixedState = CartesianDomainUpdater::FixedDomain{lower, upper};
         }
         const bool fixedDomain = fixedState.has_value();
-        if (fixedDomain) {
-            if (config_m.backend != PoissonSolverType::Open && config_m.periodicBox <= 0.0) {
-                throw OpalException(
-                        "CartesianPIC3DAlgorithm::solve",
-                        "A fixed Cartesian domain currently requires the OPEN Poisson backend.");
-            }
-            if (config_m.dirichletPlane.enabled()) {
-                throw OpalException(
-                        "CartesianPIC3DAlgorithm::solve",
-                        "A fixed Cartesian domain does not support Dirichlet planes.");
-            }
-            if (config_m.repartitionFrequency != 0 && config_m.periodicBox <= 0.0) {
-                throw OpalException(
-                        "CartesianPIC3DAlgorithm::solve",
-                        "ORB redistribution must be disabled while fixed Cartesian bounds set on "
-                        "the bunch are active.");
-            }
-        }
         // Skip trivial self-fields before a collapsed domain can violate P3M's overlap cutoff.
         // Fixed bounds remain valid and must still be applied.
         const bool solves = fixedDomain || primary_m->getTotalNum() > 1;

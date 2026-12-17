@@ -186,8 +186,6 @@ namespace opalx::spacecharge {
             requested.timeStep = TimeStep;
             requested.request.emplace();
             EXPECT_THROW((void)solver.solve({activity_m, requested}), OpalException);
-            state_m->setFixedCartesianDomain({-1.0, -1.0, -1.0}, {1.0, 1.0, 1.0});
-            EXPECT_THROW((void)solver.solve(context()), OpalException);
         }
 
         TEST_F(FFT2D5AlgorithmTest, DepositsChargeTimesTimeStepPerCellVolumeInBothChargeModes) {

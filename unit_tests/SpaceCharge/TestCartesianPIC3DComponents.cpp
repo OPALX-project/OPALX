@@ -1,6 +1,6 @@
 /**
  * @file TestCartesianPIC3DComponents.cpp
- * @brief Tests of the CartesianPIC3D domain, its updater, and the fixed-domain mode.
+ * @brief Tests of the CartesianPIC3D domain and its updater.
  *
  * Covers:
  * - `CartesianDomain` changes its layout extents in place, so the mesh and layout objects that
@@ -10,9 +10,9 @@
  *   boundary on to the overlap layout.
  * - A mesh-tied P3M cutoff (`RCUT_CELLS`) follows the largest mesh spacing as the bunch grows and
  *   shrinks; reference-frame updates use the smallest spacing.
- * - A fixed Cartesian domain set through `BunchStateHandler` replaces the moving mesh bounds, and
- *   the mesh follows the bunch again once it is cleared, both in `CartesianDomainUpdater` and in
- *   a full `CartesianPIC3DAlgorithm` solve.
+ * - Fixed bounds passed to `CartesianDomainUpdater` replace the moving mesh bounds, and without
+ *   them the mesh follows the bunch again. A full `CartesianPIC3DAlgorithm` solve with
+ *   PERIODICBOX keeps the mesh at the box.
  *
  * All tests run on one rank with an 8^3 mesh.
  */
@@ -279,7 +279,7 @@ namespace opalx::spacecharge {
 
             const std::array<double, 3> fixedLower{-2.0, -3.0, -4.0};
             const std::array<double, 3> fixedUpper{2.0, 3.0, 4.0};
-            bunchState->setFixedCartesianDomain(fixedLower, fixedUpper);
+            const CartesianDomainUpdater::FixedDomain fixedDomain{fixedLower, fixedUpper};
             SpaceChargeStepState step;
             step.emissionActive  = true;
             step.emittedFraction = 0.01;
@@ -287,8 +287,7 @@ namespace opalx::spacecharge {
             SpaceChargeSolveContext context(activity, step);
 
             EXPECT_FALSE(updater.updateForSolve(
-                    DomainCoordinateFrame::Beam, context, {}, &*bunchState->fixedCartesianDomain(),
-                    workspace, *poisson));
+                    DomainCoordinateFrame::Beam, context, {}, &fixedDomain, workspace, *poisson));
             EXPECT_EQ(workspace.layoutExtents(), domainConfig.meshSize);
             EXPECT_EQ(domain.decomposition(), domainConfig.decomposition);
             for (unsigned dimension = 0; dimension < 3; ++dimension) {
@@ -296,7 +295,6 @@ namespace opalx::spacecharge {
                 EXPECT_DOUBLE_EQ(domain.upper()[dimension], fixedUpper[dimension]);
             }
 
-            bunchState->clearFixedCartesianDomain();
             EXPECT_FALSE(updater.updateForSolve(
                     DomainCoordinateFrame::Beam, context, {}, nullptr, workspace, *poisson));
             EXPECT_NE(domain.lower()[0], fixedLower[0]);
@@ -306,8 +304,8 @@ namespace opalx::spacecharge {
                     DomainCoordinateFrame::Reference, context, {}, nullptr, workspace, *poisson));
         }
 
-        TEST_F(CartesianPIC3DComponentsTest, CartesianAlgorithmRetainsAndClearsFixedMesh) {
-            auto domainConfig          = storage();
+        TEST_F(CartesianPIC3DComponentsTest, CartesianAlgorithmRetainsPeriodicBoxMesh) {
+            auto domainConfig          = storage(true);
             domainConfig.decomposition = {true, true, true};
             CartesianDomain<double, 3> domain(domainConfig);
             auto fieldStorage   = std::make_unique<CartesianPIC3DFieldStorage<double, 3>>(domain);
@@ -338,19 +336,21 @@ namespace opalx::spacecharge {
 
             std::vector<Container*> particleContainers{particles.get()};
             CartesianPIC3DConfig values;
-            values.backend                         = PoissonSolverType::Open;
+            values.backend                         = PoissonSolverType::PeriodicFFT;
+            values.periodicBox                     = 4.0;
             values.grid.meshSize                   = domainConfig.meshSize;
             values.grid.decomposition              = domainConfig.decomposition;
             values.grid.boundingBoxIncreasePercent = 10.0;
+            values.boundaryConditions.fill(FieldBoundaryCondition::Periodic);
             DataSink dataSink(
                     DataSinkOptions{}, {}, 1, OpalData::getInstance()->getInputBasename(),
                     OpalData::getInstance()->getInputFn());
             CartesianPIC3DAlgorithm algorithm(
                     values, particleContainers, std::move(fieldStorage), &dataSink, bunchState);
 
-            const std::array<double, 3> fixedLower{-1.0, -1.5, -2.0};
-            const std::array<double, 3> fixedUpper{1.0, 1.5, 2.0};
-            bunchState->setFixedCartesianDomain(fixedLower, fixedUpper);
+            // The PERIODICBOX bounds lie half a cell (0.25 m) inside the faces of the 4 m box.
+            const std::array<double, 3> fixedLower{-1.75, -1.75, -1.75};
+            const std::array<double, 3> fixedUpper{1.75, 1.75, 1.75};
             SpaceChargeStepState step;
             step.timeStep = 1.0e-12;
             const CoordinateSystemTrafo trackerToSolve(
@@ -371,13 +371,6 @@ namespace opalx::spacecharge {
                                 .meanR()[dimension],
                         originalMean[dimension], 1.0e-14);
             }
-
-            bunchState->clearFixedCartesianDomain();
-            SpaceChargeSolveContext followingContext(activity, step);
-            const SpaceChargeSolveResult followingResult = algorithm.solve(followingContext);
-            EXPECT_EQ(followingResult.backendSolves, 1u);
-            EXPECT_NE(fieldObserver->lower()[0], fixedLower[0]);
-            EXPECT_NE(fieldObserver->upper()[0], fixedUpper[0]);
         }
 
     }  // namespace

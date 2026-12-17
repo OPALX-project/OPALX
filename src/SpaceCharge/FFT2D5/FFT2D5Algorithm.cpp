@@ -222,10 +222,6 @@ namespace opalx::spacecharge {
             throw OpalException(
                     "FFT2D5Algorithm::solve", "The container activity set has the wrong size.");
         }
-        if (bunchState_m->fixedCartesianDomain().has_value()) {
-            throw OpalException(
-                    "FFT2D5Algorithm::solve", "FFT2D5 does not support a fixed Cartesian domain.");
-        }
         if (context.stepState().request.has_value()) {
             throw OpalException(
                     "FFT2D5Algorithm::solve",

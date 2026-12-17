@@ -321,12 +321,6 @@ namespace opalx::spacecharge {
                 box.periodicBox = 0.1;
                 EXPECT_EQ(Run(box).algorithm->solveFrame(), SolveFrame::PathLength);
             }
-
-            Run fixed(config());
-            fixed.state->setFixedCartesianDomain({-0.1, -0.1, -0.1}, {0.1, 0.1, 0.1});
-            EXPECT_EQ(fixed.algorithm->solveFrame(), SolveFrame::PathLength);
-            fixed.state->clearFixedCartesianDomain();
-            EXPECT_EQ(fixed.algorithm->solveFrame(), SolveFrame::Centroid);
         }
 
         TEST_F(CartesianPIC3DAlgorithmsTest, ShiftedGreenWorksWithEitherKernelWithoutBinning) {

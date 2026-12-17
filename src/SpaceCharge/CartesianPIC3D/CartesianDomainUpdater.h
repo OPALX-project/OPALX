@@ -6,12 +6,12 @@
 #ifndef OPALX_SPACE_CHARGE_CARTESIAN_DOMAIN_UPDATER_H
 #define OPALX_SPACE_CHARGE_CARTESIAN_DOMAIN_UPDATER_H
 
-#include "PartBunch/BunchStateHandler.h"
 #include "PartBunch/ParticleContainer.hpp"
 #include "SpaceCharge/CartesianPIC3D/CartesianPIC3DFieldStorage.h"
 #include "SpaceCharge/SpaceChargeConfig.h"
 #include "SpaceCharge/SpaceChargeSolveContext.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -62,7 +62,17 @@ namespace opalx::spacecharge {
         using ParticleContainer = ::ParticleContainer<double, 3>;
         using FieldStorage      = CartesianPIC3DFieldStorage<double, 3>;
         using Orb               = ippl::OrthogonalRecursiveBisection<Field<double, 3>, double>;
-        using FixedDomain       = BunchStateHandler::FixedCartesianDomainState;
+
+        /**
+         * @brief Mesh bounds that replace the particle bounds of a beam-frame update.
+         *
+         * Metres in the solve frame. The mesh keeps the configured extents and decomposition.
+         * CartesianPIC3DAlgorithm sets them for PERIODICBOX.
+         */
+        struct FixedDomain {
+            std::array<double, 3> lower;
+            std::array<double, 3> upper;
+        };
 
         CartesianDomainUpdater(
                 CartesianPIC3DConfig config, std::span<ParticleContainer* const> particles);

@@ -228,7 +228,7 @@ public:
      */
     void deleteInvalidParticles(bool activeOnly, Inform& m, const std::string& reason);
 
-    /// @brief The state all containers share: their frames and the fixed solver bounds.
+    /// @brief The handler of the containers' state slots: their frames and position units.
     std::shared_ptr<BunchStateHandler> getBunchStateHandler() { return bunchState_m; }
     std::shared_ptr<const BunchStateHandler> getBunchStateHandler() const { return bunchState_m; }
 
@@ -319,7 +319,7 @@ private:
     /// Per container: index of the container whose reference particle it uses.
     std::vector<size_t> pcRoot_m;
 
-    /// The state all containers share: their frames and the fixed solver bounds.
+    /// The handler of the containers' state slots: their frames and position units.
     std::shared_ptr<BunchStateHandler> bunchState_m;
 
     /// Mesh and field layout
