@@ -1,12 +1,12 @@
 //
 // Tests of the self-field request in a step of the integration schemes: the request of the
 // element near the source reaches the solve, the emission progress of that solve leaves out the
-// samplers of the witness containers, and after one Boris step of a CartesianPIC3D solve with
-// one energy bin the witnesses, also one born in the step, hold the field of a solve with the
-// mirror pass. A solver that solves only on request does nothing outside the element, and a step
-// inside that MINBINEMITTED skips leaves the witnesses without field. The element is a test-only
-// RequestingElement, placed away from the origin and rotated; the witnesses (container 1) are
-// born from an EMITTEDFROMFILE sampler.
+// samplers of the witness containers, and after one step of each scheme (BORIS, BORIS-PRESTEP,
+// RK4) of a CartesianPIC3D solve with one energy bin the witnesses, also one born in the step,
+// hold the field of a solve with the mirror pass. A solver that solves only on request does nothing
+// outside the element, and a step inside that MINBINEMITTED skips leaves the witnesses without
+// field. The element is a test-only RequestingElement, placed away from the origin and rotated; the
+// witnesses (container 1) are born from an EMITTEDFROMFILE sampler.
 //
 #include <gtest/gtest.h>
 
@@ -157,6 +157,18 @@ namespace {
             EXPECT_GT(std::sqrt(dot(newborn, newborn)), 0.0);
         }
 
+        /// One step of scheme @p name with the source away from the requesting element: one
+        /// backend solve and no field at the witnesses.
+        void expectNoWitnessFieldsAfterOneStepOutside(const std::string& name) {
+            placeRequester(2.0);
+            const auto solver = makeSolver();
+            EmittingSamplers samplers({{}, {witnessSampler()}});
+            integrator(name, *solver, samplers)->advance();
+            EXPECT_EQ(solver->backendSolveCount(), 1u);
+            ASSERT_EQ(fields(1).size(), witnesses_m.size() + 1);
+            expectNoField(1);
+        }
+
         /// Expect E = B = 0 at every particle of container @p container.
         void expectNoField(std::size_t container) const {
             for (const auto& [E, B] : fields(container)) {
@@ -297,14 +309,17 @@ namespace {
         expectWitnessFieldsAfterOneStepInside("BORIS-PRESTEP");
     }
 
+    // RK4 gathers the witness field after emit() and holds it over its four stages.
+    TEST_F(SelfFieldRequestStepTest, Rk4StepInsideGivesTheWitnessesTheField) {
+        expectWitnessFieldsAfterOneStepInside("RK4");
+    }
+
     TEST_F(SelfFieldRequestStepTest, StepOutsideSolvesOnceAndLeavesTheWitnessesAlone) {
-        placeRequester(2.0);
-        const auto solver = makeSolver();
-        EmittingSamplers samplers({{}, {witnessSampler()}});
-        integrator("BORIS", *solver, samplers)->advance();
-        EXPECT_EQ(solver->backendSolveCount(), 1u);
-        ASSERT_EQ(fields(1).size(), witnesses_m.size() + 1);
-        expectNoField(1);
+        expectNoWitnessFieldsAfterOneStepOutside("BORIS");
+    }
+
+    TEST_F(SelfFieldRequestStepTest, Rk4StepOutsideSolvesOnceAndLeavesTheWitnessesAlone) {
+        expectNoWitnessFieldsAfterOneStepOutside("RK4");
     }
 
     TEST_F(SelfFieldRequestStepTest, OnlyOnRequestSolvesNothingOutside) {

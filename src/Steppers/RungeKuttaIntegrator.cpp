@@ -40,6 +40,7 @@ void RungeKutta4::advance() {
     applySourcePlaneLoss();
     solveSelfFields();
     emit(EmissionStart::Birth);
+    gatherWitnessFields();
     holdSelfField();
     for (unsigned i = 0; i < numStages; ++i) {
         if (i > 0) restoreSelfField();

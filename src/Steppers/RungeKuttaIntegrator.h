@@ -19,10 +19,12 @@
  *
  * One step: applySourcePlaneLoss() and solveSelfFields() at the start positions, emit() at the
  * birth state, then the four stages of runge_kutta::rk4. The loss runs before the solve, so a
- * particle behind the source plane does not enter the self field of that step. Stage i adds the
- * element fields at its positions and at the time t + c_i dt to the held self field and advances
- * every particle over its own dt, so the scheme is of fourth order in the external fields and of
- * first order in the self-field term. After the last stage the elements with planes see the
+ * particle behind the source plane does not enter the self field of that step. The witness
+ * containers of a self-field request receive the field solved at the start of the step right
+ * after emit() (gatherWitnessFields()), and it is held over the stages like the self field. Stage i
+ * adds the element fields at its positions and at the time t + c_i dt to the held self field and
+ * advances every particle over its own dt, so the scheme is of fourth order in the external fields
+ * and of first order in the self-field term. After the last stage the elements with planes see the
  * straight line from each particle's start state to its end state (applyPlanes()). Spin is not
  * transported; validate() refuses a polarized beam.
  *
@@ -55,8 +57,9 @@ public:
     // The kernels of advance(), public only because CUDA requires the function that encloses a
     // device lambda to be public.
 
-    /// Copy E and B of the active containers, the self field after solveSelfFields() and
-    /// emit(), into the scratch, which is sized for the current local particle counts.
+    /// Copy E and B of the active containers, the self field after solveSelfFields(), emit()
+    /// and gatherWitnessFields(), into the scratch, which is sized for the current local particle
+    /// counts.
     void holdSelfField();
     /// Copy the held self field back into E and B, before the element fields of a stage.
     void restoreSelfField();
@@ -73,12 +76,13 @@ private:
      * @brief Per-particle data of one container for one step: the start state, the sum of
      *        b_i k_i and the held self field, indexed like the particles.
      *
-     * Plain views, not particle attributes: the three operations of the step that change the
-     * particle set, applySourcePlaneLoss() (deletes), solveSelfFields() (migrates, reorders) and
-     * emit() (creates), all run before holdSelfField() fills them, and they are read until
-     * applyPlanes() after the last stage. In between, OpalBeamline::applyExternalFields() changes
-     * frames in place and the element apply() overrides only add fields; losses are marked after
-     * the step. advanceStage() checks the particle count.
+     * Plain views, not particle attributes: the operations of the step that change the particle
+     * set, applySourcePlaneLoss() (deletes), solveSelfFields() (migrates, reorders), emit()
+     * (creates) and gatherWitnessFields() (migrates the witnesses), all run before
+     * holdSelfField() fills them, and they are read until applyPlanes() after the last stage. In
+     * between, OpalBeamline::applyExternalFields() changes frames in place and the element apply()
+     * overrides only add fields; losses are marked after the step. advanceStage() checks the
+     * particle count.
      */
     struct Scratch {
         Kokkos::View<Vector_t<double, 3>*> startR, startP, sumR, sumP, heldE, heldB;
