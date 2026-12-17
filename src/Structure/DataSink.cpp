@@ -24,6 +24,7 @@
 //
 #include "Structure/DataSink.h"
 
+#include "Structure/H5BeamBeamDiagnosticsWriter.h"
 #include "Structure/H5PartWrapper.h"
 #include "Structure/H5PartWrapperForPT.h"
 #include "Utilities/OpalException.h"
@@ -32,7 +33,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
+#include <sstream>
 
 extern Inform* gmsg;
 
@@ -40,6 +44,10 @@ namespace {
     /// Whether an output with frequency @p freq (0: never) is due at global step @p step: the
     /// last step of every cycle of @p freq steps.
     bool outputDue(int freq, long long step) { return freq > 0 && (step % freq) + 1 == freq; }
+
+    /// File and dataset tag of charge-density snapshots, as in the files of master's BEAMBEAM.
+    constexpr char chargeDensityTag[]   = "collwin_vis";
+    constexpr char chargeDensityStage[] = "normalized_primary_rho_before_solve";
 }  // namespace
 
 std::string DataSink::diagnosticStemForContainer(
@@ -54,7 +62,9 @@ DataSink::DataSink(
         const DataSinkOptions& options, const std::vector<H5PartWrapper*>& h5wrappers,
         size_t numParticleContainers, const std::string& outputBasename,
         const std::string& inputFileName, bool appendStatistics)
-    : options_m(options), StatMarkerTimer_m(IpplTimings::getTimer("Write Stat")) {
+    : options_m(options),
+      outputBasename_m(outputBasename),
+      StatMarkerTimer_m(IpplTimings::getTimer("Write Stat")) {
     for (size_t i = 0; i < numParticleContainers; ++i) {
         const std::string stem =
                 diagnosticStemForContainer(outputBasename, numParticleContainers, i);
@@ -295,4 +305,96 @@ void DataSink::dumpBinConfig(
       << endl;
 
     binConfigWriter_m->writeEntry(step, time, preMerge, binCounts, binWidths, xMin);
+}
+
+void DataSink::writeChargeDensity(const ChargeDensitySnapshot& snapshot, const Field_t<3>& rho) {
+    Inform m("DataSink::writeChargeDensity");
+    if (ippl::Comm->size() != 1) {
+        if (!warnedChargeDensityRanks_m) {
+            warnedChargeDensityRanks_m = true;
+            m << level1 << "Charge-density snapshots are written on one MPI rank only; the "
+              << "snapshot \"" << snapshot.label << "\" of step " << snapshot.step
+              << " is not written. Further occurrences are not reported." << endl;
+        }
+        return;
+    }
+
+    std::string fileName;
+    if (options_m.enableHDF5 && !options_m.asciiDump) {
+        H5BeamBeamDiagnosticsWriter::StepMetadata meta;
+        meta.globalStep      = snapshot.step;
+        meta.time            = snapshot.time;
+        meta.pathLengthS     = snapshot.pathLength;
+        meta.coordinateFrame = snapshot.frame;
+        meta.snapshotKind    = snapshot.label;
+        for (unsigned d = 0; d < 3; ++d) {
+            meta.shape[d]   = static_cast<h5_int64_t>(snapshot.shape[d]);
+            meta.origin[d]  = snapshot.origin[d];
+            meta.spacing[d] = snapshot.spacing[d];
+        }
+        meta.interactionPointLocalZ = snapshot.mirrorPlaneZ;
+        meta.particleTotalNum       = snapshot.particleCount;
+        meta.particleTotalCharge    = snapshot.particleCharge;
+        meta.fieldStage             = chargeDensityStage;
+        fileName                    = H5BeamBeamDiagnosticsWriter::makeOutputFileName(
+                outputBasename_m, "RHO", "scalar", chargeDensityTag);
+        H5BeamBeamDiagnosticsWriter::writeScalarQuantity(fileName, chargeDensityTag, meta, rho);
+    } else {
+        std::ostringstream name;
+        name << outputBasename_m << "-RHO_scalar-" << chargeDensityTag << '-' << std::setfill('0')
+             << std::setw(6) << snapshot.step << ".dat";
+        const std::filesystem::path path = std::filesystem::path("data") / name.str();
+        fileName                         = path.string();
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream output(path);
+        if (!output) {
+            throw OpalException(
+                    "DataSink::writeChargeDensity",
+                    "Cannot open the charge-density snapshot " + fileName + ".");
+        }
+
+        // One rank owns the whole mesh.
+        const auto host  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), rho.getView());
+        const auto owned = rho.getLayout().getLocalNDIndex();
+        const int halo   = rho.getNghost();
+        const auto& origin  = snapshot.origin;
+        const auto& spacing = snapshot.spacing;
+        output << std::setprecision(17) << "# RHO scalar data on grid\n"
+               << "# origin= " << origin << " h= " << spacing << " nghosts=" << halo << '\n';
+        std::ostringstream headers;
+        headers << std::setprecision(12) << "# coordinate_frame=" << snapshot.frame << '\n'
+                << "# global_step=" << snapshot.step << '\n'
+                << "# time=" << snapshot.time << '\n'
+                << "# path_length_s=" << snapshot.pathLength << '\n'
+                << "# snapshot_kind=" << snapshot.label << '\n'
+                << "# mesh_origin=" << origin << '\n'
+                << "# mesh_spacing=" << spacing << '\n'
+                << "# field_domain_rmin=" << snapshot.lower << '\n'
+                << "# field_domain_rmax=" << snapshot.upper << '\n'
+                << "# particle_total_num=" << snapshot.particleCount << '\n'
+                << "# particle_total_charge=" << snapshot.particleCharge << '\n';
+        if (snapshot.mirrorPlaneZ.has_value()) {
+            headers << "# interaction_point_local_z=" << *snapshot.mirrorPlaneZ << '\n';
+        }
+        output << headers.str() << "# field_stage=" << chargeDensityStage << '\n'
+               << "# i j k x[m] y[m] z[m] normalized_rho\n";
+        for (int i = 0; i < owned[0].length(); ++i) {
+            for (int j = 0; j < owned[1].length(); ++j) {
+                for (int k = 0; k < owned[2].length(); ++k) {
+                    output << i << ' ' << j << ' ' << k << ' '
+                           << origin[0] + (owned[0].first() + i) * spacing[0] << ' '
+                           << origin[1] + (owned[1].first() + j) * spacing[1] << ' '
+                           << origin[2] + (owned[2].first() + k) * spacing[2] << ' '
+                           << host(i + halo, j + halo, k + halo) << '\n';
+                }
+            }
+        }
+        if (!output) {
+            throw OpalException(
+                    "DataSink::writeChargeDensity",
+                    "Cannot write the charge-density snapshot " + fileName + ".");
+        }
+    }
+    m << level2 << "Wrote the charge-density snapshot \"" << snapshot.label << "\" of step "
+      << snapshot.step << " to " << fileName << "." << endl;
 }

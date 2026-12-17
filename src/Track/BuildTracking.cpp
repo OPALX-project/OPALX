@@ -168,6 +168,7 @@ namespace opalx::run {
             sinkOptions.rankDump           = options.rankDump;
             sinkOptions.ebDump             = options.ebDump;
             sinkOptions.rhoDump            = options.rhoDump;
+            sinkOptions.asciiDump          = options.asciidump;
             sinkOptions.beamHaloBoundary   = options.beamHaloBoundary;
 
             // One new .h5 file per beam.

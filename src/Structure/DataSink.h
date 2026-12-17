@@ -35,6 +35,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -58,6 +59,24 @@ public:
     /// Per container the external fields {B (T), E (V/m)} at its reference particle.
     /// The external field at the reference particle of each container.
     using ReferenceFields = std::vector<ReferenceField>;
+
+    /**
+     * @brief What a charge-density snapshot of a space-charge solve was taken at
+     *        (writeChargeDensity()). Positions are in the frame of the mesh [m].
+     */
+    struct ChargeDensitySnapshot {
+        std::string label;        ///< Event the snapshot belongs to.
+        long long step    = 0;    ///< Global tracking step.
+        double time       = 0.0;  ///< Time of the solve [s].
+        double pathLength = 0.0;  ///< Path length s of the source's reference particle [m].
+        std::string frame;        ///< Name of the frame of the mesh.
+        std::array<long long, 3> shape{0, 0, 0};  ///< Mesh points, without ghost cells.
+        Vector_t<double, 3> origin{0.0}, spacing{0.0};
+        Vector_t<double, 3> lower{0.0}, upper{0.0};  ///< Bounds of the mesh domain.
+        long long particleCount = 0;                 ///< Global number of source particles.
+        double particleCharge   = 0.0;               ///< Charge of the source [C].
+        std::optional<double> mirrorPlaneZ;          ///< z of the mirror plane, if any.
+    };
 
     /**
      * @param h5wrappers One H5 wrapper per particle container if @p options enable HDF5, none
@@ -166,6 +185,19 @@ public:
             long long step, double time, double zPlane, const FieldType& field,
             const std::string& solveTag);
 
+    /**
+     * @brief Write the charge density @p rho of a space-charge solve with @p snapshot.
+     *        Collective.
+     *
+     * @p rho is written as the solver normalized it (field_stage
+     * "normalized_primary_rho_before_solve"): the deposit of the source before the Poisson solve,
+     * not physical C/m^3. With HDF5 output and without ASCIIDUMP it becomes one step of
+     * data/<basename>-RHO_scalar-collwin_vis.h5 (H5BeamBeamDiagnosticsWriter), else the text
+     * file data/<basename>-RHO_scalar-collwin_vis-<step>.dat. Only a run on one MPI rank writes
+     * it; on more ranks the first call warns and no snapshot is written.
+     */
+    void writeChargeDensity(const ChargeDensitySnapshot& snapshot, const Field_t<3>& rho);
+
 private:
     DataSink(const DataSink& ds)         = delete;
     DataSink& operator=(const DataSink&) = delete;
@@ -186,6 +218,7 @@ private:
             const std::function<ReferenceFields()>& referenceFields, int reportedBinCount);
 
     DataSinkOptions options_m;
+    std::string outputBasename_m;
 
     std::vector<h5Writer_t> h5Writers_m;
     std::vector<statWriter_t> statWriters_m;
@@ -195,6 +228,9 @@ private:
 
     // Writer for dirichlet-plane diagnostics (rank 0 only).
     std::unique_ptr<DirichletPlaneWriter> dirichletPlaneWriter_m;
+
+    /// Set once writeChargeDensity() has warned that it writes on one MPI rank only.
+    bool warnedChargeDensityRanks_m = false;
 
     /// Timer to track statistics write time.
     IpplTimings::TimerRef StatMarkerTimer_m;

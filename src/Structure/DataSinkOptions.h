@@ -31,6 +31,8 @@ struct DataSinkOptions {
     bool rankDump          = false;  ///< H5 dataset "rank": the MPI rank of each particle.
     bool ebDump            = false;  ///< H5 datasets of the E and B fields at the particles.
     bool rhoDump           = false;  ///< H5 unit attribute of the charge density.
+    /// ASCIIDUMP: charge-density snapshots go to text files also with HDF5 output.
+    bool asciiDump = false;
     /// The stat column partsOutside counts particles beyond this many rms beam sizes; 0 skips it.
     double beamHaloBoundary = 0;
 };
