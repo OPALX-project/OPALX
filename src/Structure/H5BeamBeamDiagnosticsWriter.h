@@ -52,7 +52,8 @@ public:
     /**
      * @brief Metadata copied without frame conversion; coordinates below are in metres.
      *
-     * An empty optional member is not written: its step attribute is left out of the file.
+     * An empty interactionPointLocalZ is not written: its step attribute is left out of the
+     * file.
      */
     struct StepMetadata {
         /// Global tracking-step index (not the sequential HDF5 step index).
@@ -73,38 +74,13 @@ public:
         /// Producer-defined event label, e.g. before/after window enlargement.
         std::string snapshotKind = "active_beambeam";
 
-        /// Whether the collective interaction window is active at this event.
-        std::optional<bool> interactionWindowActive;
-        /// Interaction point in the reference path coordinate s [m].
-        std::optional<double> interactionPointS;
         /// Interaction point in the diagnostic mesh's local z coordinate [m].
         std::optional<double> interactionPointLocalZ;
-        /// Geometric element start/end in reference s [m], not the fixed solve window.
-        std::optional<std::array<double, 2>> beamBeamSRange;
 
         /// Global number of physical primary macroparticles (excluding mirror/witnesses).
         long long particleTotalNum = 0;
         /// Signed physical primary charge [C], excluding mirror/witnesses.
         double particleTotalCharge = 0.0;
-        /**
-         * @brief Bunch centroid in the diagnostic coordinate frame [m].
-         *
-         * For the current BeamBeam diagnostics this frame stores the longitudinal
-         * component as the physical laboratory/reference-coordinate @f$s@f$ of the
-         * bunch center. It must therefore not be shifted again by pathLengthS when
-         * producing particleMeanS.
-         */
-        std::optional<std::array<double, 3>> particleMeanR;
-        /**
-         * @brief Physical longitudinal bunch centroid @f$\langle s\rangle@f$ [m].
-         *
-         * This is a position, not an offset from the reference particle. Legacy
-         * diagnostics accidentally wrote @f$s_\mathrm{ref} + \langle r_z\rangle@f$
-         * even though @f$\langle r_z\rangle@f$ was already in the physical
-         * longitudinal coordinate. normalizeParticleMeanS() keeps writer output
-         * consistent with this definition.
-         */
-        std::optional<double> particleMeanS;
 
         /// Producer-defined normalization/solve-stage label for interpreting field values.
         std::string fieldStage = "";
@@ -119,22 +95,6 @@ public:
     /// Collectively close the file and discard pending data; idempotent after closing.
     /// @throws OpalException On a reported HDF5 close error.
     void close();
-
-    /**
-     * @brief Return the physical @f$\langle s\rangle@f$ that should be written.
-     *
-     * BeamBeam diagnostics historically had one producer that filled
-     * StepMetadata::particleMeanS as @f$s_\mathrm{ref} + \langle r_z\rangle@f$,
-     * while StepMetadata::particleMeanR[2] was already the physical longitudinal
-     * centroid. That makes the table appear to advance at roughly
-     * @f$2\beta c@f$. The writer fixes only that recognizable legacy value and
-     * otherwise preserves the caller-provided physical centroid.
-     * @param meta Producer metadata, including the reference path and bunch centroid; its
-     *        particleMeanS must be set.
-     * @return Corrected physical s [m], or the original value if no legacy match exists or
-     *         particleMeanR is not set.
-     */
-    static double normalizeParticleMeanS(const StepMetadata& meta);
 
     /**
      * @brief Form data/basename-what_type[-tag].h5 without opening it.

@@ -8,12 +8,9 @@
 
 #include "Utilities/OpalException.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <limits>
 #include <set>
 #include <utility>
 
@@ -229,30 +226,6 @@ void H5BeamBeamDiagnosticsWriter::close() {
     }
 }
 
-double H5BeamBeamDiagnosticsWriter::normalizeParticleMeanS(const StepMetadata& meta) {
-    const double particleMeanS = meta.particleMeanS.value();
-    if (!meta.particleMeanR.has_value()) {
-        return particleMeanS;
-    }
-    const double rzPhysicalS = (*meta.particleMeanR)[2];
-    const double legacyValue = meta.pathLengthS + rzPhysicalS;
-
-    if (!std::isfinite(particleMeanS) || !std::isfinite(meta.pathLengthS)
-        || !std::isfinite(rzPhysicalS)) {
-        return particleMeanS;
-    }
-
-    const double scale =
-            std::max({1.0, std::abs(particleMeanS), std::abs(legacyValue), std::abs(rzPhysicalS)});
-    const double tolerance = 64.0 * std::numeric_limits<double>::epsilon() * scale;
-
-    if (std::abs(particleMeanS - legacyValue) <= tolerance) {
-        return rzPhysicalS;
-    }
-
-    return particleMeanS;
-}
-
 std::string H5BeamBeamDiagnosticsWriter::makeOutputFileName(
         const std::string& basename, const std::string& what, const std::string& type,
         const std::string& tag) {
@@ -463,29 +436,11 @@ void H5BeamBeamDiagnosticsWriter::writeStepMetadata(h5_file_t file, const StepMe
     reportOnError(
             H5WriteStepAttribString(file, "snapshot_kind", meta.snapshotKind.c_str()),
             "snapshot_kind");
-    if (meta.interactionWindowActive.has_value()) {
-        const h5_int64_t active = *meta.interactionWindowActive ? 1 : 0;
-        reportOnError(
-                H5WriteStepAttribInt64(file, "interaction_window_active", &active, 1),
-                "interaction_window_active");
-    }
-    if (meta.interactionPointS.has_value()) {
-        reportOnError(
-                H5WriteStepAttribFloat64(file, "interaction_point_s", &*meta.interactionPointS, 1),
-                "interaction_point_s");
-    }
     if (meta.interactionPointLocalZ.has_value()) {
         reportOnError(
                 H5WriteStepAttribFloat64(
                         file, "interaction_point_local_z", &*meta.interactionPointLocalZ, 1),
                 "interaction_point_local_z");
-    }
-    if (meta.beamBeamSRange.has_value()) {
-        reportOnError(
-                H5WriteStepAttribFloat64(
-                        file, "ip_element_s_range", meta.beamBeamSRange->data(),
-                        meta.beamBeamSRange->size()),
-                "ip_element_s_range");
     }
     reportOnError(
             H5WriteStepAttribInt64(file, "particle_total_num", &particleTotalNum, 1),
@@ -493,19 +448,6 @@ void H5BeamBeamDiagnosticsWriter::writeStepMetadata(h5_file_t file, const StepMe
     reportOnError(
             H5WriteStepAttribFloat64(file, "particle_total_charge", &meta.particleTotalCharge, 1),
             "particle_total_charge");
-    if (meta.particleMeanR.has_value()) {
-        reportOnError(
-                H5WriteStepAttribFloat64(
-                        file, "particle_mean_r", meta.particleMeanR->data(),
-                        meta.particleMeanR->size()),
-                "particle_mean_r");
-    }
-    if (meta.particleMeanS.has_value()) {
-        const double particleMeanS = normalizeParticleMeanS(meta);
-        reportOnError(
-                H5WriteStepAttribFloat64(file, "particle_mean_s", &particleMeanS, 1),
-                "particle_mean_s");
-    }
     if (!meta.fieldStage.empty()) {
         reportOnError(
                 H5WriteStepAttribString(file, "field_stage", meta.fieldStage.c_str()),

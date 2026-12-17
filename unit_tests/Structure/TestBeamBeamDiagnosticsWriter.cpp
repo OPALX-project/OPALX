@@ -9,43 +9,11 @@
 #include "Structure/H5BeamBeamDiagnosticsWriter.h"
 #include "Utilities/OpalException.h"
 
-#include <array>
-#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <limits>
 #include <type_traits>
-
-TEST(BeamBeamDiagnosticsWriterTest, PreservesPhysicalParticleMeanS) {
-    H5BeamBeamDiagnosticsWriter::StepMetadata meta;
-    meta.pathLengthS   = 0.0128910489;
-    meta.particleMeanR = std::array<double, 3>{0.0, 0.0, 0.0133407366};
-    meta.particleMeanS = 0.0133407366;
-
-    EXPECT_DOUBLE_EQ(
-            H5BeamBeamDiagnosticsWriter::normalizeParticleMeanS(meta), *meta.particleMeanS);
-}
-
-TEST(BeamBeamDiagnosticsWriterTest, CorrectsLegacyDoubleCountedParticleMeanS) {
-    H5BeamBeamDiagnosticsWriter::StepMetadata meta;
-    meta.pathLengthS   = 0.0128910489;
-    meta.particleMeanR = std::array<double, 3>{0.0, 0.0, 0.0133407366};
-    meta.particleMeanS = meta.pathLengthS + (*meta.particleMeanR)[2];
-
-    EXPECT_DOUBLE_EQ(
-            H5BeamBeamDiagnosticsWriter::normalizeParticleMeanS(meta), (*meta.particleMeanR)[2]);
-}
-
-TEST(BeamBeamDiagnosticsWriterTest, PreservesNonFiniteDiagnosticsForCallerVisibility) {
-    H5BeamBeamDiagnosticsWriter::StepMetadata meta;
-    meta.pathLengthS   = 0.0128910489;
-    meta.particleMeanR = std::array<double, 3>{0.0, 0.0, 0.0133407366};
-    meta.particleMeanS = std::numeric_limits<double>::quiet_NaN();
-
-    EXPECT_TRUE(std::isnan(H5BeamBeamDiagnosticsWriter::normalizeParticleMeanS(meta)));
-}
 
 TEST(BeamBeamDiagnosticsWriterTest, BuildsOneFilePerDiagnosticQuantityName) {
     EXPECT_EQ(
@@ -346,7 +314,8 @@ namespace {
         }
     }
 
-    // An empty optional member of the metadata leaves its step attribute out of the file.
+    // An empty interactionPointLocalZ leaves its step attribute out of the file, and so does an
+    // empty field stage; the other metadata is always written.
     TEST_F(BeamBeamDiagnosticsIOTest, EmptyOptionalMetadataIsLeftOut) {
         using namespace opalx::spacecharge;
         CartesianDomain<double, 3> domain(config());
@@ -357,25 +326,27 @@ namespace {
         meta.interactionPointLocalZ = 0.25;
         const auto name             = (directory / "optional.h5").string();
         H5BeamBeamDiagnosticsWriter::writeScalarQuantity(name, "rho", meta, fields.chargeDensity());
+        meta.interactionPointLocalZ.reset();
+        H5BeamBeamDiagnosticsWriter::writeScalarQuantity(name, "rho", meta, fields.chargeDensity());
 
         auto props    = H5CreateFileProp();
         MPI_Comm comm = ippl::Comm->getCommunicator();
         EXPECT_EQ(H5SetPropFileMPIOCollective(props, &comm), H5_SUCCESS);
         auto file = H5OpenFile(name.c_str(), H5_O_RDONLY, props);
         EXPECT_EQ(H5CloseProp(props), H5_SUCCESS);
-        EXPECT_EQ(H5SetStep(file, 0), H5_SUCCESS);
-        for (const char* key :
-             {"global_step", "time", "path_length_s", "shape", "mesh_origin", "mesh_spacing",
-              "coordinate_frame", "snapshot_kind", "particle_total_num", "particle_total_charge",
-              "interaction_point_local_z"}) {
-            EXPECT_GT(H5HasStepAttrib(file, key), 0) << key;
-        }
-        for (const char* key :
-             {"interaction_window_active", "interaction_point_s", "ip_element_s_range",
-              "particle_mean_r", "particle_mean_s", "field_stage"}) {
-            EXPECT_EQ(H5HasStepAttrib(file, key), 0) << key;
+        for (int step = 0; step < 2; ++step) {
+            EXPECT_EQ(H5SetStep(file, step), H5_SUCCESS);
+            for (const char* key :
+                 {"global_step", "time", "path_length_s", "shape", "mesh_origin", "mesh_spacing",
+                  "coordinate_frame", "snapshot_kind", "particle_total_num",
+                  "particle_total_charge"}) {
+                EXPECT_GT(H5HasStepAttrib(file, key), 0) << key << step;
+            }
+            EXPECT_EQ(H5HasStepAttrib(file, "field_stage"), 0) << step;
+            EXPECT_EQ(H5HasStepAttrib(file, "interaction_point_local_z") > 0, step == 0) << step;
         }
         h5_float64_t localZ = 0.0;
+        EXPECT_EQ(H5SetStep(file, 0), H5_SUCCESS);
         EXPECT_EQ(H5ReadStepAttribFloat64(file, "interaction_point_local_z", &localZ), H5_SUCCESS);
         EXPECT_EQ(localZ, 0.25);
         EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
