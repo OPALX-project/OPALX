@@ -99,9 +99,20 @@ protected:
      *        dt (EmittingSamplers::emit()).
      *
      * A new particle carries no self field in its creation step: the scheme calls this after
-     * solveSelfFields(), and new particles start with zero E and B.
+     * solveSelfFields(), and new particles start with zero E and B. Witness particles get theirs
+     * from gatherWitnessFields() after this call.
      */
     void emit(EmissionStart start);
+
+    /**
+     * @brief Give the witness containers of this step's self-field request the field of this
+     *        step's solve (SpaceChargeSolver::gatherOntoWitnesses()). Collective.
+     *
+     * A scheme calls it after emit(), so a witness particle born in the step gets the field of
+     * the step. Without a solve with witnesses in this step it costs one check and changes
+     * nothing.
+     */
+    void gatherWitnessFields();
 
     /**
      * @brief Delete the particles moving backwards behind the source plane

@@ -79,6 +79,14 @@ void NumericalIntegrator::emit(EmissionStart start) {
     IpplTimings::stopTimer(emissionTimer_m);
 }
 
+void NumericalIntegrator::gatherWitnessFields() {
+    // Checked before the timer, whose start and stop may fence.
+    if (!context_m.spaceChargeSolver.witnessFieldsReady()) return;
+    IpplTimings::startTimer(spaceChargeTimer_m);
+    context_m.spaceChargeSolver.gatherOntoWitnesses(context_m.bunch);
+    IpplTimings::stopTimer(spaceChargeTimer_m);
+}
+
 void NumericalIntegrator::applySourcePlaneLoss() {
     IpplTimings::startTimer(externalFieldsTimer_m);
     const size_t nSourceMarked = context_m.beamline.markBackwardParticlesAtSourcePlane(

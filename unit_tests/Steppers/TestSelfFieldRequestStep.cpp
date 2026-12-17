@@ -1,9 +1,10 @@
 //
 // Tests of the self-field request in a step of the integration schemes: the request of the
-// element near the source reaches the solve, and the emission progress of that solve leaves out
-// the samplers of the witness containers. The element is a test-only RequestingElement, placed
-// away from the origin and rotated; the witnesses (container 1) are born from an EMITTEDFROMFILE
-// sampler.
+// element near the source reaches the solve, the emission progress of that solve leaves out the
+// samplers of the witness containers, and after one Boris step of a CartesianPIC3D solve with
+// one energy bin the witnesses, also one born in the step, hold the field of a solve with the
+// mirror pass. The element is a test-only RequestingElement, placed away from the origin and
+// rotated; the witnesses (container 1) are born from an EMITTEDFROMFILE sampler.
 //
 #include <gtest/gtest.h>
 
@@ -20,10 +21,13 @@
 #include "Elements/OpalBeamline.h"
 #include "PartBunch/PartBunch.h"
 #include "SpaceCharge/SpaceChargeAlgorithm.h"
+#include "SpaceCharge/SpaceChargeFactory.h"
 #include "SpaceCharge/SpaceChargeSolver.h"
 #include "Steppers/NumericalIntegrator.h"
 #include "Structure/Beam.h"
+#include "Structure/DataSink.h"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <fstream>
@@ -72,7 +76,7 @@ namespace {
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             bunch_m         = std::make_unique<PartBunch_t>(
                     std::vector(2, opalx::test::bunchBeam(*beam, 64, 1e-13, 0.938)),
-                    CartesianDomainConfig3D{});
+                    makeCartesianDomainConfig(SpaceChargeConfig(solverConfig())));
             // The source: 27 particles on a grid of 2 mm x 2 mm x 4 mm around the origin.
             std::vector<Vector> source;
             for (int i = -1; i <= 1; ++i)
@@ -84,6 +88,78 @@ namespace {
             bunch_m->resetPcActive();
             bunch_m->setTimeStep(dt_m);
             bunch_m->setT(-1e-12);
+            sink_m = std::make_unique<DataSink>(
+                    DataSinkOptions{}, std::vector<H5PartWrapper*>{}, 2,
+                    (directory_m.path() / "sink").string(), "test.in");
+        }
+
+        /// CartesianPIC3D with the OPEN backend and one energy bin, which a mirror needs.
+        static CartesianPIC3DConfig solverConfig() {
+            CartesianPIC3DConfig config;
+            config.backend                      = PoissonSolverType::Open;
+            config.binning                      = BinningConfig{};
+            config.binning->maximumBins         = 1;
+            config.binning->adaptive            = false;
+            config.binning->tablePrintFrequency = 0;
+            return config;
+        }
+
+        std::unique_ptr<SpaceChargeSolver> makeSolver() {
+            return makeSpaceChargeSolver(solverConfig(), *bunch_m, sink_m.get());
+        }
+
+        /// E and B of every particle of container @p container.
+        std::vector<std::array<Vector, 2>> fields(std::size_t container) const {
+            const auto& pc = *bunch_m->getParticleContainer(container);
+            auto E = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.E.getView());
+            auto B = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.B.getView());
+            std::vector<std::array<Vector, 2>> result(pc.getLocalNum());
+            for (std::size_t i = 0; i < result.size(); ++i)
+                result[i] = {E(i), B(i)};
+            return result;
+        }
+
+        /// The index of the witness born at the lab point of witnessSampler(); -1 if none.
+        int newbornWitness() const {
+            const auto& pc = *bunch_m->getParticleContainer(1);
+            auto R = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.R.getView());
+            for (std::size_t i = 0; i < pc.getLocalNum(); ++i) {
+                if (std::abs(R(i)(0) - 3e-4) < 1e-9 && std::abs(R(i)(1) + 2e-4) < 1e-9)
+                    return static_cast<int>(i);
+            }
+            return -1;
+        }
+
+        /**
+         * @brief One step of scheme @p name with the source inside the requesting element: two
+         *        backend solves for the one bin, the primary and the mirror, and a field at
+         *        every witness, also at the one born in the step.
+         */
+        void expectWitnessFieldsAfterOneStepInside(const std::string& name) {
+            placeRequester(-0.1);
+            const auto solver = makeSolver();
+            EmittingSamplers samplers({{}, {witnessSampler()}});
+            integrator(name, *solver, samplers)->advance();
+
+            EXPECT_EQ(solver->reportedBinCount(), 1);
+            EXPECT_EQ(solver->backendSolveCount(), 2u);
+            const auto witness = fields(1);
+            ASSERT_EQ(witness.size(), witnesses_m.size() + 1);
+            ASSERT_GE(newbornWitness(), 0);
+            for (const auto& field : witness)
+                EXPECT_GT(std::sqrt(dot(field[0], field[0])), 0.0);
+            const Vector& newborn = witness[newbornWitness()][0];
+            EXPECT_GT(std::sqrt(dot(newborn, newborn)), 0.0);
+        }
+
+        /// Expect E = B = 0 at every particle of container @p container.
+        void expectNoField(std::size_t container) const {
+            for (const auto& [E, B] : fields(container)) {
+                for (unsigned d = 0; d < 3; ++d) {
+                    EXPECT_EQ(E(d), 0.0);
+                    EXPECT_EQ(B(d), 0.0);
+                }
+            }
         }
 
         /// Append particles at @p positions with momentum (0, 0, 0.5) to container @p container.
@@ -157,6 +233,7 @@ namespace {
                 Vector(2e-4, -3e-4, 5e-4), Vector(-5e-4, 4e-4, -1e-3), Vector(0.0, 0.0, 1.5e-3)};
         opalx::test::TemporaryDirectory directory_m;
         std::unique_ptr<PartBunch_t> bunch_m;
+        std::unique_ptr<DataSink> sink_m;
         OpalBeamline beamline_m;
     };
 
@@ -205,5 +282,23 @@ namespace {
         // Every sampler counts, as without any requesting element.
         EXPECT_TRUE(observer.states.front().emissionActive);
         EXPECT_EQ(observer.states.front().emittedFraction, 0.0);
+    }
+
+    TEST_F(SelfFieldRequestStepTest, BorisStepInsideGivesTheWitnessesTheField) {
+        expectWitnessFieldsAfterOneStepInside("BORIS");
+    }
+
+    TEST_F(SelfFieldRequestStepTest, BorisPrestepStepInsideGivesTheWitnessesTheField) {
+        expectWitnessFieldsAfterOneStepInside("BORIS-PRESTEP");
+    }
+
+    TEST_F(SelfFieldRequestStepTest, StepOutsideSolvesOnceAndLeavesTheWitnessesAlone) {
+        placeRequester(2.0);
+        const auto solver = makeSolver();
+        EmittingSamplers samplers({{}, {witnessSampler()}});
+        integrator("BORIS", *solver, samplers)->advance();
+        EXPECT_EQ(solver->backendSolveCount(), 1u);
+        ASSERT_EQ(fields(1).size(), witnesses_m.size() + 1);
+        expectNoField(1);
     }
 }  // namespace

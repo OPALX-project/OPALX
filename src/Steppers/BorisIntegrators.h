@@ -15,7 +15,9 @@
  *        default scheme, "BORIS".
  *
  * Both Boris schemes emit between the half drifts, so a new particle gets the external fields,
- * the kick and the second half drift over its fractional dt; it starts half drifted.
+ * the kick and the second half drift over its fractional dt; it starts half drifted. Right after
+ * emission the witness containers of a self-field request receive the field of the step's solve
+ * (gatherWitnessFields()), the particles born in the step included.
  *
  * Both let the elements with planes act on the first half drift after the external fields are
  * added, just before the kick, and on the second after it. At both, E and B hold the fields at
@@ -30,6 +32,7 @@ public:
         halfDrift();
         solveSelfFields();
         emit(EmissionStart::HalfDrifted);
+        gatherWitnessFields();
         applySourcePlaneLoss();
         addExternalFields();
         applyPlanes(0.5, 0.5);
@@ -42,6 +45,9 @@ public:
 /**
  * @brief The self field is solved at @f$R_n@f$ and carried by the particles through the first
  *        half drift; first order in the self-field term. Scheme "BORIS-PRESTEP".
+ *
+ * Witnesses of a self-field request receive the field solved at @f$R_n@f$ at their positions
+ * after the first half drift.
  */
 class BorisPrestep final : public NumericalIntegrator {
 public:
@@ -51,6 +57,7 @@ public:
         solveSelfFields();
         halfDrift();
         emit(EmissionStart::HalfDrifted);
+        gatherWitnessFields();
         applySourcePlaneLoss();
         addExternalFields();
         applyPlanes(0.5, 0.5);

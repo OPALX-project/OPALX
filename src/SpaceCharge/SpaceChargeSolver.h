@@ -91,6 +91,9 @@ namespace opalx::spacecharge {
          */
         void gatherOntoWitnesses(const PartBunch_t& bunch);
 
+        /// Whether gatherOntoWitnesses() would act now.
+        [[nodiscard]] bool witnessFieldsReady() const { return witnessFieldsReady_m; }
+
         [[nodiscard]] SolveFrame solveFrame() const { return algorithm_m->solveFrame(); }
 
         [[nodiscard]] int reportedBinCount() const { return reportedBinCount_m; }
