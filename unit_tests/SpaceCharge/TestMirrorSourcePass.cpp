@@ -131,7 +131,7 @@ namespace opalx::spacecharge {
             magnetic = Vector(-velocityOverC2 * electric[1], velocityOverC2 * electric[0], 0.0);
         }
 
-        /// Closed form of the field of a spherical Gaussian (master's BeamBeam reference).
+        /// Closed form of the field of a spherical Gaussian charge.
         Vector sphericalGaussianField(const Vector& offset, double sigma, double charge) {
             const double radius = std::sqrt(offset.dot(offset));
             const double u      = radius / (std::sqrt(2.0) * sigma);
