@@ -64,30 +64,29 @@ namespace opalx::spacecharge {
             return;
         }
 
-        if (policy.sourceRule != FieldSourceRule::ShiftedGreenImageZ) {
+        if (policy.sourceRule != FieldSourceRule::MirroredZ) {
             throw OpalException(
                     "RelativisticFieldComposer::accumulate", "Unknown backend-field source rule.");
         }
 
-        VectorField& mirroredField             = fieldStorage.mirrorScratchFor(sourceField);
+        VectorField& mirroredField                    = fieldStorage.mirrorScratchFor(sourceField);
         static IpplTimings::TimerRef mirrorFieldTimer = IpplTimings::getTimer("mirrorField");
         IpplTimings::startTimer(mirrorFieldTimer);
         opalx::detail::mirrorField(sourceField, mirroredField, 2);
         IpplTimings::stopTimer(mirrorFieldTimer);
 
+        // A reflection in z keeps the transverse field of a charge and reverses its longitudinal
+        // field; the charge sign of the mirrored source multiplies all three.
         const ReadOnlyFieldView mirroredView = mirroredField.getView();
-        const int flipAxis                   = 2;
-        const int flipAxisValue              = flipAxis;
+        const double transverseSign          = policy.mirrorChargeSign;
+        const double longitudinalSign        = -policy.mirrorChargeSign;
         ippl::parallel_for(
-                "RelativisticFieldComposer::accumulateShiftedGreenImageZ",
-                sourceField.getFieldRangePolicy(),
+                "RelativisticFieldComposer::accumulateMirroredZ", sourceField.getFieldRangePolicy(),
                 KOKKOS_LAMBDA(const ippl::RangePolicy<3>::index_array_type& idx) {
                     Vector electricPrime = mirroredView(idx[0], idx[1], idx[2]);
-                    for (unsigned dimension = 0; dimension < 3; ++dimension) {
-                        if (static_cast<int>(dimension) != flipAxisValue) {
-                            electricPrime[dimension] = -electricPrime[dimension];
-                        }
-                    }
+                    electricPrime[0] *= transverseSign;
+                    electricPrime[1] *= transverseSign;
+                    electricPrime[2] *= longitudinalSign;
 
                     Vector electricLab;
                     Vector magneticLab;

@@ -123,7 +123,7 @@ namespace opalx::spacecharge {
             case PassKind::ShiftedImage:
                 return {.shiftedGreen = true,
                         .magneticSign = -1.0,
-                        .sourceRule   = FieldSourceRule::ShiftedGreenImageZ,
+                        .sourceRule   = FieldSourceRule::MirroredZ,
                         .label        = "shifted-green"};
         }
         throw OpalException("CartesianPIC3DAlgorithm::passProperties", "Unknown solve pass.");

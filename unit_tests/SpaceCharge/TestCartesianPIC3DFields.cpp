@@ -7,7 +7,8 @@
  * - `ParticleMeshFieldTransfer`: depositing a bunch together with its image charges restores R,
  *   dt, and Q afterwards, and gathering a uniform mesh field returns it unchanged.
  * - `RelativisticFieldComposer`: at gamma = 1 a direct source passes through unchanged with
- *   B = 0, and the shifted-Green source is mirrored in z with the image signs.
+ *   B = 0, and a mirrored source is reflected in z with the component signs of an opposite
+ *   (cathode image) and of an equal charge.
  * - `P3MShortRangeInteraction`: the lab-frame pair field is finite and nonzero. The moving-source
  *   field of each pair matches the erfc pair field evaluated in the source rest frame and
  *   Lorentz-transformed to E and B, with each source's own momentum and per-particle charges. A
@@ -164,17 +165,33 @@ namespace opalx::spacecharge {
                 EXPECT_DOUBLE_EQ(directMagnetic(ghost, ghost, ghost)[dimension], 0.0);
             }
 
-            composer.clearAccumulation(fields);
-            policy.sourceRule = FieldSourceRule::ShiftedGreenImageZ;
-            composer.accumulate(fields, policy);
-            Kokkos::fence();
-            const auto mirrored = Kokkos::create_mirror_view_and_copy(
-                    Kokkos::HostSpace(), fields.accumulatedElectricField().getView());
-            const std::size_t mirroredK =
-                    static_cast<std::size_t>(ghost) + fields.layoutExtents()[2] - 1;
-            EXPECT_DOUBLE_EQ(mirrored(ghost, ghost, ghost)[0], -source(ghost, ghost, mirroredK)[0]);
-            EXPECT_DOUBLE_EQ(mirrored(ghost, ghost, ghost)[1], -source(ghost, ghost, mirroredK)[1]);
-            EXPECT_DOUBLE_EQ(mirrored(ghost, ghost, ghost)[2], source(ghost, ghost, mirroredK)[2]);
+            // The default charge sign is the cathode image's; +1 is a mirror of the same charge.
+            EXPECT_EQ(policy.mirrorChargeSign, -1.0);
+            policy.sourceRule       = FieldSourceRule::MirroredZ;
+            const std::size_t first = static_cast<std::size_t>(ghost);
+            const auto extents      = fields.layoutExtents();
+            for (const double chargeSign : {-1.0, 1.0}) {
+                SCOPED_TRACE(chargeSign);
+                policy.mirrorChargeSign = chargeSign;
+                composer.clearAccumulation(fields);
+                composer.accumulate(fields, policy);
+                Kokkos::fence();
+                const auto mirrored = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), fields.accumulatedElectricField().getView());
+                for (std::size_t i = first; i < first + extents[0]; ++i) {
+                    for (std::size_t j = first; j < first + extents[1]; ++j) {
+                        for (std::size_t k = first; k < first + extents[2]; ++k) {
+                            const std::size_t mirroredK = 2 * first + extents[2] - 1 - k;
+                            EXPECT_DOUBLE_EQ(
+                                    mirrored(i, j, k)[0], chargeSign * source(i, j, mirroredK)[0]);
+                            EXPECT_DOUBLE_EQ(
+                                    mirrored(i, j, k)[1], chargeSign * source(i, j, mirroredK)[1]);
+                            EXPECT_DOUBLE_EQ(
+                                    mirrored(i, j, k)[2], -chargeSign * source(i, j, mirroredK)[2]);
+                        }
+                    }
+                }
+            }
         }
 
         TEST_F(CartesianPIC3DFieldsTest, P3MShortRangeProducesFinitePairField) {

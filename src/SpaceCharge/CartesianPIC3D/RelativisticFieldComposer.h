@@ -15,8 +15,14 @@
 
 namespace opalx::spacecharge {
 
-    /** @brief Selects how backend electric-field samples enter field composition. */
-    enum class FieldSourceRule : std::uint8_t { Direct, ShiftedGreenImageZ };
+    /**
+     * @brief Selects how backend electric-field samples enter field composition.
+     *
+     * MirroredZ reflects the field of a shifted-Green solve about the mesh centre in z. That
+     * turns the shifted source into its mirror image about a plane: a cathode image or the mirror
+     * source of a SelfFieldRequest.
+     */
+    enum class FieldSourceRule : std::uint8_t { Direct, MirroredZ };
 
     /**
      * @brief Lorentz-conversion settings for one backend-field contribution.
@@ -29,6 +35,10 @@ namespace opalx::spacecharge {
         double gamma               = 1.0;
         double magneticSign        = 1.0;
         FieldSourceRule sourceRule = FieldSourceRule::Direct;
+        /// Charge of the MirroredZ source relative to the deposited charge: -1 for a cathode
+        /// image, +1 for a same-charge mirror. The reflected field enters as
+        /// mirrorChargeSign * (+Ex, +Ey, -Ez).
+        double mirrorChargeSign = -1.0;
     };
 
     static_assert(std::is_trivially_copyable_v<FieldCompositionPolicy>);
@@ -85,8 +95,8 @@ namespace opalx::spacecharge {
         /**
          * @brief Lorentz-convert and add one backend electric-field contribution.
          *
-         * ShiftedGreenImageZ mirrors the field in z and applies image-field component signs first.
-         * Contributions are added in call order.
+         * MirroredZ reflects the field in z and applies the component signs of
+         * FieldCompositionPolicy::mirrorChargeSign first. Contributions are added in call order.
          * @note Enqueues work on the default execution instance; synchronize before host access
          * or consumption on another execution instance.
          */

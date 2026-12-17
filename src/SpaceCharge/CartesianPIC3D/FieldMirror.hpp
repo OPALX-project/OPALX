@@ -11,9 +11,10 @@
 // host-staging fallback.
 //
 // Intended use: after a shifted-Green's-function Poisson solve, mirror the
-// resulting potential / E-field across the cathode plane to obtain the image
-// contribution. Sign handling for the vector components is left to the caller
-// (RelativisticFieldComposer flips the perpendicular E components after the spatial reflection).
+// resulting potential / E-field to obtain the contribution of the source
+// mirrored about a plane (a cathode image or a mirror source). Sign handling
+// for the vector components is left to the caller (RelativisticFieldComposer
+// applies the component signs of the mirrored charge after the reflection).
 //
 #ifndef OPALX_FIELD_MIRROR_HPP
 #define OPALX_FIELD_MIRROR_HPP
