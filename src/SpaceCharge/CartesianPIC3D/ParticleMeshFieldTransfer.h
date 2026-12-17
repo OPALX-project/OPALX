@@ -10,6 +10,7 @@
 #include "SpaceCharge/CartesianPIC3D/CartesianPIC3DFieldStorage.h"
 
 #include <cstddef>
+#include <cstdint>
 
 namespace opalx::spacecharge {
 
@@ -17,7 +18,8 @@ namespace opalx::spacecharge {
      * @brief Performs IPPL CIC scatter and gather operations without retaining views.
      *
      * Deposition temporarily uses @c dt as the charge weight. Image deposition also reflects @c R
-     * and negates @c Q. These particle attributes are restored on success.
+     * and negates @c Q, and a selected gather moves @c R of the unselected particles. These
+     * particle attributes are restored on success.
      * Use the default execution instance for selections. Synchronize before host access or
      * consumption on another execution instance.
      */
@@ -34,6 +36,8 @@ namespace opalx::spacecharge {
         using RangePolicy       = Kokkos::RangePolicy<ExecutionSpace>;
         using Hash              = ippl::detail::hash_type<MemorySpace>;
         using size_type         = std::size_t;
+        using Vector            = ippl::Vector<double, 3>;
+        using Mask              = Kokkos::View<const std::uint8_t*>;
 
         /** @brief Charge source deposited in one ordered PIC pass. */
         enum class DepositKind { Primary, Image, PrimaryAndImage };
@@ -111,7 +115,39 @@ namespace opalx::spacecharge {
                 VectorAttribute& destination, VectorField& source,
                 const PositionAttribute& positions, GatherMode mode) const;
 
+        /**
+         * @brief Replace E (and B) of the particles @p selected marks with the gathered
+         *        @p electricSource (and @p magneticSource); set E and B of the others to zero.
+         *
+         * IPPL's gather reads the mesh around every local particle and takes no selection, so
+         * the unselected particles are moved to a mesh node of this rank's field domain for the
+         * gather and put back afterwards. The selected particles must lie inside the box of the
+         * mesh nodes and on the rank whose region holds them: migrate first, and do not migrate
+         * between that and this call.
+         * @param selected 1 for each local particle that receives the field, 0 otherwise.
+         * @param magneticSource Null: B of every particle is set to zero.
+         */
+        void gatherOntoSelected(
+                ParticleContainer& particles, VectorField& electricSource,
+                VectorField* magneticSource, Mask selected) const;
+
         // CUDA builds require enclosing functions that launch device lambdas to be public.
+
+        /**
+         * @brief Move the positions @p selected leaves out to @p parking, keeping their old
+         *        values in @p saved.
+         */
+        void parkUnselected(
+                PositionAttribute& positions, Kokkos::View<Vector*> saved, Mask selected,
+                const Vector& parking) const;
+
+        /**
+         * @brief Put the parked positions back from @p saved and zero E and B of those
+         *        particles; with @p zeroMagnetic, zero B of every particle.
+         */
+        void restoreUnselected(
+                ParticleContainer& particles, Kokkos::View<const Vector*> saved, Mask selected,
+                bool zeroMagnetic) const;
 
         /** @brief Deposit the current signed charge for one selection via @c dt*Q. */
         void scatterScaledTimeStep(

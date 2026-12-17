@@ -54,6 +54,71 @@ namespace opalx::spacecharge {
         gather(destination, source, positions, addToDestination);
     }
 
+    void ParticleMeshFieldTransfer::gatherOntoSelected(
+            ParticleContainer& particles, VectorField& electricSource, VectorField* magneticSource,
+            Mask selected) const {
+        const size_type count = particles.getLocalNum();
+        if (selected.extent(0) != count) {
+            throw OpalException(
+                    "ParticleMeshFieldTransfer::gatherOntoSelected",
+                    "The selection does not match the local particle count.");
+        }
+        // The first node this rank owns: the gather stencil around it stays inside the local
+        // field storage with its ghost layer.
+        const auto& mesh            = electricSource.get_mesh();
+        const auto& origin          = mesh.getOrigin();
+        const auto& spacing         = mesh.getMeshSpacing();
+        const ippl::NDIndex<3>& own = electricSource.getLayout().getLocalNDIndex();
+        Vector parking;
+        for (unsigned d = 0; d < 3; ++d) {
+            parking[d] = origin[d] + (static_cast<double>(own[d].first()) + 0.5) * spacing[d];
+        }
+
+        const Kokkos::View<Vector*> saved(
+                Kokkos::view_alloc(
+                        Kokkos::WithoutInitializing, "ParticleMeshFieldTransfer::parkedPositions"),
+                count);
+        parkUnselected(particles.R, saved, selected, parking);
+        gatherVector(particles.E, electricSource, particles.R, GatherMode::Replace);
+        if (magneticSource != nullptr) {
+            gatherVector(particles.B, *magneticSource, particles.R, GatherMode::Replace);
+        }
+        restoreUnselected(particles, saved, selected, magneticSource == nullptr);
+    }
+
+    void ParticleMeshFieldTransfer::parkUnselected(
+            PositionAttribute& positions, Kokkos::View<Vector*> saved, Mask selected,
+            const Vector& parking) const {
+        const auto positionView = positions.getView();
+        Kokkos::parallel_for(
+                "ParticleMeshFieldTransfer::parkUnselected", RangePolicy(0, saved.extent(0)),
+                KOKKOS_LAMBDA(const size_type i) {
+                    if (selected(i) == 0) {
+                        saved(i)        = positionView(i);
+                        positionView(i) = parking;
+                    }
+                });
+    }
+
+    void ParticleMeshFieldTransfer::restoreUnselected(
+            ParticleContainer& particles, Kokkos::View<const Vector*> saved, Mask selected,
+            bool zeroMagnetic) const {
+        const auto positionView = particles.R.getView();
+        const auto electricView = particles.E.getView();
+        const auto magneticView = particles.B.getView();
+        Kokkos::parallel_for(
+                "ParticleMeshFieldTransfer::restoreUnselected", RangePolicy(0, saved.extent(0)),
+                KOKKOS_LAMBDA(const size_type i) {
+                    if (selected(i) == 0) {
+                        positionView(i) = saved(i);
+                        electricView(i) = Vector(0.0);
+                        magneticView(i) = Vector(0.0);
+                    } else if (zeroMagnetic) {
+                        magneticView(i) = Vector(0.0);
+                    }
+                });
+    }
+
     void ParticleMeshFieldTransfer::scatterScaledTimeStep(
             ParticleContainer& particles, PositionAttribute& positions, ScalarField& rho,
             const Selection& selection) const {

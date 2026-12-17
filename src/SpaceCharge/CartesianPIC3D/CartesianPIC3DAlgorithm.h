@@ -44,6 +44,8 @@ namespace opalx::spacecharge {
      * A SelfFieldRequest of the step may add the mirror of the primary about a plane as a second
      * shifted-Green solve per energy bin (binned solves with a shifted-Green backend only, and
      * not together with an active Dirichlet plane), and may leave the primary's E and B zero.
+     * It may also name witness containers: the mesh then covers their particles inside the
+     * witness region as well, and gatherOntoWitnesses() hands them the field of the solve later.
      *
      * Particle containers, the data sink, and bunch state are borrowed. Field storage, the Poisson
      * solver, and orchestration helpers are owned.
@@ -65,6 +67,20 @@ namespace opalx::spacecharge {
         [[nodiscard]] SpaceChargeSolveResult solve(const SpaceChargeSolveContext& context) override;
 
         [[nodiscard]] SolveFrame solveFrame() const override;
+
+        /**
+         * @brief Replace E and B of the active witnesses of the last solve with its field.
+         *
+         * Each witness container enters the solve frame of that solve (through the lab, so its
+         * own reference frame may differ from the primary's), migrates to the field layout with
+         * the mesh of that solve, gathers the composed field (all passes and bins), and returns
+         * to its reference frame with E and B rotated back. Particles outside the box of the
+         * mesh nodes or outside the witness region get E = B = 0; nothing is solved again.
+         * Afterwards the mesh is the one solve() left, and the witnesses are migrated to it.
+         * Collective.
+         * @throws OpalException if the last solve() did not return witnessFieldsReady.
+         */
+        void gatherOntoWitnesses(std::span<const std::uint8_t> trackingActive) override;
 
     private:
         enum class PassKind { Primary, PrimaryAndImage, Image, ShiftedImage, Mirror };
@@ -95,6 +111,19 @@ namespace opalx::spacecharge {
             const char* label                = "primary";
         };
 
+        /// What gatherOntoWitnesses() needs from the solve that prepared witness fields.
+        struct WitnessGather {
+            std::vector<std::size_t> witnesses;
+            std::optional<OrientedBox> region;
+            CoordinateSystemTrafo labToSolve;  ///< Lab into the solve frame of that solve.
+            /// Solve frame into the lab, composed from the stored inverses, not inverted again.
+            CoordinateSystemTrafo solveToLab;
+            FieldStorage::Vector lower{0.0}, upper{0.0}, spacing{0.0}, origin{0.0};
+            FieldStorage::Extents extents{};
+            /// The field is in the accumulated E and B; otherwise in the backend E, with B = 0.
+            bool composed = true;
+        };
+
         struct BinStatsRow final {
             long long binNumber;
             unsigned long long particleCount;
@@ -116,9 +145,13 @@ namespace opalx::spacecharge {
                 const ippl::Vector<double, 3>& pointLab, const ParticleFrame& solveFrame) const;
         [[nodiscard]] static PassProperties passProperties(
                 PassKind pass, const SolvePlan& plan, bool binned);
-        void solveInBeamFrame(
+        /// @return Whether the backend solved, so that the field storage holds this step's field.
+        [[nodiscard]] bool solveInBeamFrame(
                 const SpaceChargeSolveContext& context, const SolvePlan& plan,
                 SpaceChargeSolveResult& result);
+        /// Keep the solve frame and mesh of a solve whose request names witnesses.
+        void keepWitnessGather(const SpaceChargeSolveContext& context, const SolvePlan& plan);
+        void gatherOntoWitness(ParticleContainer& witness, const WitnessGather& gather);
         void solveWholeBunch(
                 const SpaceChargeSolveContext& context, const SolvePlan& plan,
                 SpaceChargeSolveResult& result);
@@ -151,6 +184,8 @@ namespace opalx::spacecharge {
         ParticleMeshTransfer particleMeshTransfer_m;
         RelativisticFieldComposerType relativisticFieldComposer_m;
         std::vector<BinStatsRow> binStats_m;
+        /// Set by a solve() that prepared witness fields, cleared when the next solve() starts.
+        std::optional<WitnessGather> witnessGather_m;
         bool warnedPlaneDumpParallelUnsupported_m = false;
         bool warnedRestFrameP3MResolution_m       = false;
     };

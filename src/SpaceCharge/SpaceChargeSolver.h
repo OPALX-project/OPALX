@@ -52,10 +52,12 @@ namespace opalx::spacecharge {
                         "The container activity set does not match solver construction.");
             }
 
+            witnessFieldsReady_m                = false;
             const SpaceChargeSolveResult result = algorithm_m->solve(context);
             backendSolveCount_m += result.backendSolves;
             redistributionCount_m += result.redistributions;
-            reportedBinCount_m = result.reportedBins;
+            reportedBinCount_m   = result.reportedBins;
+            witnessFieldsReady_m = result.witnessFieldsReady;
         }
 
         /**
@@ -76,6 +78,19 @@ namespace opalx::spacecharge {
                 const std::function<EmissionProgress()>& emissionProgress,
                 std::optional<SelfFieldRequest> request);
 
+        /**
+         * @brief Replace E and B of the witness containers of this step's request with the
+         *        field of this step's solve. Collective.
+         *
+         * Acts only if the last solveStep() (or solve()) solved a request that named witnesses.
+         * A step that MINBINEMITTED skipped, a step without witnesses, and a step whose source
+         * held at most one particle leave the witness fields as they are. The activity of the
+         * containers is read from @p bunch now, so a container that emission switched on after
+         * the solve receives the field too. The particles are in their reference frame on entry
+         * and again on return.
+         */
+        void gatherOntoWitnesses(const PartBunch_t& bunch);
+
         [[nodiscard]] SolveFrame solveFrame() const { return algorithm_m->solveFrame(); }
 
         [[nodiscard]] int reportedBinCount() const { return reportedBinCount_m; }
@@ -95,6 +110,9 @@ namespace opalx::spacecharge {
         std::size_t backendSolveCount_m   = 0;
         std::size_t redistributionCount_m = 0;
         int reportedBinCount_m            = 1;
+        /// The only record of whether gatherOntoWitnesses() may act: set by solve(), cleared
+        /// when solveStep() starts, so a skipped step never hands out an older step's field.
+        bool witnessFieldsReady_m = false;
     };
 
 }  // namespace opalx::spacecharge

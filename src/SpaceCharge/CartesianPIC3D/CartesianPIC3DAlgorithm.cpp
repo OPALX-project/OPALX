@@ -35,6 +35,26 @@ namespace opalx::spacecharge {
             return *particles.front();
         }
 
+        using PositionView = ParticleContainer::particle_position_type::view_type;
+
+        /// Marks with 1 the positions inside the box [@p lower, @p upper] and inside @p region,
+        /// with 0 all others.
+        void markInside(
+                PositionView positions, Kokkos::View<std::uint8_t*> inside,
+                const ippl::Vector<double, 3>& lower, const ippl::Vector<double, 3>& upper,
+                const WitnessRegionTest& region) {
+            Kokkos::parallel_for(
+                    "CartesianPIC3DAlgorithm::markInside",
+                    Kokkos::RangePolicy<>(0, inside.extent(0)), KOKKOS_LAMBDA(const std::size_t i) {
+                        const ippl::Vector<double, 3> position = positions(i);
+                        bool keep                              = region.contains(position);
+                        for (unsigned d = 0; d < 3; ++d) {
+                            keep = keep && position[d] >= lower[d] && position[d] <= upper[d];
+                        }
+                        inside(i) = keep ? 1 : 0;
+                    });
+        }
+
     }  // namespace
 
     CartesianPIC3DAlgorithm::CartesianPIC3DAlgorithm(
@@ -241,6 +261,7 @@ namespace opalx::spacecharge {
 
     SpaceChargeSolveResult CartesianPIC3DAlgorithm::solve(const SpaceChargeSolveContext& context) {
         SpaceChargeSolveResult result;
+        witnessGather_m.reset();
         const SolvePlan plan = makeSolvePlan(context.stepState());
 
         auto fixedState = bunchState_m->fixedCartesianDomain();
@@ -291,7 +312,9 @@ namespace opalx::spacecharge {
                 result.redistributions += domainUpdater_m.updateForSolve(
                         DomainCoordinateFrame::Beam, context, plan.activeDirichletPlane,
                         fixedDomain ? &*fixedState : nullptr, *fieldStorage_m, *poissonSolver_m);
-                solveInBeamFrame(context, plan, result);
+                if (solveInBeamFrame(context, plan, result)) {
+                    keepWitnessGather(context, plan);
+                }
             }
         }
         if (!fixedDomain) {
@@ -299,10 +322,101 @@ namespace opalx::spacecharge {
                     DomainCoordinateFrame::Reference, context, plan.activeDirichletPlane, nullptr,
                     *fieldStorage_m, *poissonSolver_m);
         }
+        result.witnessFieldsReady = witnessGather_m.has_value();
         return result;
     }
 
-    void CartesianPIC3DAlgorithm::solveInBeamFrame(
+    void CartesianPIC3DAlgorithm::keepWitnessGather(
+            const SpaceChargeSolveContext& context, const SolvePlan& plan) {
+        const std::optional<SelfFieldRequest>& request = context.stepState().request;
+        if (!request.has_value() || request->witnesses.empty()) {
+            return;
+        }
+        // The mesh is fixed in the lab for this step, also if the primary's reference frame
+        // moves before the gather.
+        const ParticleFrame& solveFrame           = context.stepState().solveFrame;
+        const CoordinateSystemTrafo& primaryToLab = primary_m->getToLabTrafo();
+        const auto& domain                        = fieldStorage_m->domain();
+        WitnessGather gather;
+        gather.witnesses  = request->witnesses;
+        gather.region     = request->witnessRegion;
+        gather.labToSolve = solveFrame.fromReference() * primaryToLab.inverted();
+        gather.solveToLab = primaryToLab * solveFrame.toReference();
+        gather.lower      = domain.lower();
+        gather.upper      = domain.upper();
+        gather.spacing    = domain.spacing();
+        gather.origin     = domain.origin();
+        gather.extents    = domain.layoutExtents();
+        gather.composed   = particleBinTraversal_m != nullptr || plan.passCount > 1;
+        witnessGather_m   = std::move(gather);
+    }
+
+    void CartesianPIC3DAlgorithm::gatherOntoWitnesses(
+            std::span<const std::uint8_t> trackingActive) {
+        if (!witnessGather_m.has_value()) {
+            throw OpalException(
+                    "CartesianPIC3DAlgorithm::gatherOntoWitnesses",
+                    "The last solve prepared no field for witnesses.");
+        }
+        if (trackingActive.size() != particles_m.size()) {
+            throw OpalException(
+                    "CartesianPIC3DAlgorithm::gatherOntoWitnesses",
+                    "The container activity set does not match the particle containers.");
+        }
+        const WitnessGather& gather = *witnessGather_m;
+        auto& domain                = fieldStorage_m->domain();
+        if (domain.layoutExtents() != gather.extents) {
+            throw OpalException(
+                    "CartesianPIC3DAlgorithm::gatherOntoWitnesses",
+                    "The field layout changed after the solve that prepared the witness fields.");
+        }
+
+        // The field lives on the layout of the solve; only the geometry of the mesh changed.
+        const FieldStorage::Vector lower = domain.lower(), upper = domain.upper();
+        const FieldStorage::Vector spacing = domain.spacing(), origin = domain.origin();
+        domain.setGeometry(gather.lower, gather.upper, gather.spacing, gather.origin);
+        std::vector<ParticleContainer*> gathered;
+        for (const std::size_t index : gather.witnesses) {
+            if (trackingActive[index] == 0) {
+                continue;
+            }
+            gatherOntoWitness(*particles_m[index], gather);
+            gathered.push_back(particles_m[index]);
+        }
+        domain.setGeometry(lower, upper, spacing, origin);
+        for (ParticleContainer* witness : gathered) {
+            witness->updateLayout(fieldStorage_m->layout(), fieldStorage_m->mesh());
+            witness->update();
+        }
+    }
+
+    void CartesianPIC3DAlgorithm::gatherOntoWitness(
+            ParticleContainer& witness, const WitnessGather& gather) {
+        const CoordinateSystemTrafo& toLab = witness.getToLabTrafo();
+        const ParticleFrame frame(
+                ParticleFrame::Kind::SpaceChargeSolve, gather.labToSolve * toLab,
+                toLab.inverted() * gather.solveToLab);
+        // E and B are replaced, so they are cleared instead of rotated into the frame.
+        const ParticleContainer::FrameScope scope(witness, frame, true);
+        witness.updateLayout(fieldStorage_m->layout(), fieldStorage_m->mesh());
+        witness.update();
+
+        const Kokkos::View<std::uint8_t*> inside(
+                "CartesianPIC3DAlgorithm::witnessInside", witness.getLocalNum());
+        markInside(
+                witness.R.getView(), inside, gather.lower, gather.upper,
+                WitnessRegionTest::make(gather.region, gather.solveToLab));
+        if (gather.composed) {
+            particleMeshTransfer_m.gatherOntoSelected(
+                    witness, fieldStorage_m->accumulatedElectricField(),
+                    &fieldStorage_m->accumulatedMagneticField(), inside);
+        } else {
+            particleMeshTransfer_m.gatherOntoSelected(
+                    witness, fieldStorage_m->electricField(), nullptr, inside);
+        }
+    }
+
+    bool CartesianPIC3DAlgorithm::solveInBeamFrame(
             const SpaceChargeSolveContext& context, const SolvePlan& plan,
             SpaceChargeSolveResult& result) {
         Inform m("CartesianPIC3DAlgorithm::solveInBeamFrame");
@@ -310,12 +424,12 @@ namespace opalx::spacecharge {
         if (poissonCapabilities.isNoOp) {
             m << level5 << "Skipping scatter/gather and space-charge computation for NONE solver."
               << endl;
-            return;
+            return false;
         }
 
         // The global count handles early-emission ranks that own no particles.
         if (primary_m->getTotalNum() <= 1) {
-            return;
+            return false;
         }
         // Deposition restores dt by dividing dt*Q by Q, so reject zero charge first.
         if (primary_m->getChargePerParticle() == 0.0) {
@@ -354,6 +468,7 @@ namespace opalx::spacecharge {
         } else {
             solveWholeBunch(context, plan, result);
         }
+        return true;
     }
 
     void CartesianPIC3DAlgorithm::solveWholeBunch(

@@ -1,7 +1,8 @@
 //
 // Tests of SpaceChargeSolver::solveStep(): the MINBINEMITTED threshold, the step state and solve
-// frame it hands to the algorithm, the self-field request it passes on, and the reference frame
-// of the containers on return.
+// frame it hands to the algorithm, the self-field request it passes on, the reference frame of
+// the containers on return, and that a witness gather acts only after a solve with witnesses in
+// the same step.
 //
 #include <gtest/gtest.h>
 
@@ -222,6 +223,69 @@ namespace opalx::spacecharge {
                     }
                 }
             }
+        }
+
+        TEST_F(SpaceChargeSolveStepTest, WitnessGatherNeedsASolveWithWitnessesInTheSameStep) {
+            auto solver   = makeSolver(PoissonSolverType::Open);
+            auto& source  = *bunch_m->getParticleContainer(0);
+            auto& witness = *bunch_m->getParticleContainer(1);
+            Kokkos::deep_copy(source.dt.getView(), 1e-12);
+            SelfFieldRequest request;
+            request.witnesses = {1};
+
+            const auto fill = [&] {
+                Kokkos::deep_copy(witness.E.getView(), Vector(3.0));
+                Kokkos::deep_copy(witness.B.getView(), Vector(5.0));
+            };
+            const auto keepsFill = [&] {
+                auto E = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), witness.E.getView());
+                auto B = Kokkos::create_mirror_view_and_copy(
+                        Kokkos::HostSpace(), witness.B.getView());
+                bool kept = true;
+                for (size_t i = 0; i < witness.getLocalNum(); ++i)
+                    for (unsigned d = 0; d < 3; ++d)
+                        kept = kept && E(i)(d) == 3.0 && B(i)(d) == 5.0;
+                return kept;
+            };
+
+            // MINBINEMITTED skips the step: nothing to hand out.
+            fill();
+            solver->solveStep(*bunch_m, 8, progress_m, request);
+            solver->gatherOntoWitnesses(*bunch_m);
+            EXPECT_TRUE(keepsFill());
+
+            // A solve without a request: nothing to hand out.
+            solver->solveStep(*bunch_m, 0, progress_m, std::nullopt);
+            solver->gatherOntoWitnesses(*bunch_m);
+            EXPECT_TRUE(keepsFill());
+
+            // A solve with witnesses: the witnesses receive its field.
+            solver->solveStep(*bunch_m, 0, progress_m, request);
+            solver->gatherOntoWitnesses(*bunch_m);
+            EXPECT_FALSE(keepsFill());
+            expectReferenceFrames();
+
+            // The next step is skipped: the field of the step before is not handed out again.
+            fill();
+            solver->solveStep(*bunch_m, 8, progress_m, request);
+            solver->gatherOntoWitnesses(*bunch_m);
+            EXPECT_TRUE(keepsFill());
+
+            // A source of one particle is not solved: nothing to hand out.
+            auto invalid = Kokkos::create_mirror_view_and_copy(
+                    Kokkos::HostSpace(), source.InvalidMask.getView());
+            for (size_t i = 1; i < source.getLocalNum(); ++i)
+                invalid(i) = true;
+            Kokkos::deep_copy(source.InvalidMask.getView(), invalid);
+            Inform m("SpaceChargeSolveStepTest");
+            bunch_m->deleteInvalidParticles(false, m, "test");
+            ASSERT_EQ(source.getTotalNum(), 1u);
+            fill();
+            solver->solveStep(*bunch_m, 0, progress_m, request);
+            solver->gatherOntoWitnesses(*bunch_m);
+            EXPECT_TRUE(keepsFill());
+            expectReferenceFrames();
         }
 
         TEST_F(SpaceChargeSolveStepTest, OpenSolveReturnsEveryContainerToItsReferenceFrame) {
