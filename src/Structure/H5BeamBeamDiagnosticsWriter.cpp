@@ -143,7 +143,7 @@ namespace {
         return openDiagnosticFile(fileName, isFirstWrite);
     }
 
-    // Keep the Kokkos flatten kernels outside H5BeamBeamDiagnosticsWriter's
+    // Keep the Kokkos flatten kernel outside H5BeamBeamDiagnosticsWriter's
     // private static member functions.  With CUDA, KOKKOS_LAMBDA uses extended
     // __host__ __device__ lambdas, and NVCC rejects those lambdas when the
     // enclosing member function has private or protected access.
@@ -175,56 +175,7 @@ namespace {
 
         return dataDevice;
     }
-
-    void flattenVectorFieldDevice(
-            const VField_t<double, 3>& field, const ippl::NDIndex<3>& localIndex,
-            Kokkos::View<h5_float64_t*>& xDevice, Kokkos::View<h5_float64_t*>& yDevice,
-            Kokkos::View<h5_float64_t*>& zDevice) {
-        const int nghost = field.getNghost();
-        auto fieldView   = field.getView();
-
-        const std::size_t nx = localIndex[0].length();
-        const std::size_t ny = localIndex[1].length();
-        const std::size_t nz = localIndex[2].length();
-
-        Kokkos::parallel_for(
-                "H5BeamBeamDiagnosticsWriter::flattenVectorField",
-                Kokkos::MDRangePolicy<Kokkos::Rank<3>>(
-                        {0, 0, 0},
-                        {static_cast<int>(nz), static_cast<int>(ny), static_cast<int>(nx)}),
-                KOKKOS_LAMBDA(const int izLocal, const int iyLocal, const int ixLocal) {
-                    const std::size_t flatIndex = (static_cast<std::size_t>(izLocal) * ny
-                                                   + static_cast<std::size_t>(iyLocal))
-                                                          * nx
-                                                  + static_cast<std::size_t>(ixLocal);
-                    const auto value =
-                            fieldView(ixLocal + nghost, iyLocal + nghost, izLocal + nghost);
-                    xDevice(flatIndex) = value[0];
-                    yDevice(flatIndex) = value[1];
-                    zDevice(flatIndex) = value[2];
-                });
-    }
 }  // namespace
-
-H5BeamBeamDiagnosticsWriter::H5BeamBeamDiagnosticsWriter(const std::string& fileName)
-    : file_m(0), fileName_m(fileName), stepCounter_m(0), headerWritten_m(false) {
-    open();
-}
-
-H5BeamBeamDiagnosticsWriter::~H5BeamBeamDiagnosticsWriter() {
-    // All ranks must release the writer before MPI finalization. Explicit close()
-    // reports errors; destruction only performs best-effort nonthrowing cleanup.
-    ScopedFile cleanup(std::exchange(file_m, 0));
-}
-
-void H5BeamBeamDiagnosticsWriter::close() {
-    preparedStep_m.reset();
-    if (file_m) {
-        ippl::Comm->barrier();
-        const auto file = std::exchange(file_m, 0);
-        reportOnError(H5CloseFile(file), "close");
-    }
-}
 
 std::string H5BeamBeamDiagnosticsWriter::makeOutputFileName(
         const std::string& basename, const std::string& what, const std::string& type,
@@ -264,76 +215,6 @@ void H5BeamBeamDiagnosticsWriter::writeScalarQuantity(
     initializedQuantityFiles().insert(fileName);
 }
 
-void H5BeamBeamDiagnosticsWriter::writeVectorQuantity(
-        const std::string& fileName, const std::string& fieldName, const StepMetadata& meta,
-        const VField_t<double, 3>& field) {
-    bool isFirstWrite = false;
-    ScopedFile handle(openQuantityFile(fileName, isFirstWrite));
-    const h5_file_t file = handle.get();
-
-    if (isFirstWrite) {
-        writeHeader(file);
-    }
-
-    const h5_ssize_t step = isFirstWrite ? 0 : H5GetNumSteps(file);
-    requireCollectively(step >= 0, "H5GetNumSteps");
-    reportOnError(H5SetStep(file, step), "H5SetStep");
-    writeStepMetadata(file, meta);
-
-    const ippl::NDIndex<3> localIndex = field.getLayout().getLocalNDIndex();
-    std::vector<h5_float64_t> x;
-    std::vector<h5_float64_t> y;
-    std::vector<h5_float64_t> z;
-    flattenVectorField(field, localIndex, x, y, z);
-    writeVectorField(file, fieldName, x, y, z, localIndex, meta.origin, meta.spacing);
-
-    ippl::Comm->barrier();
-    reportOnError(handle.close(), "close vector quantity");
-    initializedQuantityFiles().insert(fileName);
-}
-
-void H5BeamBeamDiagnosticsWriter::beginStep(
-        const StepMetadata& meta, const Field_t<3>& rhoDensity) {
-    PreparedStep step;
-    step.meta       = meta;
-    step.localIndex = rhoDensity.getLayout().getLocalNDIndex();
-    step.rho        = flattenScalarField(rhoDensity, step.localIndex);
-    preparedStep_m  = std::move(step);
-}
-
-void H5BeamBeamDiagnosticsWriter::endStep(
-        const Field_t<3>& phiField, const VField_t<double, 3>& efield) {
-    if (!preparedStep_m.has_value()) {
-        throw OpalException(kWhere, "endStep() called without a matching beginStep().");
-    }
-
-    if (!headerWritten_m) {
-        writeHeader();
-    }
-
-    const PreparedStep& step            = *preparedStep_m;
-    const auto& meta                    = step.meta;
-    const std::vector<h5_float64_t> phi = flattenScalarField(phiField, step.localIndex);
-
-    reportOnError(H5SetStep(file_m, stepCounter_m), "H5SetStep");
-    writeStepMetadata(meta);
-
-    writeScalarField("rho", step.rho, step.localIndex, meta.origin, meta.spacing);
-    writeScalarField("phi", phi, step.localIndex, meta.origin, meta.spacing);
-
-    std::vector<h5_float64_t> ex;
-    std::vector<h5_float64_t> ey;
-    std::vector<h5_float64_t> ez;
-    flattenVectorField(efield, step.localIndex, ex, ey, ez);
-
-    writeScalarField("Ex", ex, step.localIndex, meta.origin, meta.spacing);
-    writeScalarField("Ey", ey, step.localIndex, meta.origin, meta.spacing);
-    writeScalarField("Ez", ez, step.localIndex, meta.origin, meta.spacing);
-
-    ++stepCounter_m;
-    preparedStep_m.reset();
-}
-
 void H5BeamBeamDiagnosticsWriter::reportOnError(h5_int64_t rc, const char* where) {
     requireCollectively(rc == H5_SUCCESS, where);
 }
@@ -357,60 +238,11 @@ std::vector<h5_float64_t> H5BeamBeamDiagnosticsWriter::flattenScalarField(
     return data;
 }
 
-void H5BeamBeamDiagnosticsWriter::flattenVectorField(
-        const VField_t<double, 3>& field, const ippl::NDIndex<3>& localIndex,
-        std::vector<h5_float64_t>& x, std::vector<h5_float64_t>& y, std::vector<h5_float64_t>& z) {
-    const std::size_t nx = localIndex[0].length();
-    const std::size_t ny = localIndex[1].length();
-    const std::size_t nz = localIndex[2].length();
-    const std::size_t n  = nx * ny * nz;
-
-    Kokkos::View<h5_float64_t*> xDevice("H5BeamBeamDiagnosticsWriter::xDevice", n);
-    Kokkos::View<h5_float64_t*> yDevice("H5BeamBeamDiagnosticsWriter::yDevice", n);
-    Kokkos::View<h5_float64_t*> zDevice("H5BeamBeamDiagnosticsWriter::zDevice", n);
-
-    flattenVectorFieldDevice(field, localIndex, xDevice, yDevice, zDevice);
-
-    auto xHost = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), xDevice);
-    auto yHost = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), yDevice);
-    auto zHost = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), zDevice);
-
-    x.clear();
-    y.clear();
-    z.clear();
-    x.reserve(n);
-    y.reserve(n);
-    z.reserve(n);
-
-    for (std::size_t i = 0; i < n; ++i) {
-        x.push_back(xHost(i));
-        y.push_back(yHost(i));
-        z.push_back(zHost(i));
-    }
-}
-
-void H5BeamBeamDiagnosticsWriter::open() {
-    if (file_m) {
-        return;
-    }
-
-    file_m = openDiagnosticFile(fileName_m, true);
-}
-
-void H5BeamBeamDiagnosticsWriter::writeHeader() {
-    writeHeader(file_m);
-    headerWritten_m = true;
-}
-
 void H5BeamBeamDiagnosticsWriter::writeHeader(h5_file_t file) {
     reportOnError(H5WriteFileAttribString(file, "OPAL_flavour", "OPALX"), "OPAL_flavour");
     reportOnError(
             H5WriteFileAttribString(file, "diagnostics_kind", "beambeam_field_diagnostics"),
             "diagnostics_kind");
-}
-
-void H5BeamBeamDiagnosticsWriter::writeStepMetadata(const StepMetadata& meta) {
-    writeStepMetadata(file_m, meta);
 }
 
 void H5BeamBeamDiagnosticsWriter::writeStepMetadata(h5_file_t file, const StepMetadata& meta) {
@@ -456,13 +288,6 @@ void H5BeamBeamDiagnosticsWriter::writeStepMetadata(h5_file_t file, const StepMe
 }
 
 void H5BeamBeamDiagnosticsWriter::writeScalarField(
-        const std::string& name, const std::vector<h5_float64_t>& data,
-        const ippl::NDIndex<3>& localIndex, const std::array<double, 3>& origin,
-        const std::array<double, 3>& spacing) {
-    writeScalarField(file_m, name, data, localIndex, origin, spacing);
-}
-
-void H5BeamBeamDiagnosticsWriter::writeScalarField(
         h5_file_t file, const std::string& name, const std::vector<h5_float64_t>& data,
         const ippl::NDIndex<3>& localIndex, const std::array<double, 3>& origin,
         const std::array<double, 3>& spacing) {
@@ -473,28 +298,6 @@ void H5BeamBeamDiagnosticsWriter::writeScalarField(
             "H5Block3dSetView");
 
     reportOnError(H5Block3dWriteScalarFieldFloat64(file, name.c_str(), data.data()), name.c_str());
-    reportOnError(
-            H5Block3dSetFieldOrigin(file, name.c_str(), origin[0], origin[1], origin[2]),
-            "H5Block3dSetFieldOrigin");
-    reportOnError(
-            H5Block3dSetFieldSpacing(file, name.c_str(), spacing[0], spacing[1], spacing[2]),
-            "H5Block3dSetFieldSpacing");
-}
-
-void H5BeamBeamDiagnosticsWriter::writeVectorField(
-        h5_file_t file, const std::string& name, const std::vector<h5_float64_t>& x,
-        const std::vector<h5_float64_t>& y, const std::vector<h5_float64_t>& z,
-        const ippl::NDIndex<3>& localIndex, const std::array<double, 3>& origin,
-        const std::array<double, 3>& spacing) {
-    reportOnError(
-            H5Block3dSetView(
-                    file, localIndex[0].min(), localIndex[0].max(), localIndex[1].min(),
-                    localIndex[1].max(), localIndex[2].min(), localIndex[2].max()),
-            "H5Block3dSetView");
-
-    reportOnError(
-            H5Block3dWriteVector3dFieldFloat64(file, name.c_str(), x.data(), y.data(), z.data()),
-            name.c_str());
     reportOnError(
             H5Block3dSetFieldOrigin(file, name.c_str(), origin[0], origin[1], origin[2]),
             "H5Block3dSetFieldOrigin");

@@ -13,7 +13,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <type_traits>
 
 TEST(BeamBeamDiagnosticsWriterTest, BuildsOneFilePerDiagnosticQuantityName) {
     EXPECT_EQ(
@@ -115,7 +114,6 @@ namespace {
                 H5BeamBeamDiagnosticsWriter::writeScalarQuantity(
                         name, "rho", {}, fields.chargeDensity()),
                 OpalException);
-        EXPECT_THROW(H5BeamBeamDiagnosticsWriter writer(name), OpalException);
         if (ippl::Comm->rank() == 0) {
             std::filesystem::remove(parent);
         }
@@ -176,13 +174,6 @@ namespace {
 #if H5_VERSION_GE(1, 14, 5)
             // The GH200 workaround must suppress recording, not merely printing.
             // Check before another HDF5 API call can clear the error stack.
-            EXPECT_EQ(H5Eget_num(H5E_DEFAULT), 0);
-#endif
-            EXPECT_THROW(
-                    H5BeamBeamDiagnosticsWriter::writeVectorQuantity(
-                            name, "E", {}, fields.electricField()),
-                    OpalException);
-#if H5_VERSION_GE(1, 14, 5)
             EXPECT_EQ(H5Eget_num(H5E_DEFAULT), 0);
 #endif
             H5E_auto2_t restoredHandler = nullptr;
@@ -253,67 +244,6 @@ namespace {
     }
 #endif
 
-    TEST_F(BeamBeamDiagnosticsIOTest, VectorAndTwoStageOutputsPreserveValues) {
-        using namespace opalx::spacecharge;
-        CartesianDomain<double, 3> domain(config());
-        CartesianPIC3DFieldStorage<double, 3> fields(domain);
-        fields.initializeFields(PoissonSolverType::None);
-        fields.chargeDensity() = 3.5;
-        fields.electricField() = Vector_t<double, 3>(1.0, -2.0, 4.0);
-        H5BeamBeamDiagnosticsWriter::StepMetadata meta;
-        meta.shape            = {4, 4, 4};
-        meta.spacing          = {1.0, 1.0, 1.0};
-        const auto vectorName = (directory / "vector.h5").string();
-        const auto stepName   = (directory / "step.h5").string();
-        H5BeamBeamDiagnosticsWriter::writeVectorQuantity(
-                vectorName, "E", meta, fields.electricField());
-        {
-            H5BeamBeamDiagnosticsWriter writer(stepName);
-            EXPECT_THROW(
-                    writer.endStep(fields.chargeDensity(), fields.electricField()), OpalException);
-            writer.beginStep(meta, fields.chargeDensity());
-            fields.chargeDensity() = -0.5;  // Cached rho must stay 3.5; use -0.5 as phi.
-            writer.endStep(fields.chargeDensity(), fields.electricField());
-            writer.close();
-        }
-        const auto owned = fields.chargeDensity().getLayout().getLocalNDIndex();
-        const auto size  = owned[0].length() * owned[1].length() * owned[2].length();
-        for (const bool vector : {true, false}) {
-            const auto& name = vector ? vectorName : stepName;
-            auto props       = H5CreateFileProp();
-            MPI_Comm comm    = ippl::Comm->getCommunicator();
-            EXPECT_EQ(H5SetPropFileMPIOCollective(props, &comm), H5_SUCCESS);
-            auto file = H5OpenFile(name.c_str(), H5_O_RDONLY, props);
-            EXPECT_EQ(H5CloseProp(props), H5_SUCCESS);
-            EXPECT_EQ(H5GetNumSteps(file), 1);
-            EXPECT_EQ(H5SetStep(file, 0), H5_SUCCESS);
-            EXPECT_EQ(
-                    H5Block3dSetView(
-                            file, owned[0].first(), owned[0].last(), owned[1].first(),
-                            owned[1].last(), owned[2].first(), owned[2].last()),
-                    H5_SUCCESS);
-            std::vector<h5_float64_t> x(size), y(size), z(size);
-            if (vector) {
-                EXPECT_EQ(
-                        H5Block3dReadVector3dFieldFloat64(file, "E", x.data(), y.data(), z.data()),
-                        H5_SUCCESS);
-                for (std::size_t i = 0; i < x.size(); ++i) {
-                    EXPECT_DOUBLE_EQ(x[i], 1.0);
-                    EXPECT_DOUBLE_EQ(y[i], -2.0);
-                    EXPECT_DOUBLE_EQ(z[i], 4.0);
-                }
-            } else {
-                for (const auto& [field, value] : std::vector<std::pair<const char*, double>>{
-                             {"rho", 3.5}, {"phi", -0.5}, {"Ex", 1.0}, {"Ey", -2.0}, {"Ez", 4.0}}) {
-                    EXPECT_EQ(H5Block3dReadScalarFieldFloat64(file, field, x.data()), H5_SUCCESS);
-                    for (const auto actual : x)
-                        EXPECT_DOUBLE_EQ(actual, value);
-                }
-            }
-            EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
-        }
-    }
-
     // An empty interactionPointLocalZ leaves its step attribute out of the file, and so does an
     // empty field stage; the other metadata is always written.
     TEST_F(BeamBeamDiagnosticsIOTest, EmptyOptionalMetadataIsLeftOut) {
@@ -350,22 +280,5 @@ namespace {
         EXPECT_EQ(H5ReadStepAttribFloat64(file, "interaction_point_local_z", &localZ), H5_SUCCESS);
         EXPECT_EQ(localZ, 0.25);
         EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
-    }
-
-    TEST_F(BeamBeamDiagnosticsIOTest, ExplicitCloseIsIdempotentAndDestructorIsNonthrowing) {
-        static_assert(std::is_nothrow_destructible_v<H5BeamBeamDiagnosticsWriter>);
-        const auto name = (directory / "instance.h5").string();
-        {
-            H5BeamBeamDiagnosticsWriter writer(name);
-            EXPECT_NO_THROW(writer.close());
-            EXPECT_NO_THROW(writer.close());
-        }
-        // Reopen after destructor-owned cleanup too; handles must not remain live.
-        {
-            H5BeamBeamDiagnosticsWriter writer(name);
-        }
-        {
-            H5BeamBeamDiagnosticsWriter writer(name);
-        }
     }
 }  // namespace
