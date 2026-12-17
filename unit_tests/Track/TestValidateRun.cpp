@@ -361,6 +361,20 @@ TEST(ValidateRun, BeamBeamRefusesCathodePlanes) {
     }
 }
 
+TEST(ValidateRun, BeamBeamRefusesRepeats) {
+    RunDescription run = collisionRun();
+    run.fieldSolver->attributes.push_back(entry("REPEATS", 0.0, false));
+    EXPECT_TRUE(validate(run).empty()) << joinErrors(validate(run));
+
+    run.fieldSolver->attributes.back().value = 2.0;
+    const auto errors                        = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "BEAMBEAM \"IP1\" cannot be combined with repeated bunches, but FIELDSOLVER \"FS1\" "
+            "sets REPEATS=2.");
+}
+
 TEST(ValidateRun, BeamBeamNeedsAnOpenLine) {
     RunDescription run = collisionRun();
     run.line.closed    = true;

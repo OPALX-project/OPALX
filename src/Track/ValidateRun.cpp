@@ -42,6 +42,14 @@ namespace opalx::run {
             return value != nullptr ? *value : "";
         }
 
+        /// Value of a real attribute; 0 if it has none.
+        double number(const ObjectDescription& object, const std::string& name) {
+            const AttributeEntry* entry = attribute(object, name);
+            if (entry == nullptr || !entry->hasValue || !entry->error.empty()) return 0;
+            const double* value = std::get_if<double>(&entry->value);
+            return value != nullptr ? *value : 0;
+        }
+
         /// Value of a bool attribute; false if it has none.
         bool flag(const ObjectDescription& object, const std::string& name) {
             const AttributeEntry* entry = attribute(object, name);
@@ -138,8 +146,9 @@ namespace opalx::run {
         }
 
         // BEAMBEAM: one per line, on an open line. The OPEN CartesianPIC3D solve adds its mirror
-        // per energy bin, and no cathode plane may take that pass. Its witnesses are beams of the
-        // TRACK; buildElements() reports a malformed WITNESS_CONTAINERS.
+        // per energy bin, and no cathode plane may take that pass; the mirror pass is not tested
+        // with the kernel copies of REPEATS. Its witnesses are beams of the TRACK;
+        // buildElements() reports a malformed WITNESS_CONTAINERS.
         const std::string collisionType = ElementBase::getTypeString(ElementType::BEAMBEAM);
         std::vector<const ElementDescription*> collisions;
         for (const ElementDescription& element : run.line.elements) {
@@ -166,6 +175,17 @@ namespace opalx::run {
                 errors.push_back(
                         element + " needs a BINNING, since the mirror bunch is composed per "
                         "energy bin: set BINS on FIELDSOLVER \"" + run.fieldSolver->name + "\".");
+            }
+            if (run.fieldSolver) {
+                const double repeats = number(*run.fieldSolver, "REPEATS");
+                if (repeats > 0) {
+                    std::ostringstream value;
+                    value << repeats;
+                    errors.push_back(
+                            element
+                            + " cannot be combined with repeated bunches, but FIELDSOLVER \""
+                            + run.fieldSolver->name + "\" sets REPEATS=" + value.str() + ".");
+                }
             }
             for (const ObjectDescription& source : run.emissionSources) {
                 for (const char* plane : {"ZEROFACE_R0Z", "SHIFTED_GREENS_FUNCTION"}) {
