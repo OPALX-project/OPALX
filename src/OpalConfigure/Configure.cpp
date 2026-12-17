@@ -65,6 +65,7 @@
 
 // Element commands.
 #include "Elements/OpalAsymmetricEnge.h"
+#include "Elements/OpalBeamBeam.h"
 #include "Elements/OpalBox.h"
 #include "Elements/OpalCavity.h"
 #include "Elements/OpalCollimator.h"
@@ -155,6 +156,7 @@ namespace {
         opal->addKeyword<OpalConstantEFieldCavity>();
         opal->addKeyword<OpalConstantFocusing>();
         opal->addKeyword<OpalCyclotronSector>();
+        opal->addKeyword<OpalBeamBeam>();
         opal->addKeyword<OpalBox>();
         opal->addKeyword<OpalCollimator>();
         opal->addKeyword<OpalDrift>();

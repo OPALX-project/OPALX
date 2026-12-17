@@ -15,6 +15,7 @@
 #include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
 #include "Algorithms/AbstractTimeDependence.h"
 #include "Elements/OpalAsymmetricEnge.h"
+#include "Elements/OpalBeamBeam.h"
 #include "Elements/OpalBox.h"
 #include "Elements/OpalCavity.h"
 #include "Elements/OpalCollimator.h"
@@ -60,6 +61,7 @@ namespace opalx::run {
         /// Every element keyword. One keyword, one runtime element type.
         const std::map<std::string, ElementKind>& elementKinds() {
             static const std::map<std::string, ElementKind> kinds{
+                    {"BEAMBEAM", {ElementType::BEAMBEAM, &OpalBeamBeam::build}},
                     {"BOX", {ElementType::BOX, &OpalBox::build}},
                     {"COLLIMATOR", {ElementType::COLLIMATOR, &OpalCollimator::build}},
                     {"CONSTANTEFIELDCAVITY",

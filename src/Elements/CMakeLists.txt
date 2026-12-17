@@ -1,6 +1,7 @@
 # Input side: the element and time-dependence commands.
 set (_INPUT_SRCS
     OpalAsymmetricEnge.cpp
+    OpalBeamBeam.cpp
     OpalCavity.cpp
     OpalBox.cpp
     OpalCollimator.cpp
@@ -43,6 +44,7 @@ set (HDRS
     OpalBeamline.h
     PlacementResolver.h
     OpalAsymmetricEnge.h
+    OpalBeamBeam.h
     OpalBend.h
     OpalCavity.h
     OpalBox.h

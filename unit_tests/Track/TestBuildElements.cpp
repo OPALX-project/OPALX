@@ -118,6 +118,36 @@ TEST_F(BuildElementsTest, ProbeBuildsAMonitor) {
     EXPECT_EQ(elementTypeOf("PROBE"), ElementBase::getTypeString(ElementType::MONITOR));
 }
 
+// The BEAMBEAM keyword builds a BeamBeam element; buildElements() reports a negative COPY_TIME
+// and a malformed WITNESS_CONTAINERS with the other element errors.
+TEST_F(BuildElementsTest, BeamBeamBuildsAndReportsItsOwnErrors) {
+    const auto collision = [](const std::string& name, double copyTime,
+                              const std::string& witnesses) {
+        std::unique_ptr<Object> input(OpalData::getInstance()->makeObject("BEAMBEAM", name));
+        Attributes::setReal(*input->findAttribute("L"), 0.016);
+        Attributes::setReal(*input->findAttribute("ELEMEDGE"), 0.0);
+        Attributes::setReal(*input->findAttribute("COPY_TIME"), copyTime);
+        Attributes::setString(*input->findAttribute("WITNESS_CONTAINERS"), witnesses);
+        ElementDescription element;
+        element.object = describeObject(*input);
+        return element;
+    };
+    LineDescription line;
+    line.elements = {
+            collision("IP1", 1e-12, "1,2"), collision("IP2", -1e-12, "1"),
+            collision("IP3", 0.0, "0")};
+    std::vector<std::string> errors;
+    const auto built = buildElements(line, kP0, errors);
+    ASSERT_EQ(errors.size(), 2u);
+    EXPECT_EQ(errors[0].rfind("Element \"IP2\"", 0), 0u);
+    EXPECT_NE(errors[0].find("COPY_TIME must be a finite time of 0 s or more"), std::string::npos);
+    EXPECT_EQ(errors[1].rfind("Element \"IP3\"", 0), 0u);
+    EXPECT_NE(errors[1].find("WITNESS_CONTAINERS = \"0\""), std::string::npos);
+    ASSERT_EQ(built.size(), 1u);
+    EXPECT_EQ(built[0]->getType(), ElementType::BEAMBEAM);
+    EXPECT_EQ(elementTypeOf("BEAMBEAM"), ElementBase::getTypeString(ElementType::BEAMBEAM));
+}
+
 TEST_F(BuildElementsTest, BuildElementsReportsEveryBadElement) {
     LineDescription line;
     line.elements                   = {quadrupole("Q5"), quadrupole("Q6"), quadrupole("Q7")};
