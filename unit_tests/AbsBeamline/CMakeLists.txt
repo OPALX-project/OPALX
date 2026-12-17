@@ -3,6 +3,7 @@ message(STATUS "Adding unit tests found in ${_relPath}")
 
 add_opalx_test(TestApertureHelper USE_GTEST_MAIN)
 add_opalx_test(TestApplyOnHostMatchesKernel USE_GTEST_MAIN)
+add_opalx_test(TestBeamBeam USE_GTEST_MAIN)
 add_opalx_test(TestBend USE_GTEST_MAIN)
 add_opalx_test(TestBendFieldModel USE_GTEST_MAIN)
 add_opalx_test(TestBox USE_GTEST_MAIN)

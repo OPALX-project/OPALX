@@ -54,7 +54,8 @@ const std::map<ElementType, std::string> ElementBase::elementTypeToString_s = {
         {ElementType::CONSTANTFOCUSING, "ConstantFocusing"},
         {ElementType::CYCLOTRONSECTOR, "CyclotronSector"},
         {ElementType::SINGLEGAP, "SingleGap"},
-        {ElementType::SCALINGFFAMAGNET, "ScalingFFAMagnet"}};
+        {ElementType::SCALINGFFAMAGNET, "ScalingFFAMagnet"},
+        {ElementType::BEAMBEAM, "BeamBeam"}};
 
 ElementBase::ElementBase(const std::string& name)
     : csTrafoGlobal2Local_m(),

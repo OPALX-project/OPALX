@@ -72,7 +72,8 @@ enum class ElementType : unsigned short {
     CONSTANTFOCUSING,
     CYCLOTRONSECTOR,
     SINGLEGAP,
-    SCALINGFFAMAGNET
+    SCALINGFFAMAGNET,
+    BEAMBEAM
 };
 
 /// Oriented box: centre, orthonormal axes and half-extents along those axes [m].
