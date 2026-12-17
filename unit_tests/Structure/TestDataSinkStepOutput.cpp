@@ -178,17 +178,19 @@ namespace {
         }
     }
 
-    // Container 0 is written in the phase-space dumps of the steps C0PSDUMPFREQ selects, the
-    // other container in every dump; the dump after the last step always holds container 0.
+    // Container 0 is written in the phase-space dumps of the steps C0PSDUMPFREQ selects, the dump
+    // after the last step included; the other container in every dump.
     TEST_F(DataSinkStepOutputTest, FirstContainerDumpsFollowC0PsDumpFreq) {
         using Steps        = std::array<h5_ssize_t, 2>;
-        const auto dumpsOf = [this](int c0PsDumpFreq) {
+        const auto dumpsOf = [this](int c0PsDumpFreq, int psDumpFreq) {
             DataSinkOptions options;
-            options.enableHDF5   = true;
-            options.psDumpFreq   = 2;
-            options.c0PsDumpFreq = c0PsDumpFreq;
-            const std::string stem =
-                    (directory_m.path() / ("c0-" + std::to_string(c0PsDumpFreq + 1))).string();
+            options.enableHDF5     = true;
+            options.psDumpFreq     = psDumpFreq;
+            options.c0PsDumpFreq   = c0PsDumpFreq;
+            const std::string stem = (directory_m.path()
+                                      / ("c0-" + std::to_string(c0PsDumpFreq + 1) + "-ps"
+                                         + std::to_string(psDumpFreq)))
+                                             .string();
             const std::array<std::string, 2> files{stem + "_c0.h5", stem + "_c1.h5"};
             {
                 std::vector<std::unique_ptr<H5PartWrapperForPT>> wrappers;
@@ -221,12 +223,15 @@ namespace {
             }
             return result;
         };
-        // PSDUMPFREQ = 2 dumps at steps 1 and 3; the last step, 4, is dumped after the loop.
-        EXPECT_EQ(dumpsOf(-1), (Steps{3, 3}));
-        EXPECT_EQ(dumpsOf(0), (Steps{1, 3}));
-        EXPECT_EQ(dumpsOf(4), (Steps{2, 3}));
-        EXPECT_EQ(dumpsOf(2), (Steps{3, 3}));
-        EXPECT_EQ(dumpsOf(3), (Steps{1, 3}));
+        // PSDUMPFREQ = 2 dumps at steps 1 and 3; the last step, 4, is dumped after the loop, with
+        // the step counter at 5.
+        EXPECT_EQ(dumpsOf(-1, 2), (Steps{3, 3}));
+        EXPECT_EQ(dumpsOf(0, 2), (Steps{0, 3}));
+        EXPECT_EQ(dumpsOf(4, 2), (Steps{1, 3}));
+        EXPECT_EQ(dumpsOf(2, 2), (Steps{3, 3}));
+        EXPECT_EQ(dumpsOf(3, 2), (Steps{1, 3}));
+        // PSDUMPFREQ = 1 dumps at every step, the last one in the loop; container 0 at none.
+        EXPECT_EQ(dumpsOf(0, 1), (Steps{0, 5}));
     }
 
     // Up to and including step SCFIELDDUMPSTEPS every container is written, container 0 also

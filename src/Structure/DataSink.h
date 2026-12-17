@@ -124,7 +124,7 @@ public:
      *        phase space and statistics whose frequency is set but not due at that step.
      *        Collective.
      *
-     * Its phase-space dump includes container 0 whatever C0PSDUMPFREQ says.
+     * C0PSDUMPFREQ applies to its phase-space dump as to those of writeStep().
      */
     void writeLastStep(
             PartBunch_t& bunch, const std::function<ReferenceFields()>& referenceFields,
@@ -147,7 +147,7 @@ public:
      * @param referenceFields External field at the reference particle of each container.
      * @param moments One snapshot per container holding H5PartWrapperForPT::requiredMoments;
      *        empty containers are skipped.
-     * @param everyContainer Write container 0 also at a step that C0PSDUMPFREQ leaves out.
+     * @param everyContainer Write container 0 whatever C0PSDUMPFREQ says (writeSelfFieldDump()).
      *
      * C0PSDUMPFREQ (DataSinkOptions::c0PsDumpFreq) decides whether a call writes container 0,
      * by the global step s of @p beam: -1 at the steps of the other containers (every call),
@@ -240,13 +240,11 @@ private:
             const PartBunch_t& bunch, const StepOutputs& due,
             std::span<const opalx::moments::BeamMoments> computed) const;
 
-    /// The statistics and phase-space dumps that are @p due, with the moments of every container;
-    /// @p everyContainer as for dumpH5().
+    /// The statistics and phase-space dumps that are @p due, with the moments of every container.
     void writeDumps(
             PartBunch_t& bunch, const StepOutputs& due,
             std::span<const opalx::moments::BeamMoments> moments,
-            const std::function<ReferenceFields()>& referenceFields, int reportedBinCount,
-            bool everyContainer = false);
+            const std::function<ReferenceFields()>& referenceFields, int reportedBinCount);
 
     DataSinkOptions options_m;
     std::string outputBasename_m;

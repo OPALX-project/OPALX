@@ -52,7 +52,7 @@ namespace Options {
     extern int psDumpFreq;
 
     /// Phase-space dumps of particle container 0: -1 as the other containers, 0 never, f > 0 at
-    /// the PSDUMPFREQ dump steps with (step % f) + 1 == f. The dump of the last step includes it.
+    /// the PSDUMPFREQ dump steps with (step % f) + 1 == f, the dump of the last step included.
     extern int c0PsDumpFreq;
 
     /// The phase space of every container is also written right after the self-field solve of
