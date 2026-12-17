@@ -58,7 +58,7 @@ std::optional<opalx::spacecharge::SelfFieldRequest> BeamBeam::selfFieldRequest(
     region.half           = Vector(transverse.halfX, transverse.halfY, halfLength);
     request.witnessRegion = region;
 
-    if (report_m.askSnapshot()) request.snapshotLabel = "interaction_start";
+    if (request.mirror && report_m.askSnapshot()) request.snapshotLabel = "interaction_start";
     report_m.record(query, getGeometry().getElementLength(), request);
     return request;
 }

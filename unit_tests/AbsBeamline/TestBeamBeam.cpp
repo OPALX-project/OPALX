@@ -86,7 +86,7 @@ protected:
 
 // COPY_TIME reached while the source overlaps the element: every step gets a request, without a
 // mirror before COPY_TIME and with one from the first step that starts at or after it. The
-// answer depends only on the query, apart from the snapshot label of the first one.
+// answer depends only on the query, apart from the snapshot label of the first mirror step.
 TEST_F(BeamBeamTest, MirrorIsOnFromTheFirstStepAtCopyTime) {
     BeamBeam element = makeElement(2e-12);
     const std::vector<std::pair<double, bool>> steps{
@@ -103,17 +103,25 @@ TEST_F(BeamBeamTest, MirrorIsOnFromTheFirstStepAtCopyTime) {
     EXPECT_EQ(first->witnessRegion->centre(2), second->witnessRegion->centre(2));
 }
 
-// The first request of a run asks for the interaction_start snapshot, no later one does;
-// initialise() starts a new run.
-TEST_F(BeamBeamTest, FirstRequestOfARunAsksForTheSnapshot) {
-    BeamBeam element = makeElement(1e-12);
-    for (int run = 0; run < 2; ++run) {
+// The first request of a run with the mirror asks for the interaction_start snapshot, no
+// request before or after it does; initialise() starts a new run. With COPY_TIME = 0 no request
+// asks for one.
+TEST_F(BeamBeamTest, FirstMirrorRequestOfARunAsksForTheSnapshot) {
+    const std::vector<double> times{0.0, 1e-12, 2e-12, 3e-12};
+    const auto labelsOf = [&times](BeamBeam& element) {
         element.initialise(nullptr);
         std::vector<std::string> labels;
-        for (const double t : {0.0, 1e-12, 2e-12})
+        for (const double t : times)
             labels.push_back(element.selfFieldRequest(queryAt(t))->snapshotLabel);
-        EXPECT_EQ(labels, (std::vector<std::string>{"interaction_start", "", ""})) << run;
+        return labels;
+    };
+    BeamBeam element = makeElement(2e-12);
+    for (int run = 0; run < 2; ++run) {
+        EXPECT_EQ(labelsOf(element), (std::vector<std::string>{"", "", "interaction_start", ""}))
+                << run;
     }
+    BeamBeam never = makeElement(0.0);
+    EXPECT_EQ(labelsOf(never), std::vector<std::string>(times.size()));
 }
 
 // COPY_TIME = 0, the default, never turns the mirror on.

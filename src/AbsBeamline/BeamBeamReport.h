@@ -38,8 +38,8 @@ namespace opalx::spacecharge {
  * from 0 to L, the IP at L/2, the source and its extent, and the mirror while it is on. The
  * frames go to the terminal and to data/collision_ascii_frames.txt.
  *
- * Nothing here changes a request, except that askSnapshot() answers true once per run. Every
- * rank keeps the same state; only printing is limited to rank 0.
+ * Nothing here changes a request, except that askSnapshot() answers true once per run, in the
+ * first step with the mirror. Every rank keeps the same state; only printing is limited to rank 0.
  */
 class BeamBeamReport {
 public:
@@ -56,7 +56,8 @@ public:
      */
     void start(const PartBunch_t* bunch, bool visualize);
 
-    /// @return True the first time it is called in a run.
+    /// @return True the first time it is called in a run. The element calls it only in steps
+    ///         whose request has the mirror.
     bool askSnapshot();
 
     /**

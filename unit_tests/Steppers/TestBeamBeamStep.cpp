@@ -260,12 +260,13 @@ namespace {
         EXPECT_EQ(solves, (std::vector<std::size_t>{1, 2, 4, 6}));
     }
 
-    // Over three steps in the element the source's charge density is written once, in the
-    // first step, with the step and the mirror plane in the solve frame.
-    TEST_F(BeamBeamStepTest, ChargeDensitySnapshotOnceInTheFirstStep) {
-        const auto run = makeRun(settings(1e-15));
+    // Over four steps in the element, with COPY_TIME reached in the third, the source's charge
+    // density is written once, in the third step, with the step and the mirror plane in the
+    // solve frame.
+    TEST_F(BeamBeamStepTest, ChargeDensitySnapshotOnceInTheFirstMirrorStep) {
+        const auto run = makeRun(settings(t0_m + 1.5 * dt_m));
         run->bunch->setGlobalTrackStep(5);
-        for (int step = 0; step < 3; ++step) {
+        for (int step = 0; step < 4; ++step) {
             run->integrator->advance();
             run->bunch->setT(run->bunch->getT() + dt_m);
             run->bunch->incTrackSteps();
@@ -276,7 +277,7 @@ namespace {
                 snapshots.push_back(entry.path());
         }
         ASSERT_EQ(snapshots.size(), 1u);
-        EXPECT_EQ(snapshots[0].filename().string(), "sink-RHO_scalar-collwin_vis-000005.dat");
+        EXPECT_EQ(snapshots[0].filename().string(), "sink-RHO_scalar-collwin_vis-000007.dat");
 
         std::ifstream in(snapshots[0]);
         std::map<std::string, std::string> header;
@@ -286,7 +287,7 @@ namespace {
                 header[line.substr(2, equals - 2)] = line.substr(equals + 1);
         }
         EXPECT_EQ(header["snapshot_kind"], "interaction_start");
-        EXPECT_EQ(header["global_step"], "5");
+        EXPECT_EQ(header["global_step"], "7");
         EXPECT_EQ(header["coordinate_frame"], "solve_centroid");
         EXPECT_EQ(header["particle_total_num"], "4000");
         // The source centre is 3 mm from the IP along n at the start; the mirror plane lies
