@@ -41,6 +41,10 @@ namespace opalx::spacecharge {
      * back. Empty and single-particle primaries skip the field solve. Fixed-domain mode retains the
      * beam-frame mesh and migrates only the primary for @c BeamBeam reuse.
      *
+     * A SelfFieldRequest of the step may add the mirror of the primary about a plane as a second
+     * shifted-Green solve per energy bin (binned solves with a shifted-Green backend only, and
+     * not together with an active Dirichlet plane), and may leave the primary's E and B zero.
+     *
      * Particle containers, the data sink, and bunch state are borrowed. Field storage, the Poisson
      * solver, and orchestration helpers are owned.
      */
@@ -63,25 +67,32 @@ namespace opalx::spacecharge {
         [[nodiscard]] SolveFrame solveFrame() const override;
 
     private:
-        enum class PassKind { Primary, PrimaryAndImage, Image, ShiftedImage };
+        enum class PassKind { Primary, PrimaryAndImage, Image, ShiftedImage, Mirror };
 
         struct SolvePlan {
             std::array<PassKind, 2> passes{};
             std::size_t passCount = 0;
             DirichletPlaneConfig activeDirichletPlane;
             bool dirichletPlaneExpired = false;
+            double mirrorPlaneZ     = 0.0;  ///< Mirror plane of PassKind::Mirror, solve frame [m].
+            double mirrorChargeSign = 1.0;
+            bool sourceReceives     = true;
         };
 
         struct PassProperties {
             ParticleMeshTransfer::DepositKind depositKind =
                     ParticleMeshTransfer::DepositKind::Primary;
             ParticleMeshTransfer::ImagePolicy imagePolicy{};
-            bool shiftedGreen            = false;
-            bool suppressFieldDump       = false;
-            double magneticSign          = 1.0;
-            FieldSourceRule sourceRule   = FieldSourceRule::Direct;
-            bool dumpDirichletPlaneAfter = false;
-            const char* label            = "primary";
+            bool shiftedGreen = false;
+            /// Plane the shifted-Green field is reflected about, in the solve frame [m].
+            double shiftedGreenPlaneZ        = 0.0;
+            bool suppressFieldDump           = false;
+            double magneticSign              = 1.0;
+            FieldSourceRule sourceRule       = FieldSourceRule::Direct;
+            double mirrorChargeSign          = -1.0;
+            bool reverseLongitudinalMomentum = false;  ///< Compose with (px, py, -pz) of the bin.
+            bool dumpDirichletPlaneAfter     = false;
+            const char* label                = "primary";
         };
 
         struct BinStatsRow final {
@@ -90,9 +101,14 @@ namespace opalx::spacecharge {
             double gamma;
         };
 
-        [[nodiscard]] SolvePlan makeSolvePlan(std::size_t step) const;
+        /// @throws OpalException if the request asks for a mirror this solve cannot add.
+        [[nodiscard]] SolvePlan makeSolvePlan(const SpaceChargeStepState& stepState) const;
+        /// z [m] in @p solveFrame of the lab point @p pointLab, taken through the primary's
+        /// reference frame.
+        [[nodiscard]] double planeZInSolveFrame(
+                const ippl::Vector<double, 3>& pointLab, const ParticleFrame& solveFrame) const;
         [[nodiscard]] static PassProperties passProperties(
-                PassKind pass, double planeZ, bool binned);
+                PassKind pass, const SolvePlan& plan, bool binned);
         void solveInBeamFrame(
                 const SpaceChargeSolveContext& context, const SolvePlan& plan,
                 SpaceChargeSolveResult& result);

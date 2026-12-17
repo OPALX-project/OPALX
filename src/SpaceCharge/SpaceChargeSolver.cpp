@@ -8,6 +8,7 @@
 #include "Moments/BeamMoments.h"
 #include "PartBunch/PartBunch.h"
 
+#include <optional>
 #include <utility>
 
 namespace opalx::spacecharge {
@@ -42,7 +43,8 @@ namespace opalx::spacecharge {
                                        emission.active,
                                        emission.fraction,
                                        ippl::Comm->size(),
-                                       frame};
+                                       frame,
+                                       std::nullopt};
         SpaceChargeSolveContext context(containerActivity_m, std::move(stepState));
         solve(context);
         bunch.requireReferenceFrame("SpaceChargeSolver::solveStep");

@@ -7,9 +7,11 @@
 #define OPALX_SPACE_CHARGE_SOLVE_CONTEXT_H
 
 #include "PartBunch/ParticleFrame.h"
+#include "SpaceCharge/SelfFieldRequest.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace opalx::spacecharge {
@@ -55,6 +57,8 @@ namespace opalx::spacecharge {
         /// SpaceChargeSolver::solveStep() passes makeSolveFrame() of the algorithm's solveFrame()
         /// request; unit tests may pass any rigid frame.
         ParticleFrame solveFrame;
+        /// Sources and receivers a caller adds for this step; absent for ordinary space charge.
+        std::optional<SelfFieldRequest> request;
     };
 
     /**

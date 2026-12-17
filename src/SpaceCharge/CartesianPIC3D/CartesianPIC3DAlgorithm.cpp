@@ -78,8 +78,9 @@ namespace opalx::spacecharge {
     }
 
     CartesianPIC3DAlgorithm::SolvePlan CartesianPIC3DAlgorithm::makeSolvePlan(
-            std::size_t step) const {
+            const SpaceChargeStepState& stepState) const {
         SolvePlan plan;
+        const std::size_t step                 = stepState.step;
         const DirichletPlaneConfig& configured = config_m.dirichletPlane;
         plan.dirichletPlaneExpired = configured.enabled() && configured.maximumSteps != 0
                                      && step >= configured.maximumSteps;
@@ -100,12 +101,51 @@ namespace opalx::spacecharge {
                             ? PassKind::PrimaryAndImage
                             : PassKind::Primary;
         }
+
+        if (!stepState.request.has_value()) {
+            return plan;
+        }
+        const SelfFieldRequest& request = *stepState.request;
+        plan.sourceReceives             = request.sourceReceives;
+        if (!request.mirror.has_value()) {
+            return plan;
+        }
+        if (plan.activeDirichletPlane.enabled()) {
+            throw OpalException(
+                    "CartesianPIC3DAlgorithm::makeSolvePlan",
+                    "A mirror source cannot be combined with an active Dirichlet plane.");
+        }
+        if (!config_m.binning.has_value()) {
+            throw OpalException(
+                    "CartesianPIC3DAlgorithm::makeSolvePlan",
+                    "A mirror source needs a binned solve; set BINNING on the FIELDSOLVER.");
+        }
+        if (!poissonSolver_m->capabilities().supportsShiftedGreenFunction) {
+            throw OpalException(
+                    "CartesianPIC3DAlgorithm::makeSolvePlan",
+                    "A mirror source needs a Poisson backend with shifted Green functions, such "
+                    "as OPEN; the configured backend is "
+                            + std::string(poissonSolver_m->name()) + ".");
+        }
+        plan.mirrorPlaneZ     = planeZInSolveFrame(request.mirror->pointLab, stepState.solveFrame);
+        plan.mirrorChargeSign = static_cast<double>(request.mirror->chargeSign);
+        plan.passes[plan.passCount++] = PassKind::Mirror;
         return plan;
     }
 
+    double CartesianPIC3DAlgorithm::planeZInSolveFrame(
+            const ippl::Vector<double, 3>& pointLab, const ParticleFrame& solveFrame) const {
+        // getToLabTrafo() maps the reference frame to the lab, so its inverse map brings the lab
+        // point into the reference frame.
+        const ippl::Vector<double, 3> pointReference =
+                primary_m->getToLabTrafo().transformFrom(pointLab);
+        return solveFrame.fromReference().transformTo(pointReference)[2];
+    }
+
     CartesianPIC3DAlgorithm::PassProperties CartesianPIC3DAlgorithm::passProperties(
-            PassKind pass, double planeZ, bool binned) {
-        using DepositKind = ParticleMeshTransfer::DepositKind;
+            PassKind pass, const SolvePlan& plan, bool binned) {
+        using DepositKind   = ParticleMeshTransfer::DepositKind;
+        const double planeZ = plan.activeDirichletPlane.planeZ;
         switch (pass) {
             case PassKind::Primary:
                 return {.depositKind = DepositKind::Primary, .suppressFieldDump = binned};
@@ -121,10 +161,19 @@ namespace opalx::spacecharge {
                         .magneticSign      = -1.0,
                         .label             = "image"};
             case PassKind::ShiftedImage:
-                return {.shiftedGreen = true,
-                        .magneticSign = -1.0,
-                        .sourceRule   = FieldSourceRule::MirroredZ,
-                        .label        = "shifted-green"};
+                return {.shiftedGreen       = true,
+                        .shiftedGreenPlaneZ = planeZ,
+                        .magneticSign       = -1.0,
+                        .sourceRule         = FieldSourceRule::MirroredZ,
+                        .label              = "shifted-green"};
+            case PassKind::Mirror:
+                // The mirror moves with (px, py, -pz); B = +v x E'/c^2 with that velocity.
+                return {.shiftedGreen                = true,
+                        .shiftedGreenPlaneZ          = plan.mirrorPlaneZ,
+                        .sourceRule                  = FieldSourceRule::MirroredZ,
+                        .mirrorChargeSign            = plan.mirrorChargeSign,
+                        .reverseLongitudinalMomentum = true,
+                        .label                       = "mirror"};
         }
         throw OpalException("CartesianPIC3DAlgorithm::passProperties", "Unknown solve pass.");
     }
@@ -144,7 +193,7 @@ namespace opalx::spacecharge {
 
     SpaceChargeSolveResult CartesianPIC3DAlgorithm::solve(const SpaceChargeSolveContext& context) {
         SpaceChargeSolveResult result;
-        const SolvePlan plan = makeSolvePlan(context.stepState().step);
+        const SolvePlan plan = makeSolvePlan(context.stepState());
 
         auto fixedState = bunchState_m->fixedCartesianDomain();
         if (config_m.periodicBox > 0.0) {
@@ -271,6 +320,11 @@ namespace opalx::spacecharge {
         for (std::size_t index = 0; index < plan.passCount; ++index) {
             solvePass(context, plan, nullptr, plan.passes[index], result);
         }
+        // solve() zeroed E and B on entering the solve frame; a source that does not receive
+        // keeps them zero.
+        if (!plan.sourceReceives) {
+            return;
+        }
         if (accumulatePasses) {
             relativisticFieldComposer_m.gatherAccumulated(
                     particleMeshTransfer_m, primary_m->E, primary_m->B, primary_m->R,
@@ -324,14 +378,19 @@ namespace opalx::spacecharge {
             }
         }
 
-        relativisticFieldComposer_m.gatherAccumulated(
-                particleMeshTransfer_m, primary_m->E, primary_m->B, primary_m->R, *fieldStorage_m);
-        // Add particle fields after the final gather so replacement gathering cannot erase them.
-        // The particle stage uses each source's own velocity instead of the bin rest frames and
-        // runs once for all bins. Image charges receive no short-range correction, as in the
-        // whole-bunch solve.
-        if (shortRangeInteraction_m.has_value()) {
-            P3MShortRangeInteraction::addMovingSourceField(*primary_m);
+        // solve() zeroed E and B on entering the solve frame; a source that does not receive
+        // keeps them zero.
+        if (plan.sourceReceives) {
+            relativisticFieldComposer_m.gatherAccumulated(
+                    particleMeshTransfer_m, primary_m->E, primary_m->B, primary_m->R,
+                    *fieldStorage_m);
+            // Add particle fields after the final gather so replacement gathering cannot erase
+            // them. The particle stage uses each source's own velocity instead of the bin rest
+            // frames and runs once for all bins. Image charges and the mirror receive no
+            // short-range correction, as in the whole-bunch solve.
+            if (shortRangeInteraction_m.has_value()) {
+                P3MShortRangeInteraction::addMovingSourceField(*primary_m);
+            }
         }
         if (config_m.binning->tablePrintFrequency > 0
             && step % static_cast<long long>(config_m.binning->tablePrintFrequency) == 0) {
@@ -342,8 +401,7 @@ namespace opalx::spacecharge {
     void CartesianPIC3DAlgorithm::solvePass(
             const SpaceChargeSolveContext& context, const SolvePlan& plan,
             const ParticleBinType* unit, PassKind pass, SpaceChargeSolveResult& result) {
-        const double planeZ         = plan.activeDirichletPlane.planeZ;
-        const PassProperties policy = passProperties(pass, planeZ, unit != nullptr);
+        const PassProperties policy = passProperties(pass, plan, unit != nullptr);
 
         const auto& capabilities = poissonSolver_m->capabilities();
         if (unit == nullptr) {
@@ -416,7 +474,7 @@ namespace opalx::spacecharge {
 
             // Old OPAL expresses this displacement with the opposite sign. IPPL evaluates
             // G(r-shift), so the translated kernel requires +2*gamma*(zCenter-planeZ).
-            shift[2]                          = 2.0 * gamma * (zCenter - planeZ);
+            shift[2]                          = 2.0 * gamma * (zCenter - policy.shiftedGreenPlaneZ);
             poissonRequest.greenFunctionShift = shift;
         }
 
@@ -429,7 +487,8 @@ namespace opalx::spacecharge {
           << ", binIndex=" << static_cast<int>(unit == nullptr ? 0 : unit->ordinal)
           << ", suppressFieldDump=" << (policy.suppressFieldDump ? 1 : 0);
         if (poissonRequest.hasShiftedGreenFunction()) {
-            m << ", plane=" << planeZ << ", shift_z=" << (*poissonRequest.greenFunctionShift)[2];
+            m << ", plane=" << policy.shiftedGreenPlaneZ
+              << ", shift_z=" << (*poissonRequest.greenFunctionShift)[2];
         }
         if (poissonRequest.p3mCutoff.has_value()) {
             m << ", rcut=" << *poissonRequest.p3mCutoff;
@@ -440,20 +499,27 @@ namespace opalx::spacecharge {
         ++result.backendSolves;
 
         if (unit == nullptr && policy.dumpDirichletPlaneAfter) {
-            dumpDirichletPlaneDiagnosticsIfRequested(context, "legacy", planeZ);
+            dumpDirichletPlaneDiagnosticsIfRequested(
+                    context, "legacy", plan.activeDirichletPlane.planeZ);
         }
 
         if (unit == nullptr && plan.passCount == 1) {
-            relativisticFieldComposer_m.gatherElectrostatic(
-                    particleMeshTransfer_m, primary_m->E, primary_m->R, *fieldStorage_m);
+            if (plan.sourceReceives) {
+                relativisticFieldComposer_m.gatherElectrostatic(
+                        particleMeshTransfer_m, primary_m->E, primary_m->R, *fieldStorage_m);
+            }
         } else {
             RelativisticFieldComposerType::Policy compositionPolicy;
             if (unit != nullptr) {
                 compositionPolicy.meanMomentum = unit->meanMomentum;
                 compositionPolicy.gamma        = unit->gamma;
+                if (policy.reverseLongitudinalMomentum) {
+                    compositionPolicy.meanMomentum[2] = -compositionPolicy.meanMomentum[2];
+                }
             }
-            compositionPolicy.magneticSign = policy.magneticSign;
-            compositionPolicy.sourceRule   = policy.sourceRule;
+            compositionPolicy.magneticSign     = policy.magneticSign;
+            compositionPolicy.sourceRule       = policy.sourceRule;
+            compositionPolicy.mirrorChargeSign = policy.mirrorChargeSign;
 
             // Shifted Green reuses the real-charge RHS. Its image sign enters through field
             // reflection and component signs here; negating rho would invert the image twice.

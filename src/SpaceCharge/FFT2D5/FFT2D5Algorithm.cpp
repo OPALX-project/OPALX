@@ -226,6 +226,11 @@ namespace opalx::spacecharge {
             throw OpalException(
                     "FFT2D5Algorithm::solve", "FFT2D5 does not support a fixed Cartesian domain.");
         }
+        if (context.stepState().request.has_value()) {
+            throw OpalException(
+                    "FFT2D5Algorithm::solve",
+                    "FFT2D5 does not support self-field requests (mirror sources or witnesses).");
+        }
         for (std::size_t c = 0; c < particles_m.size(); ++c)
             if (context.trackingActive()[c])
                 particles_m[c]->requireReferenceFrame("FFT2D5Algorithm::solve");

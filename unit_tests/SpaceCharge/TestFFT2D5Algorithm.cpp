@@ -182,6 +182,10 @@ namespace opalx::spacecharge {
             EXPECT_THROW((void)solver.solve({twoActive, SpaceChargeStepState()}), OpalException);
             SpaceChargeSolveContext noTimeStep(activity_m, SpaceChargeStepState());
             EXPECT_THROW((void)solver.solve(noTimeStep), OpalException);
+            SpaceChargeStepState requested;
+            requested.timeStep = TimeStep;
+            requested.request.emplace();
+            EXPECT_THROW((void)solver.solve({activity_m, requested}), OpalException);
             state_m->setFixedCartesianDomain({-1.0, -1.0, -1.0}, {1.0, 1.0, 1.0});
             EXPECT_THROW((void)solver.solve(context()), OpalException);
         }
