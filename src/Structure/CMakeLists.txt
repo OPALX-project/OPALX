@@ -13,6 +13,7 @@ set (_RUN_SRCS
   DirichletPlaneWriter.cpp
   DataSink.cpp
   EMFieldDumpWriter.cpp
+  H5BeamBeamDiagnosticsWriter.cpp
   H5PartWrapper.cpp
   H5PartWrapperForPT.cpp
   H5Writer.cpp
@@ -36,6 +37,7 @@ set (HDRS
     EMFieldDumpWriter.h
     FieldSolverCmd.h
     BinningCmd.h
+    H5BeamBeamDiagnosticsWriter.h
     H5PartWrapperForPT.h
     H5PartWrapper.h
     H5Writer.h
