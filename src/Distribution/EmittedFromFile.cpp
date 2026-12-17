@@ -353,28 +353,34 @@ void EmittedFromFile::buildInventory(size_t requested) {
     records_m.reserve(selected);
     nextGlobalIndex_m = 0;
     inventoryBuilt_m  = false;
+    initialRefR_m     = R0_m;
     initialRefP_m     = P0_m;
     emissionTime_m    = 0.0;
+    globalTimeShift_m = 0.0;
 
     if (selected == 0) {
         inventoryBuilt_m = true;
         return;
     }
 
-    double minPulseTime     = -rawRecords_m[0].fileTime;
+    double minPulseTime =
+            explicitBirthFormat_m ? rawRecords_m[0].fileTime : -rawRecords_m[0].fileTime;
     double maxPulseTime     = minPulseTime;
     bool allRecordsHaveBins = rawRecords_m[0].hasBin;
     size_t maxBin           = rawRecords_m[0].bin;
     for (size_t i = 1; i < selected; ++i) {
-        const double pulseTime = -rawRecords_m[i].fileTime;
-        minPulseTime           = std::min(minPulseTime, pulseTime);
-        maxPulseTime           = std::max(maxPulseTime, pulseTime);
-        allRecordsHaveBins     = allRecordsHaveBins && rawRecords_m[i].hasBin;
-        maxBin                 = std::max(maxBin, rawRecords_m[i].bin);
+        const double pulseTime =
+                explicitBirthFormat_m ? rawRecords_m[i].fileTime : -rawRecords_m[i].fileTime;
+        minPulseTime       = std::min(minPulseTime, pulseTime);
+        maxPulseTime       = std::max(maxPulseTime, pulseTime);
+        allRecordsHaveBins = allRecordsHaveBins && rawRecords_m[i].hasBin;
+        maxBin             = std::max(maxBin, rawRecords_m[i].bin);
     }
 
     double pulseCenter = 0.5 * (minPulseTime + maxPulseTime);
-    if (allRecordsHaveBins && maxBin > 0) {
+    if (explicitBirthFormat_m) {
+        emissionTime_m = std::max(0.0, maxPulseTime - minPulseTime);
+    } else if (allRecordsHaveBins && maxBin > 0) {
         double lowerEmissionTime = 0.0;
         double upperEmissionTime = std::numeric_limits<double>::infinity();
         for (size_t i = 0; i < selected; ++i) {
@@ -399,7 +405,7 @@ void EmittedFromFile::buildInventory(size_t requested) {
     }
 
     const double configuredEmissionTime = getConfiguredEmissionTime(opalDist_m);
-    if (configuredEmissionTime > 0.0) {
+    if (!explicitBirthFormat_m && configuredEmissionTime > 0.0) {
         const double tolerance = std::max(1.0e-18, configuredEmissionTime * 1.0e-12);
         if (configuredEmissionTime + tolerance < maxPulseTime) {
             throw OpalException(
@@ -409,15 +415,22 @@ void EmittedFromFile::buildInventory(size_t requested) {
         emissionTime_m = configuredEmissionTime;
         pulseCenter    = 0.5 * emissionTime_m;
     }
+    globalTimeShift_m = explicitBirthFormat_m ? std::max(0.0, -(t0_m + minPulseTime))
+                                              : std::max(0.0, 0.5 * emissionTime_m - t0_m);
 
     double pxSum = 0.0;
     double pySum = 0.0;
     double pzSum = 0.0;
+    Vector_t<double, 3> rSum(0.0);
     for (size_t i = 0; i < selected; ++i) {
         Record record;
         record.raw       = rawRecords_m[i];
-        record.birthTime = t0_m - record.raw.fileTime - pulseCenter;
+        record.birthTime = explicitBirthFormat_m ? t0_m + record.raw.fileTime
+                                                 : t0_m - record.raw.fileTime - pulseCenter;
         records_m.push_back(record);
+        rSum[0] += record.raw.x + R0_m[0];
+        rSum[1] += record.raw.y + R0_m[1];
+        rSum[2] += record.raw.z + R0_m[2];
         pxSum += record.raw.px + P0_m[0];
         pySum += record.raw.py + P0_m[1];
         pzSum += record.raw.pz + P0_m[2];
@@ -428,10 +441,15 @@ void EmittedFromFile::buildInventory(size_t requested) {
     });
 
     const double invSelected = 1.0 / static_cast<double>(selected);
-    initialRefP_m[0]         = pxSum * invSelected;
-    initialRefP_m[1]         = pySum * invSelected;
-    initialRefP_m[2]         = pzSum * invSelected;
-    inventoryBuilt_m         = true;
+    if (explicitBirthFormat_m) {
+        initialRefR_m[0] = rSum[0] * invSelected;
+        initialRefR_m[1] = rSum[1] * invSelected;
+        initialRefR_m[2] = rSum[2] * invSelected;
+    }
+    initialRefP_m[0] = pxSum * invSelected;
+    initialRefP_m[1] = pySum * invSelected;
+    initialRefP_m[2] = pzSum * invSelected;
+    inventoryBuilt_m = true;
 }
 
 std::pair<size_t, size_t> EmittedFromFile::computeLocalEmitRange(size_t totalToEmit) const {
@@ -540,7 +558,7 @@ void EmittedFromFile::generateLocalParticles(
     }
 
     using HostView = Kokkos::View<double**, Kokkos::HostSpace>;
-    HostView hostData("EmittedFromFile_hostData", nNew, 6);
+    HostView hostData("EmittedFromFile_hostData", nNew, 7);
     const double tEnd             = tStart + dt;
     const double overdueTolerance = std::max(1.0e-18, std::abs(dt) * 1.0e-12);
 
@@ -557,10 +575,11 @@ void EmittedFromFile::generateLocalParticles(
 
         hostData(i, 0) = record.raw.x;
         hostData(i, 1) = record.raw.y;
-        hostData(i, 2) = record.raw.px;
-        hostData(i, 3) = record.raw.py;
-        hostData(i, 4) = record.raw.pz;
-        hostData(i, 5) = stepDt;
+        hostData(i, 2) = record.raw.z;
+        hostData(i, 3) = record.raw.px;
+        hostData(i, 4) = record.raw.py;
+        hostData(i, 5) = record.raw.pz;
+        hostData(i, 6) = stepDt;
     }
 
     auto deviceData =
@@ -580,13 +599,13 @@ void EmittedFromFile::generateLocalParticles(
             "EmittedFromFile_generateLocalParticles", nNew, KOKKOS_LAMBDA(const size_t i) {
                 const size_t j = offset + i;
                 Vector_t<double, 3> p(
-                        deviceData(i, 2) + P0[0], deviceData(i, 3) + P0[1],
-                        deviceData(i, 4) + P0[2]);
-                const double stepDt = deviceData(i, 5);
+                        deviceData(i, 3) + P0[0], deviceData(i, 4) + P0[1],
+                        deviceData(i, 5) + P0[2]);
+                const double stepDt = deviceData(i, 6);
 
                 Rview(j)[0] = deviceData(i, 0) + R0[0];
                 Rview(j)[1] = deviceData(i, 1) + R0[1];
-                Rview(j)[2] = R0[2];
+                Rview(j)[2] = deviceData(i, 2) + R0[2];
                 Pview(j)    = p;
                 dtView(j)   = stepDt;
 

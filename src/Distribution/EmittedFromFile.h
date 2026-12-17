@@ -1,6 +1,6 @@
 /**
  * @file EmittedFromFile.h
- * @brief Defines an emitted file distribution with old-OPAL time-column semantics.
+ * @brief Defines emitted file distributions with legacy and explicit birth-time semantics.
  */
 
 #ifndef OPALX_EMITTED_FROM_FILE_H
@@ -18,12 +18,29 @@
 
 /**
  * @class EmittedFromFile
- * @brief Reads old-OPAL emitted distribution dumps and emits particles by file time.
+ * @brief Reads emitted distributions and emits particles at per-record birth times.
  *
- * The data rows are interpreted positionally as
- * x px y py t pz [optional-bin].  The file time is an old-OPAL pre-emission
- * time, so a row with t = -6e-13 is emitted at t = +6e-13 when the source t0 is
- * zero.
+ * Legacy old-OPAL rows are interpreted positionally as
+ * `x px y py t pz [optional-bin]`; their time is an old-OPAL pre-emission time,
+ * negated and recentered using the old-OPAL emission-window convention. The
+ * particles are born on the emission plane z = R0z.
+ *
+ * Explicit spacetime rows require a named header containing
+ * `x y z px py pz birth_time` (`t` is accepted as an alias for `birth_time`
+ * when `z` is present). Columns are mapped by name. Positions are offsets from
+ * the emission-source `R0` in metres, momenta are normalized @f$p/(mc)@f$ offsets
+ * from `P0`, and `birth_time` is a time offset in seconds from the source `T0`;
+ * a particle is born at `R0` plus its file position. The emission window of the
+ * distribution (pulse length, rise and fall times) is checked against legacy
+ * files only.
+ *
+ * Named headers are case-insensitive and may be prefixed with `#`, including
+ * after an optional particle-count line. Balanced square-bracket unit labels
+ * (for example `x [m]`, `px [betax gamma]`) are ignored when recognizing
+ * headers, not counted as columns or used to convert values. Legacy headers
+ * with such labels and an optional `Bin Number` suffix keep their positional
+ * interpretation, with or without a count line or leading `#`. Duplicate
+ * column names are invalid.
  */
 class EmittedFromFile : public SamplingBase {
 public:
@@ -105,19 +122,21 @@ public:
     /**
      * @brief Returns the initial reference position used by the tracker.
      *
-     * @return The emission-source position offset R0 (the emission point); particles
-     *         are born symmetric about it, so no per-record average is needed.
+     * @return For explicit files, the mean selected file position plus the emission-source
+     *         R0. For legacy files, R0 itself (the emission plane), without the mean
+     *         transverse file offsets.
      */
-    Vector_t<double, 3> getInitialReferencePosition() const override { return R0_m; }
+    Vector_t<double, 3> getInitialReferencePosition() const override { return initialRefR_m; }
 
     /**
-     * @brief Returns the global time shift needed to center old-OPAL file times.
+     * @brief Returns the global time shift needed to reach the earliest birth.
      *
-     * @return Non-negative shift from source time to the midpoint of the emission window.
+     * Legacy files shift by half the emission window minus T0, which centres the old-OPAL
+     * file times. Explicit files shift only when `T0 + min(birth_time)` is negative.
+     *
+     * @return Non-negative amount subtracted from the initial tracker time [s].
      */
-    double getGlobalTimeShift() const override {
-        return std::max(0.0, 0.5 * emissionTime_m - t0_m);
-    }
+    double getGlobalTimeShift() const override { return globalTimeShift_m; }
 
     /**
      * @brief Returns the preferred emission time step.
@@ -139,8 +158,8 @@ public:
      * @brief Generates the local particles assigned to this rank for one emission step.
      *
      * Particle coordinates and momentum offsets come from the file. Each particle
-     * receives a per-particle fractional step based on its birth time and is
-     * drifted for half of that effective step.
+     * receives a per-particle fractional step based on its birth time and, in the
+     * EmissionStart::HalfDrifted state, is drifted for half of that effective step.
      *
      * @param nlocalBefore Local particle count before allocation.
      * @param globalBegin First global record index assigned to this rank.
@@ -214,8 +233,10 @@ private:
     bool explicitBirthFormat_m        = false;  ///< True for named x/y/z/.../birth_time files.
     size_t nextGlobalIndex_m          = 0;      ///< First global record index not emitted yet.
     bool inventoryBuilt_m             = false;  ///< True once records_m is ready for emission.
+    Vector_t<double, 3> initialRefR_m = 0.0;    ///< Initial reference position.
     Vector_t<double, 3> initialRefP_m = 0.0;    ///< Average initial reference momentum.
     double emissionTime_m             = 0.0;    ///< Total emission time spanned by records_m.
+    double globalTimeShift_m          = 0.0;    ///< Shift needed to include the earliest birth.
     size_t emissionSteps_m            = 100;    ///< Number of steps used to derive emission dt.
 };
 
