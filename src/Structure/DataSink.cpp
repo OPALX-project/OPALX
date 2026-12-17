@@ -172,7 +172,7 @@ void DataSink::writeStep(
     }
 
     if (anyNonEmpty || due.statistics) {
-        writeDumps(bunch, due, moments, referenceFields, reportedBinCount);
+        writeDumps(bunch, due, moments, referenceFields, reportedBinCount, globalStep);
     }
 
     if (due.rankLoad) {
@@ -195,7 +195,9 @@ void DataSink::writeLastStep(
     due.phaseSpace = options_m.psDumpFreq > 0 && !outputDue(options_m.psDumpFreq, lastStep);
     due.statistics = options_m.statDumpFreq > 0 && !outputDue(options_m.statDumpFreq, lastStep);
 
-    writeDumps(bunch, due, momentsOfContainers(bunch, due, {}), referenceFields, reportedBinCount);
+    writeDumps(
+            bunch, due, momentsOfContainers(bunch, due, {}), referenceFields, reportedBinCount,
+            lastStep);
 
     if (due.phaseSpace) {
         *gmsg << level2 << "* Dump phase space of last step" << endl;
@@ -205,7 +207,8 @@ void DataSink::writeLastStep(
 void DataSink::writeDumps(
         PartBunch_t& bunch, const StepOutputs& due,
         std::span<const opalx::moments::BeamMoments> moments,
-        const std::function<ReferenceFields()>& referenceFields, int reportedBinCount) {
+        const std::function<ReferenceFields()>& referenceFields, int reportedBinCount,
+        long long step) {
     if (!due.phaseSpace && !due.statistics) {
         return;
     }
@@ -217,7 +220,7 @@ void DataSink::writeDumps(
     }
 
     if (due.phaseSpace && bunch.getTotalNumAllContainers() > 0) {
-        dumpH5(bunch, fields, moments);
+        dumpH5(bunch, fields, moments, /*everyContainer=*/false, step);
         *gmsg << level3 << "* Wrote beam phase space." << endl;
     }
 }
@@ -235,7 +238,8 @@ void DataSink::writeSelfFieldDump(PartBunch_t& bunch) {
 
 void DataSink::dumpH5(
         PartBunch_t& beam, const ReferenceFields& referenceFields,
-        std::span<const opalx::moments::BeamMoments> moments, bool everyContainer) const {
+        std::span<const opalx::moments::BeamMoments> moments, bool everyContainer,
+        std::optional<long long> step) const {
     if (!options_m.enableHDF5) {
         return;
     }
@@ -248,6 +252,7 @@ void DataSink::dumpH5(
                                             + ") < num containers (" + std::to_string(n) + ").");
     }
 
+    const long long ruleStep = step.value_or(beam.getGlobalTrackStep());
     for (size_t i = 0; i < n; ++i) {
         if (i >= h5Writers_m.size()) {
             break;
@@ -257,8 +262,7 @@ void DataSink::dumpH5(
             continue;
         }
         const int c0Freq = options_m.c0PsDumpFreq;
-        if (i == 0 && !everyContainer && c0Freq >= 0
-            && !outputDue(c0Freq, beam.getGlobalTrackStep())) {
+        if (i == 0 && !everyContainer && c0Freq >= 0 && !outputDue(c0Freq, ruleStep)) {
             continue;
         }
         h5Writers_m[i]->writePhaseSpace(beam, moments[i], referenceFields[i], i);

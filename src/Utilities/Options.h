@@ -51,8 +51,9 @@ namespace Options {
     /// step%psDumpFreq==0; 0 disables phase space dumps.
     extern int psDumpFreq;
 
-    /// Phase-space dumps of particle container 0: -1 as the other containers, 0 never, f > 0 at
-    /// the PSDUMPFREQ dump steps with (step % f) + 1 == f, the dump of the last step included.
+    /// Phase-space step dumps of particle container 0 (those of PSDUMPFREQ and the dump after the
+    /// last step): -1 as the other containers, 0 never, f > 0 at the dump steps with
+    /// (step % f) + 1 == f. The records of SCFIELDDUMPSTEPS always include container 0.
     extern int c0PsDumpFreq;
 
     /// The phase space of every container is also written once the self field of each global

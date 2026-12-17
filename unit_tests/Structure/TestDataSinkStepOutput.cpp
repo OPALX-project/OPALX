@@ -179,7 +179,8 @@ namespace {
     }
 
     // Container 0 is written in the phase-space dumps of the steps C0PSDUMPFREQ selects, the dump
-    // after the last step included; the other container in every dump.
+    // after the last step included, for which the rule takes the last step and not the step
+    // counter, which is one past it then; the other container in every dump.
     TEST_F(DataSinkStepOutputTest, FirstContainerDumpsFollowC0PsDumpFreq) {
         using Steps        = std::array<h5_ssize_t, 2>;
         const auto dumpsOf = [this](int c0PsDumpFreq, int psDumpFreq) {
@@ -224,12 +225,14 @@ namespace {
             return result;
         };
         // PSDUMPFREQ = 2 dumps at steps 1 and 3; the last step, 4, is dumped after the loop, with
-        // the step counter at 5.
+        // the step counter at 5. Container 0 at f > 0: steps 3 (f = 4), 1 and 3 (f = 2), none of
+        // 1, 3 and 4 (f = 3), 4 (f = 5).
         EXPECT_EQ(dumpsOf(-1, 2), (Steps{3, 3}));
         EXPECT_EQ(dumpsOf(0, 2), (Steps{0, 3}));
         EXPECT_EQ(dumpsOf(4, 2), (Steps{1, 3}));
-        EXPECT_EQ(dumpsOf(2, 2), (Steps{3, 3}));
-        EXPECT_EQ(dumpsOf(3, 2), (Steps{1, 3}));
+        EXPECT_EQ(dumpsOf(2, 2), (Steps{2, 3}));
+        EXPECT_EQ(dumpsOf(3, 2), (Steps{0, 3}));
+        EXPECT_EQ(dumpsOf(5, 2), (Steps{1, 3}));
         // PSDUMPFREQ = 1 dumps at every step, the last one in the loop; container 0 at none.
         EXPECT_EQ(dumpsOf(0, 1), (Steps{0, 5}));
     }

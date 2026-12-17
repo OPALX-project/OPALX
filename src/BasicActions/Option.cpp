@@ -138,9 +138,11 @@ Option::Option()
 
     itsAttr[C0PSDUMPFREQ] = Attributes::makeReal(
             "C0PSDUMPFREQ",
-            "Optional phase-space dump frequency for particle container 0. "
-            "A negative value follows PSDUMPFREQ; zero disables container-0 HDF5 dumps. "
-            "Positive values are checked on global PSDUMPFREQ dump steps. Default: -1.",
+            "Optional phase-space dump frequency for particle container 0 in the step dumps "
+            "(those of PSDUMPFREQ and the dump after the last step). A negative value follows "
+            "PSDUMPFREQ; zero leaves container 0 out of the step dumps. Positive values are "
+            "checked on global PSDUMPFREQ dump steps. The records of SCFIELDDUMPSTEPS always "
+            "include container 0. Default: -1.",
             c0PsDumpFreq);
 
     itsAttr[SCFIELDDUMPSTEPS] = Attributes::makeReal(
