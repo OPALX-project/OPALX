@@ -103,8 +103,8 @@ protected:
      *        dt (EmittingSamplers::emit()).
      *
      * A new particle carries no self field in its creation step: the scheme calls this after
-     * solveSelfFields(), and new particles start with zero E and B. Witness particles get theirs
-     * from gatherWitnessFields() after this call.
+     * solveSelfFields(), and new particles start with zero E and B. Witness particles born in the
+     * step get theirs from gatherWitnessFields() where a scheme calls it after this (BORIS, RK4).
      */
     void emit(EmissionStart start);
 
@@ -112,9 +112,11 @@ protected:
      * @brief Give the witness containers of this step's self-field request the field of this
      *        step's solve (SpaceChargeSolver::gatherOntoWitnesses()). Collective.
      *
-     * A scheme calls it after emit(), so a witness particle born in the step gets the field of
-     * the step. Without a solve with witnesses in this step it costs one check and changes
-     * nothing.
+     * A scheme calls it while the witnesses stand at the positions of the time level of the
+     * solve: BORIS after the first half drift and emit(), RK4 after emit(), so that a witness
+     * particle born in the step gets the field of the step; BORIS-PRESTEP right after
+     * solveSelfFields(), before the first half drift. Without a solve with witnesses in this step
+     * it costs one check and changes nothing.
      */
     void gatherWitnessFields();
 

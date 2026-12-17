@@ -2,11 +2,13 @@
 // Tests of the self-field request in a step of the integration schemes: the request of the
 // element near the source reaches the solve, the emission progress of that solve leaves out the
 // samplers of the witness containers, and after one step of each scheme (BORIS, BORIS-PRESTEP,
-// RK4) of a CartesianPIC3D solve with one energy bin the witnesses, also one born in the step,
-// hold the field of a solve with the mirror pass. A solver that solves only on request does nothing
-// outside the element, and a step inside that MINBINEMITTED skips leaves the witnesses without
-// field. The element is a test-only RequestingElement, placed away from the origin and rotated; the
-// witnesses (container 1) are born from an EMITTEDFROMFILE sampler.
+// RK4) of a CartesianPIC3D solve with one energy bin the witnesses hold the field of a solve with
+// the mirror pass; one born in the step does too under BORIS and RK4 and has none under
+// BORIS-PRESTEP. BORIS-PRESTEP gives the witnesses the field at their start positions, as RK4. A
+// solver that solves only on request does nothing outside the element, and a step inside that
+// MINBINEMITTED skips leaves the witnesses without field. The element is a test-only
+// RequestingElement, placed away from the origin and rotated; the witnesses (container 1) are born
+// from an EMITTEDFROMFILE sampler.
 //
 #include <gtest/gtest.h>
 
@@ -34,7 +36,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -77,6 +81,14 @@ namespace {
 
         void SetUp() override {
             directory_m.create("opalx-self-field-request-step");
+            makeBunch();
+            sink_m = std::make_unique<DataSink>(
+                    DataSinkOptions{}, std::vector<H5PartWrapper*>{}, 2,
+                    (directory_m.path() / "sink").string(), "test.in");
+        }
+
+        /// The bunch of every test: the source in container 0, the witnesses in container 1.
+        void makeBunch() {
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             bunch_m         = std::make_unique<PartBunch_t>(
                     std::vector(2, opalx::test::bunchBeam(*beam, 64, 1e-13, 0.938)),
@@ -92,9 +104,13 @@ namespace {
             bunch_m->resetPcActive();
             bunch_m->setTimeStep(dt_m);
             bunch_m->setT(-1e-12);
-            sink_m = std::make_unique<DataSink>(
-                    DataSinkOptions{}, std::vector<H5PartWrapper*>{}, 2,
-                    (directory_m.path() / "sink").string(), "test.in");
+        }
+
+        /// A new beamline and bunch in the state SetUp() leaves, for a second run from the same
+        /// start. Solvers made for the old bunch must be gone.
+        void restart() {
+            beamline_m = OpalBeamline();
+            makeBunch();
         }
 
         /// CartesianPIC3D with the OPEN backend and one energy bin, which a mirror needs.
@@ -125,6 +141,13 @@ namespace {
             return result;
         }
 
+        /// P of particle @p index of container @p container.
+        Vector momentum(std::size_t container, std::size_t index) const {
+            const auto& pc = *bunch_m->getParticleContainer(container);
+            auto P = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.P.getView());
+            return P(index);
+        }
+
         /// The index of the witness born at the lab point of witnessSampler(); -1 if none.
         int newbornWitness() const {
             const auto& pc = *bunch_m->getParticleContainer(1);
@@ -139,7 +162,13 @@ namespace {
         /**
          * @brief One step of scheme @p name with the source inside the requesting element: two
          *        backend solves for the one bin, the primary and the mirror, and a field at
-         *        every witness, also at the one born in the step.
+         *        every witness present at the start.
+         *
+         * The witness born in the step has the field at its kick under BORIS and RK4, which
+         * gather after the emission, and its momentum changes by about 1e-9; under BORIS-PRESTEP,
+         * which gathers before it, it has E = B = 0, and its momentum stays the birth momentum
+         * (0, 0, 0.5) up to the rounding of the frame change at birth, as no element adds a
+         * field.
          */
         void expectWitnessFieldsAfterOneStepInside(
                 const std::string& name, bool solveOnlyOnRequest = false) {
@@ -152,11 +181,50 @@ namespace {
             EXPECT_EQ(solver->backendSolveCount(), 2u);
             const auto witness = fields(1);
             ASSERT_EQ(witness.size(), witnesses_m.size() + 1);
-            ASSERT_GE(newbornWitness(), 0);
-            for (const auto& field : witness)
-                EXPECT_GT(std::sqrt(dot(field[0], field[0])), 0.0);
-            const Vector& newborn = witness[newbornWitness()][0];
-            EXPECT_GT(std::sqrt(dot(newborn, newborn)), 0.0);
+            const int newborn = newbornWitness();
+            ASSERT_GE(newborn, 0);
+            for (std::size_t i = 0; i < witness.size(); ++i) {
+                if (static_cast<int>(i) == newborn) continue;
+                EXPECT_GT(std::sqrt(dot(witness[i][0], witness[i][0])), 0.0) << i;
+            }
+            const auto& [E, B]    = witness[newborn];
+            const Vector kick     = momentum(1, newborn) - Vector(0.0, 0.0, 0.5);
+            const double kickSize = std::sqrt(dot(kick, kick));
+            if (name == "BORIS-PRESTEP") {
+                for (unsigned d = 0; d < 3; ++d) {
+                    EXPECT_EQ(E(d), 0.0) << d;
+                    EXPECT_EQ(B(d), 0.0) << d;
+                }
+                EXPECT_LT(kickSize, 1e-15);
+            } else {
+                EXPECT_GT(std::sqrt(dot(E, E)), 0.0);
+                EXPECT_GT(kickSize, 1e-12);
+            }
+        }
+
+        /// E and B after one step of scheme @p name inside the requesting element, by particle
+        /// ID, of the witnesses present at the start of the step.
+        std::map<std::int64_t, std::array<Vector, 2>> startWitnessFieldsAfterOneStep(
+                const std::string& name) {
+            const auto& pc = *bunch_m->getParticleContainer(1);
+            // A copy, not a view that may alias the attribute on a host build.
+            auto startIds = Kokkos::create_mirror(pc.ID.getView());
+            Kokkos::deep_copy(startIds, pc.ID.getView());
+            const std::size_t startCount = pc.getLocalNum();
+            placeRequester(-0.1);
+            const auto solver = makeSolver();
+            EmittingSamplers samplers({{}, {witnessSampler()}});
+            integrator(name, *solver, samplers)->advance();
+
+            const auto witness = fields(1);
+            auto ids = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.ID.getView());
+            std::map<std::int64_t, std::array<Vector, 2>> result;
+            for (std::size_t i = 0; i < witness.size(); ++i) {
+                for (std::size_t j = 0; j < startCount; ++j) {
+                    if (ids(i) == startIds(j)) result[ids(i)] = witness[i];
+                }
+            }
+            return result;
         }
 
         /// One step of scheme @p name with the source away from the requesting element: one
@@ -309,6 +377,25 @@ namespace {
 
     TEST_F(SelfFieldRequestStepTest, BorisPrestepStepInsideGivesTheWitnessesTheField) {
         expectWitnessFieldsAfterOneStepInside("BORIS-PRESTEP");
+    }
+
+    // BORIS-PRESTEP and RK4 both solve at the start positions and gather there, before any drift,
+    // so from the same start the witnesses present at the start hold the same E and B after the
+    // step. A gather after the first half drift would take the field of R_n at R_{n+1/2}.
+    TEST_F(SelfFieldRequestStepTest, BorisPrestepGivesTheWitnessesTheFieldAtTheStartPositions) {
+        const auto rk4 = startWitnessFieldsAfterOneStep("RK4");
+        restart();
+        const auto prestep = startWitnessFieldsAfterOneStep("BORIS-PRESTEP");
+        ASSERT_EQ(rk4.size(), witnesses_m.size());
+        ASSERT_EQ(prestep.size(), witnesses_m.size());
+        for (const auto& [id, field] : rk4) {
+            ASSERT_EQ(prestep.count(id), 1u) << id;
+            EXPECT_GT(std::sqrt(dot(field[0], field[0])), 0.0) << id;
+            for (unsigned d = 0; d < 3; ++d) {
+                EXPECT_EQ(prestep.at(id)[0](d), field[0](d)) << id << " " << d;
+                EXPECT_EQ(prestep.at(id)[1](d), field[1](d)) << id << " " << d;
+            }
+        }
     }
 
     // RK4 gathers the witness field after emit() and holds it over its four stages.
