@@ -99,7 +99,7 @@ namespace {
     };
 
     // With HDF5 and without ASCIIDUMP: one step per snapshot in one file, with the metadata that
-    // has a value and without the keys of master's window.
+    // has a value. Keys without a value here, such as interaction_window_active, are not written.
     TEST_F(DataSinkChargeDensityTest, HdfSnapshotHoldsTheMetadata) {
         if (ippl::Comm->size() != 1) GTEST_SKIP() << "one rank only";
         DataSinkOptions options;

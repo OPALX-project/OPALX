@@ -149,9 +149,9 @@ public:
      *        empty containers are skipped.
      * @param everyContainer Write container 0 also at a step that C0PSDUMPFREQ leaves out.
      *
-     * C0PSDUMPFREQ (DataSinkOptions::c0PsDumpFreq) selects the steps s, the global step of
-     * @p beam, at which container 0 is written: -1 every step, 0 none, f > 0 those with
-     * (s % f) + 1 == f.
+     * C0PSDUMPFREQ (DataSinkOptions::c0PsDumpFreq) decides whether a call writes container 0,
+     * by the global step s of @p beam: -1 at the steps of the other containers (every call),
+     * 0 never, f > 0 when (s % f) + 1 == f.
      */
     void dumpH5(
             PartBunch_t& beam, const ReferenceFields& referenceFields,

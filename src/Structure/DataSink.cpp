@@ -45,7 +45,7 @@ namespace {
     /// last step of every cycle of @p freq steps.
     bool outputDue(int freq, long long step) { return freq > 0 && (step % freq) + 1 == freq; }
 
-    /// File and dataset tag of charge-density snapshots, as in the files of master's BEAMBEAM.
+    /// File and dataset tag of charge-density snapshots.
     constexpr char chargeDensityTag[]   = "collwin_vis";
     constexpr char chargeDensityStage[] = "normalized_primary_rho_before_solve";
 }  // namespace
