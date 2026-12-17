@@ -31,8 +31,12 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -254,6 +258,41 @@ namespace {
             run->bunch->setT(run->bunch->getT() + dt_m);
         }
         EXPECT_EQ(solves, (std::vector<std::size_t>{1, 2, 4, 6}));
+    }
+
+    // Over three steps in the element the source's charge density is written once, in the
+    // first step, with the step and the mirror plane in the solve frame.
+    TEST_F(BeamBeamStepTest, ChargeDensitySnapshotOnceInTheFirstStep) {
+        const auto run = makeRun(settings(1e-15));
+        run->bunch->setGlobalTrackStep(5);
+        for (int step = 0; step < 3; ++step) {
+            run->integrator->advance();
+            run->bunch->setT(run->bunch->getT() + dt_m);
+            run->bunch->incTrackSteps();
+        }
+        std::vector<std::filesystem::path> snapshots;
+        for (const auto& entry : std::filesystem::directory_iterator(directory_m.path())) {
+            if (entry.path().filename().string().find("RHO_scalar") != std::string::npos)
+                snapshots.push_back(entry.path());
+        }
+        ASSERT_EQ(snapshots.size(), 1u);
+        EXPECT_EQ(snapshots[0].filename().string(), "sink-RHO_scalar-collwin_vis-000005.dat");
+
+        std::ifstream in(snapshots[0]);
+        std::map<std::string, std::string> header;
+        for (std::string line; std::getline(in, line) && line.rfind("# ", 0) == 0;) {
+            const auto equals = line.find('=');
+            if (equals != std::string::npos)
+                header[line.substr(2, equals - 2)] = line.substr(equals + 1);
+        }
+        EXPECT_EQ(header["snapshot_kind"], "interaction_start");
+        EXPECT_EQ(header["global_step"], "5");
+        EXPECT_EQ(header["coordinate_frame"], "solve_centroid");
+        EXPECT_EQ(header["particle_total_num"], "4000");
+        // The source centre is 3 mm from the IP along n at the start; the mirror plane lies
+        // about that far ahead of the centroid in the solve frame.
+        ASSERT_EQ(header.count("interaction_point_local_z"), 1u);
+        EXPECT_NEAR(std::stod(header["interaction_point_local_z"]), 3e-3, 0.5e-3);
     }
 
     // BBRIGID: the source deposits, so the witnesses get a field, but the source gets none.

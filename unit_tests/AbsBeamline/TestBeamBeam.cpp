@@ -86,7 +86,7 @@ protected:
 
 // COPY_TIME reached while the source overlaps the element: every step gets a request, without a
 // mirror before COPY_TIME and with one from the first step that starts at or after it. The
-// answer depends only on the query.
+// answer depends only on the query, apart from the snapshot label of the first one.
 TEST_F(BeamBeamTest, MirrorIsOnFromTheFirstStepAtCopyTime) {
     BeamBeam element = makeElement(2e-12);
     const std::vector<std::pair<double, bool>> steps{
@@ -101,6 +101,19 @@ TEST_F(BeamBeamTest, MirrorIsOnFromTheFirstStepAtCopyTime) {
     const auto second = element.selfFieldRequest(queryAt(1e-12));
     EXPECT_EQ(first->mirror.has_value(), second->mirror.has_value());
     EXPECT_EQ(first->witnessRegion->centre(2), second->witnessRegion->centre(2));
+}
+
+// The first request of a run asks for the interaction_start snapshot, no later one does;
+// initialise() starts a new run.
+TEST_F(BeamBeamTest, FirstRequestOfARunAsksForTheSnapshot) {
+    BeamBeam element = makeElement(1e-12);
+    for (int run = 0; run < 2; ++run) {
+        element.initialise(nullptr);
+        std::vector<std::string> labels;
+        for (const double t : {0.0, 1e-12, 2e-12})
+            labels.push_back(element.selfFieldRequest(queryAt(t))->snapshotLabel);
+        EXPECT_EQ(labels, (std::vector<std::string>{"interaction_start", "", ""})) << run;
+    }
 }
 
 // COPY_TIME = 0, the default, never turns the mirror on.

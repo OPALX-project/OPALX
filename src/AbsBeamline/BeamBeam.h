@@ -21,7 +21,8 @@
  * The element adds no external field and holds no solver state. In every step in which the
  * source bunch (the first particle container) is near the element, by the rule that selects the
  * elements of a step (OpalBeamline::selfFieldRequest()), the element returns a self-field
- * request that depends only on the step time, the element's frame and its settings:
+ * request that depends only on the step time, the element's frame and its settings (apart from
+ * the snapshot label of the first step, see below):
  * - Mirror: from the first step whose start time t reaches COPY_TIME (COPY_TIME > 0), the solve
  *   adds the field of the source reflected about a plane through the IP, with the charge of the
  *   source and the mean momentum (px, py, -pz) of each energy bin.
@@ -34,7 +35,9 @@
  * source's mean momentum, not the element axis. For a bunch whose mean momentum is tilted against
  * the element axis the plane is therefore tilted with the bunch; it still passes through the IP.
  *
- * The element prints what it requests in BB-DIAG lines (BeamBeamReport).
+ * The element prints what it requests in BB-DIAG lines (BeamBeamReport). In the first step of a
+ * run in which it is asked, its request also asks for a snapshot of the source's charge density,
+ * labelled interaction_start (SelfFieldRequest::snapshotLabel).
  */
 class BeamBeam final : public FramelessElement {
 public:
