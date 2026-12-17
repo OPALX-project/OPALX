@@ -199,9 +199,14 @@ TEST_F(RunDescriptionTest, TimeIntegratorOfTheTrack) {
 
 // FIELDSOLVER DISABLEOUTSIDEBB is written with the other attributes of the field solver.
 TEST_F(RunDescriptionTest, FieldSolverDisableOutside) {
+    // DISABLEOUTSIDEBB needs a BEAMBEAM in the line, which needs TYPE = OPEN with a BINNING.
     run(common + trackAndRun + R"(
-        FS2: FIELDSOLVER, TYPE = NONE, NX = 8, NY = 8, NZ = 8, DISABLEOUTSIDEBB = TRUE;
-        TRACK, LINE = L1, BEAM = B1, MAXSTEPS = 5, DT = 1e-12, ZSTOP = 1;
+        IP: BEAMBEAM, L = 0.01, ELEMEDGE = 0.1;
+        L2: LINE = (IP);
+        BN: BINNING, MAXBINS = 1;
+        FS2: FIELDSOLVER, TYPE = OPEN, BINS = "BN", NX = 8, NY = 8, NZ = 8,
+             DISABLEOUTSIDEBB = TRUE;
+        TRACK, LINE = L2, BEAM = B1, MAXSTEPS = 5, DT = 1e-12, ZSTOP = 1;
         RUN, METHOD = "PARALLEL", FIELDSOLVER = FS2;
         ENDTRACK;
     )");
