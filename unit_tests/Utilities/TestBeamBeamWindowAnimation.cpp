@@ -42,7 +42,7 @@ TEST(BeamBeamWindowAnimationTest, AnimationCreatesParentAndReportsOpenFailure) {
     const auto frames = directory.path / "nested" / "frames.txt";
     {
         BeamBeamWindowAnimation animation(frames.string());
-        animation.render(0.0, -0.01, 0.01, -0.01, 0.01, 0.0, true, true);
+        animation.render(0.0, -0.01, 0.01, -0.01, 0.01, 0.0, true);
     }
     EXPECT_NE(contentOf(frames).find("FRAME 0"), std::string::npos);
     // A regular file cannot serve as the parent of another output file.
@@ -59,8 +59,8 @@ TEST(BeamBeamWindowAnimationTest, FrameOfAKnownExtent) {
     std::streambuf* const previous = std::cout.rdbuf(terminal.rdbuf());
     {
         BeamBeamWindowAnimation animation(frames.string(), 21);
-        animation.render(4e-3, 3e-3, 5e-3, 0.0, 16e-3, 8e-3, true, false);
-        animation.render(4e-3, 3e-3, 5e-3, 0.0, 16e-3, 8e-3, false, false);
+        animation.render(4e-3, 3e-3, 5e-3, 0.0, 16e-3, 8e-3, true);
+        animation.render(4e-3, 3e-3, 5e-3, 0.0, 16e-3, 8e-3, false);
     }
     std::cout.rdbuf(previous);
 

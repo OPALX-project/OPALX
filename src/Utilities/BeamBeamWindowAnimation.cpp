@@ -27,36 +27,27 @@ BeamBeamWindowAnimation::BeamBeamWindowAnimation(const std::string& outputPath, 
 }
 
 void BeamBeamWindowAnimation::render(
-        double bunchCenterS, double meshBeginS, double meshEndS, double beamBeamWindowBeginS,
-        double beamBeamWindowEndS, double interactionPointS, bool mirroredBeamActive,
-        bool useFrozenBeamBeamWindowMesh) {
-    std::vector<std::string> lines{
-            renderMeshEnvelope(meshBeginS, meshEndS, beamBeamWindowBeginS, beamBeamWindowEndS),
+        double sourceCentre, double sourceTail, double sourceHead, double elementBegin,
+        double elementEnd, double interactionPoint, bool mirrorOn) {
+    const std::vector<std::string> lines{
+            renderMeshEnvelope(sourceTail, sourceHead, elementBegin, elementEnd),
             renderCenters(
-                    bunchCenterS, meshBeginS, meshEndS, beamBeamWindowBeginS, beamBeamWindowEndS,
-                    interactionPointS, mirroredBeamActive),
+                    sourceCentre, sourceTail, sourceHead, elementBegin, elementEnd,
+                    interactionPoint, mirrorOn),
+            renderMeshEnvelope(sourceTail, sourceHead, elementBegin, elementEnd),
+            renderLabels(elementBegin, elementEnd, interactionPoint),
     };
-
-    if (!useFrozenBeamBeamWindowMesh) {
-        lines.push_back(
-                renderMeshEnvelope(meshBeginS, meshEndS, beamBeamWindowBeginS, beamBeamWindowEndS));
-    }
-
-    lines.push_back(renderLabels(
-            beamBeamWindowBeginS, beamBeamWindowEndS, interactionPointS,
-            useFrozenBeamBeamWindowMesh));
 
     writeToTerminal(lines);
     writeToFile(lines);
 }
 
 std::pair<double, double> BeamBeamWindowAnimation::getDisplayRange(
-        double beamBeamWindowBeginS, double beamBeamWindowEndS) const {
-    const double beamBeamWindowLength = beamBeamWindowEndS - beamBeamWindowBeginS;
-    const double margin               = 0.5 * beamBeamWindowLength;
+        double elementBegin, double elementEnd) const {
+    const double margin = 0.5 * (elementEnd - elementBegin);
     return {
-            beamBeamWindowBeginS - margin,
-            beamBeamWindowEndS + margin,
+            elementBegin - margin,
+            elementEnd + margin,
     };
 }
 
@@ -137,15 +128,13 @@ void BeamBeamWindowAnimation::placeMarker(std::string& line, std::size_t idx, ch
 }
 
 std::string BeamBeamWindowAnimation::renderMeshEnvelope(
-        double meshBeginS, double meshEndS, double beamBeamWindowBeginS,
-        double beamBeamWindowEndS) const {
-    const auto [displayMinS, displayMaxS] =
-            getDisplayRange(beamBeamWindowBeginS, beamBeamWindowEndS);
+        double sourceTail, double sourceHead, double elementBegin, double elementEnd) const {
+    const auto [displayMinS, displayMaxS] = getDisplayRange(elementBegin, elementEnd);
 
     std::string line(width_m, ' ');
 
-    const std::size_t meshBeginIdx = mapToDisplayIndex(meshBeginS, displayMinS, displayMaxS);
-    const std::size_t meshEndIdx   = mapToDisplayIndex(meshEndS, displayMinS, displayMaxS);
+    const std::size_t meshBeginIdx = mapToDisplayIndex(sourceTail, displayMinS, displayMaxS);
+    const std::size_t meshEndIdx   = mapToDisplayIndex(sourceHead, displayMinS, displayMaxS);
     const std::size_t meshLo       = std::min(meshBeginIdx, meshEndIdx);
     const std::size_t meshHi       = std::max(meshBeginIdx, meshEndIdx);
 
@@ -157,26 +146,25 @@ std::string BeamBeamWindowAnimation::renderMeshEnvelope(
 }
 
 std::string BeamBeamWindowAnimation::renderCenters(
-        double bunchCenterS, double meshBeginS, double meshEndS, double beamBeamWindowBeginS,
-        double beamBeamWindowEndS, double interactionPointS, bool mirroredBeamActive) const {
-    const auto [displayMinS, displayMaxS] =
-            getDisplayRange(beamBeamWindowBeginS, beamBeamWindowEndS);
+        double sourceCentre, double sourceTail, double sourceHead, double elementBegin,
+        double elementEnd, double interactionPoint, bool mirrorOn) const {
+    const auto [displayMinS, displayMaxS] = getDisplayRange(elementBegin, elementEnd);
 
     std::string line(width_m, '-');
     line.front() = '[';
     line.back()  = ']';
 
-    const std::size_t startIdx = mapToDisplayIndex(beamBeamWindowBeginS, displayMinS, displayMaxS);
-    const std::size_t endIdx   = mapToDisplayIndex(beamBeamWindowEndS, displayMinS, displayMaxS);
+    const std::size_t startIdx = mapToDisplayIndex(elementBegin, displayMinS, displayMaxS);
+    const std::size_t endIdx   = mapToDisplayIndex(elementEnd, displayMinS, displayMaxS);
 
     line[startIdx] = '[';
     line[endIdx]   = ']';
 
-    const std::size_t ipIdx = mapToDisplayIndex(interactionPointS, displayMinS, displayMaxS);
+    const std::size_t ipIdx = mapToDisplayIndex(interactionPoint, displayMinS, displayMaxS);
     line[ipIdx]             = '|';
 
-    const std::size_t meshBeginIdx = mapToDisplayIndex(meshBeginS, displayMinS, displayMaxS);
-    const std::size_t meshEndIdx   = mapToDisplayIndex(meshEndS, displayMinS, displayMaxS);
+    const std::size_t meshBeginIdx = mapToDisplayIndex(sourceTail, displayMinS, displayMaxS);
+    const std::size_t meshEndIdx   = mapToDisplayIndex(sourceHead, displayMinS, displayMaxS);
     const std::size_t meshLo       = std::min(meshBeginIdx, meshEndIdx);
     const std::size_t meshHi       = std::max(meshBeginIdx, meshEndIdx);
 
@@ -186,16 +174,16 @@ std::string BeamBeamWindowAnimation::renderCenters(
         }
     }
 
-    if (isInsideDisplay(bunchCenterS, displayMinS, displayMaxS)) {
-        placeMarker(line, mapToDisplayIndex(bunchCenterS, displayMinS, displayMaxS), '*');
-    } else if (bunchCenterS < displayMinS) {
+    if (isInsideDisplay(sourceCentre, displayMinS, displayMaxS)) {
+        placeMarker(line, mapToDisplayIndex(sourceCentre, displayMinS, displayMaxS), '*');
+    } else if (sourceCentre < displayMinS) {
         placeMarker(line, 1, '<');
     } else {
         placeMarker(line, width_m - 2, '>');
     }
 
-    if (mirroredBeamActive) {
-        const double mirroredCenterS = 2.0 * interactionPointS - bunchCenterS;
+    if (mirrorOn) {
+        const double mirroredCenterS = 2.0 * interactionPoint - sourceCentre;
 
         if (isInsideDisplay(mirroredCenterS, displayMinS, displayMaxS)) {
             placeMarker(line, mapToDisplayIndex(mirroredCenterS, displayMinS, displayMaxS), '+');
@@ -210,28 +198,18 @@ std::string BeamBeamWindowAnimation::renderCenters(
 }
 
 std::string BeamBeamWindowAnimation::renderLabels(
-        double beamBeamWindowBeginS, double beamBeamWindowEndS, double interactionPointS,
-        bool useFrozenBeamBeamWindowMesh) const {
-    const auto [displayMinS, displayMaxS] =
-            getDisplayRange(beamBeamWindowBeginS, beamBeamWindowEndS);
+        double elementBegin, double elementEnd, double interactionPoint) const {
+    const auto [displayMinS, displayMaxS] = getDisplayRange(elementBegin, elementEnd);
 
     std::string labels(width_m, ' ');
 
-    const std::size_t startIdx = mapToDisplayIndex(beamBeamWindowBeginS, displayMinS, displayMaxS);
-    const std::size_t ipIdx    = mapToDisplayIndex(interactionPointS, displayMinS, displayMaxS);
-    const std::size_t endIdx   = mapToDisplayIndex(beamBeamWindowEndS, displayMinS, displayMaxS);
+    const std::size_t startIdx = mapToDisplayIndex(elementBegin, displayMinS, displayMaxS);
+    const std::size_t ipIdx    = mapToDisplayIndex(interactionPoint, displayMinS, displayMaxS);
+    const std::size_t endIdx   = mapToDisplayIndex(elementEnd, displayMinS, displayMaxS);
 
     placeLabel(labels, startIdx, "S");
     placeLabel(labels, ipIdx, "IP");
     placeLabel(labels, endIdx, "E");
-
-    if (useFrozenBeamBeamWindowMesh) {
-        for (std::size_t idx = startIdx + 1; idx < endIdx; ++idx) {
-            if (labels[idx] == ' ') {
-                labels[idx] = '.';
-            }
-        }
-    }
 
     return labels;
 }

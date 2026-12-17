@@ -111,7 +111,7 @@ void BeamBeamReport::drawFrame(const SelfFieldQuery& query, double length, bool 
         if (!animation_m) animation_m = std::make_unique<BeamBeamWindowAnimation>();
         animation_m->render(
                 0.5 * (extent->tail + extent->head), extent->tail, extent->head, 0.0, length,
-                0.5 * length, mirror, false);
+                0.5 * length, mirror);
     } catch (const OpalException& error) {
         // Output of rank 0 only must not stop the other ranks in a later collective.
         std::cerr << "BeamBeam visualization disabled: " << error.what() << '\n';

@@ -258,8 +258,8 @@ TEST_F(BeamBeamReportTest, AnimationFramesOfAKnownExtent) {
 
     {
         BeamBeamWindowAnimation expected("expected.txt");
-        expected.render(4e-3, 3e-3, 5e-3, 0.0, length, 0.5 * length, true, false);
-        expected.render(4e-3, 3e-3, 5e-3, 0.0, length, 0.5 * length, false, false);
+        expected.render(4e-3, 3e-3, 5e-3, 0.0, length, 0.5 * length, true);
+        expected.render(4e-3, 3e-3, 5e-3, 0.0, length, 0.5 * length, false);
     }
     std::cout.rdbuf(cout);
     const std::string frames = contentOf("data/collision_ascii_frames.txt");

@@ -1,6 +1,6 @@
 //
 // Class BeamBeamWindowAnimation
-//   ASCII visualization helper for the beam-beam-window dynamics.
+//   Text animation of the source bunch and its mirror along a BEAMBEAM element.
 //
 // Copyright (c) 2026, Paul Scherrer Institut, Villigen PSI, Switzerland
 // All rights reserved
@@ -23,34 +23,30 @@
 #include <vector>
 
 /**
- * @brief ASCII visualization helper for the beam-beam-window dynamics.
+ * @brief Text animation of the source bunch and its mirror along a BEAMBEAM element.
  *
- * This utility renders a compact one-dimensional longitudinal view of the
- * interaction-point crossing. The rendered coordinate is one longitudinal coordinate
- * along the element, called `s` below, not the bunch-local `z` coordinate; the BEAMBEAM
- * element passes the `z` of its own frame, from 0 at its entrance to L at its exit.
+ * A frame is a one-dimensional view along the element axis. Every position is the z of the
+ * element frame in metres; the view shows the element and half its length before and after it.
+ * A frame has four lines:
+ * - the extent of the source, dotted;
+ * - the axis: `[` and `]` at the ends of the view and of the element, `|` at the interaction
+ *   point, the source extent dotted, the source centre as `*` and, while the mirror is on, the
+ *   mirror centre as `+`, reflected about the interaction point. A centre outside the view is
+ *   drawn as `<` or `>` at the edge, two centres in one column as `X`;
+ * - the extent of the source again;
+ * - the labels `S`, `IP` and `E` under the element entrance, the interaction point and the
+ *   element exit.
  *
- * The visualization distinguishes two mesh regimes:
- * - moving bunch-following mesh: a short dotted envelope around the physical bunch
- * - frozen beam-beam-window mesh: a dotted envelope spanning the full
- *   beam-beam window
- *
- * The physical bunch is rendered as `*`. When the mirrored-beam model is active,
- * the virtual partner bunch is rendered as `+`, mirrored about the interaction
- * point.
- *
- * Output is written to:
- * - the terminal as an animated ASCII display
- * - a frame dump file, currently `data/collision_ascii_frames.txt`, for later GIF
- *   generation
+ * Frames go to the terminal, where each one is drawn over the previous one, and to a frame
+ * file, by default `data/collision_ascii_frames.txt`.
  */
 class BeamBeamWindowAnimation {
 public:
     /**
-     * @brief Construct the ASCII beam-beam-window animation helper.
+     * @brief Open the frame file.
      *
-     * @param outputPath Path of the ASCII frame dump written for offline rendering.
-     * @param width Number of ASCII columns used for the longitudinal display.
+     * @param outputPath Path of the frame file.
+     * @param width Number of text columns of the view.
      * @pre Construct only on the output rank when visualization is requested.
      * Existing output is truncated; missing parent directories are created.
      * @throws OpalException If the output cannot be opened.
@@ -60,32 +56,25 @@ public:
             std::size_t width             = 100);
 
     /**
-     * @brief Render one beam-beam-window frame.
+     * @brief Draw one frame; every position is z in the element frame [m].
      *
-     * All longitudinal positions are expressed in the same coordinate `s` along
-     * the element.
-     *
-     * @param bunchCenterS Center of the physical bunch in `s`.
-     * @param meshBeginS Begin of the mesh footprint shown in the frame.
-     * @param meshEndS End of the mesh footprint shown in the frame.
-     * @param beamBeamWindowBeginS Begin of the active beam-beam window.
-     * @param beamBeamWindowEndS End of the active beam-beam window.
-     * @param interactionPointS Center of the interaction point.
-     * @param mirroredBeamActive True if the mirrored virtual bunch should be shown.
-     * @param useFrozenBeamBeamWindowMesh True if the longitudinal mesh is fixed
-     * over the beam-beam window, false if it is bunch-following.
-     * @throws OpalException If writing or flushing the frame dump fails.
+     * @param sourceCentre Centre of the source.
+     * @param sourceTail Smallest z of the source.
+     * @param sourceHead Largest z of the source.
+     * @param elementBegin Entrance of the element.
+     * @param elementEnd Exit of the element.
+     * @param interactionPoint The interaction point, the plane of the mirror.
+     * @param mirrorOn Draw the mirror centre.
+     * @throws OpalException If writing or flushing the frame file fails.
      */
     void render(
-            double bunchCenterS, double meshBeginS, double meshEndS, double beamBeamWindowBeginS,
-            double beamBeamWindowEndS, double interactionPointS, bool mirroredBeamActive,
-            bool useFrozenBeamBeamWindowMesh);
+            double sourceCentre, double sourceTail, double sourceHead, double elementBegin,
+            double elementEnd, double interactionPoint, bool mirrorOn);
 
 private:
-    /// Return the displayed `s` interval, including a symmetric margin around the beam-beam window.
-    std::pair<double, double> getDisplayRange(
-            double beamBeamWindowBeginS, double beamBeamWindowEndS) const;
-    /// Test whether a longitudinal position lies inside the displayed `s` interval.
+    /// The shown interval: the element and half its length on either side.
+    std::pair<double, double> getDisplayRange(double elementBegin, double elementEnd) const;
+    /// Test whether a longitudinal position lies inside the displayed interval.
     bool isInsideDisplay(double z, double displayMinZ, double displayMaxZ) const;
     /// Map a longitudinal coordinate to an ASCII column index.
     std::size_t mapToDisplayIndex(double z, double displayMinZ, double displayMaxZ) const;
@@ -95,30 +84,27 @@ private:
     bool isMarkerBackground(char ch) const;
     /// Place a bunch marker into a line buffer while preserving nearby frame delimiters.
     void placeMarker(std::string& line, std::size_t idx, char marker) const;
-    /// Render the dotted mesh envelope shown above, and optionally below, the main axis.
+    /// Render the dotted extent of the source shown above and below the axis.
     std::string renderMeshEnvelope(
-            double meshBeginS, double meshEndS, double beamBeamWindowBeginS,
-            double beamBeamWindowEndS) const;
-    /// Render the main axis with `S`, `IP`, `E`, the physical bunch, and the mirrored bunch.
+            double sourceTail, double sourceHead, double elementBegin, double elementEnd) const;
+    /// Render the axis with `S`, `IP`, `E`, the source and the mirror.
     std::string renderCenters(
-            double bunchCenterS, double meshBeginS, double meshEndS, double beamBeamWindowBeginS,
-            double beamBeamWindowEndS, double interactionPointS, bool mirroredBeamActive) const;
-    /// Render the label line for the beam-beam-window geometry.
-    std::string renderLabels(
-            double beamBeamWindowBeginS, double beamBeamWindowEndS, double interactionPointS,
-            bool useFrozenBeamBeamWindowMesh) const;
+            double sourceCentre, double sourceTail, double sourceHead, double elementBegin,
+            double elementEnd, double interactionPoint, bool mirrorOn) const;
+    /// Render the label line of the element ends and the interaction point.
+    std::string renderLabels(double elementBegin, double elementEnd, double interactionPoint) const;
     /// Update the live terminal animation.
     void writeToTerminal(const std::vector<std::string>& lines);
-    /// Append one frame to the ASCII dump file used by the movie script.
+    /// Append one frame to the frame file.
     void writeToFile(const std::vector<std::string>& lines);
 
-    /// Output stream for the persistent ASCII frame dump.
+    /// Output stream of the frame file.
     std::ofstream dump_m;
     /// Number of ASCII columns in the rendered view.
     std::size_t width_m;
     /// True until the first frame has been written to the terminal.
     bool firstFrame_m;
-    /// Sequential frame identifier used in the ASCII dump.
+    /// Sequential frame identifier used in the frame file.
     std::size_t frameId_m;
     /// Number of terminal lines occupied by the previously rendered frame.
     std::size_t prevLineCount_m;
