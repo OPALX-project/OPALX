@@ -17,7 +17,7 @@ BeamBeam::BeamBeam(const std::string& name, Settings settings)
 
 ElementType BeamBeam::getType() const { return ElementType::BEAMBEAM; }
 
-void BeamBeam::initialise(PartBunch_t* bunch) { report_m.start(bunch); }
+void BeamBeam::initialise(PartBunch_t* bunch) { report_m.start(bunch, settings_m.visualize); }
 
 void BeamBeam::goOffline() {
     report_m.finish();
@@ -59,7 +59,7 @@ std::optional<opalx::spacecharge::SelfFieldRequest> BeamBeam::selfFieldRequest(
     request.witnessRegion = region;
 
     if (report_m.askSnapshot()) request.snapshotLabel = "interaction_start";
-    report_m.record(query.time, request);
+    report_m.record(query, getGeometry().getElementLength(), request);
     return request;
 }
 

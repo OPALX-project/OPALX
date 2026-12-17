@@ -35,7 +35,8 @@
  * source's mean momentum, not the element axis. For a bunch whose mean momentum is tilted against
  * the element axis the plane is therefore tilted with the bunch; it still passes through the IP.
  *
- * The element prints what it requests in BB-DIAG lines (BeamBeamReport). In the first step of a
+ * The element prints what it requests in BB-DIAG lines and, with VISUALIZE, draws the crossing
+ * as a text animation (BeamBeamReport). In the first step of a
  * run in which it is asked, its request also asks for a snapshot of the source's charge density,
  * labelled interaction_start (SelfFieldRequest::snapshotLabel).
  */
@@ -46,7 +47,7 @@ public:
         double copyTime  = 0.0;              ///< COPY_TIME [s]; 0: the mirror is never on.
         bool rigidSource = false;            ///< BBRIGID.
         std::vector<std::size_t> witnesses;  ///< WITNESS_CONTAINERS: container indices, not 0.
-        bool visualize = false;              ///< VISUALIZE; stored only.
+        bool visualize = false;              ///< VISUALIZE: the animation of BeamBeamReport.
     };
 
     BeamBeam(const std::string& name, Settings settings);

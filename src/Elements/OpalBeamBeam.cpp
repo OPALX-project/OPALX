@@ -40,7 +40,11 @@ OpalBeamBeam::OpalBeamBeam()
             "NONE");
     itsAttr[VISUALIZE] = Attributes::makeBool(
             "VISUALIZE",
-            "Reserved for a text animation of the collision; no effect. Default: FALSE.", false);
+            "TRUE: while the first beam is in the element, draw its position and that of the "
+            "mirror along the element as a text animation in the terminal and in "
+            "data/collision_ascii_frames.txt; costs one reduction over the first beam per step. "
+            "Default: FALSE.",
+            false);
 
     registerOwnership();
 }
