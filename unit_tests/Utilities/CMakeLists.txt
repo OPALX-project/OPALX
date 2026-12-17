@@ -10,3 +10,6 @@ add_opalx_test(TestOpalException USE_GTEST_MAIN)
 
 # Attribute parsing coverage (OPAL parser interface)
 add_opalx_test(TestPredefinedString USE_GTEST_MAIN)
+
+# The text animation of a BEAMBEAM crossing
+add_opalx_test(TestBeamBeamWindowAnimation USE_GTEST_MAIN)

@@ -7,6 +7,7 @@ set (_INPUT_SRCS
 # Run side.
 set (_RUN_SRCS
     ArithmeticError.cpp
+    BeamBeamWindowAnimation.cpp
     CLRangeError.cpp
     ExpressionRandom.cpp
     DomainError.cpp
@@ -24,6 +25,7 @@ set (_RUN_SRCS
 
 set (HDRS
     ArithmeticError.h
+    BeamBeamWindowAnimation.h
     CLRangeError.h
     ElementList.h
     ExpressionRandom.h
