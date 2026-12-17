@@ -166,6 +166,8 @@ namespace opalx::test {
         double magnetic       = 0.0;
         double transverseE    = 0.0;  ///< Over E_x and E_y only.
         double longitudinalE  = 0.0;  ///< Over E_z only.
+        double electricError  = 0.0;  ///< Absolute L2 error of E [V/m].
+        double electricNorm   = 0.0;  ///< L2 norm of the analytic E [V/m].
         std::size_t nonFinite = 0;    ///< Non-finite components of E and B.
     };
 
@@ -208,6 +210,8 @@ namespace opalx::test {
         result.magnetic      = std::sqrt(errorB / normB);
         result.transverseE   = std::sqrt(errorT / normT);
         result.longitudinalE = std::sqrt(errorL / normL);
+        result.electricError = std::sqrt(errorT + errorL);
+        result.electricNorm  = std::sqrt(normT + normL);
         result.nonFinite     = static_cast<std::size_t>(nonFinite);
         return result;
     }

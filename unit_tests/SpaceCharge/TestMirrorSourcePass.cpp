@@ -14,7 +14,8 @@
  *   shifted Green functions, a charge sign other than +1 or -1), and a source that does not
  *   receive: its E and B stay zero while the backend solves still run.
  * - DISABLED_AccuracyScan, run by hand, prints a table of the mirror and direct field errors
- *   over the plane distance and the mesh for the bunch of the colliding-beam experiment:
+ *   over the plane distance and the mesh for the bunch of the colliding-beam experiment, the
+ *   mirror error also relative to the bunch's own field:
  *   TestMirrorSourcePass --gtest_also_run_disabled_tests --gtest_filter=*AccuracyScan*
  *
  * Every test runs on one rank with the OPEN backend, the INTEGRATED Green function and one
@@ -440,23 +441,28 @@ namespace opalx::spacecharge {
             std::printf(
                     "| mesh | particles | distance [mm] | mirror E | mirror B | direct E | "
                     "direct B | max gamma hz/hx | rest shift [m] | non-finite | mirror E_perp | "
-                    "mirror E_z |\n"
-                    "|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+                    "mirror E_z | mirror E error / direct E |\n"
+                    "|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
             for (const Case& scan :
                  {Case{{32, 32, 64}, 100000}, Case{{64, 64, 128}, 100000},
                   Case{{64, 64, 128}, 400000}}) {
                 for (const double distance : {0.0, 0.3e-3, 1.0e-3, 3.0e-3, 10.0e-3}) {
                     const auto measured = measureMirror(
                             binnedConfig(scan.mesh), source, scan.particles, distance);
+                    // The mirror error on the scale of the bunch's own field: far from the
+                    // plane the mirror field is small, so its relative error says little.
+                    const double errorOnDirectScale =
+                            measured.mirror.electricError / measured.direct.electricNorm;
                     std::printf(
                             "| %zux%zux%zu | %zu | %.1f | %.3e | %.3e | %.3e | %.3e | %.3e | "
-                            "%.4e | %zu | %.3e | %.3e |\n",
+                            "%.4e | %zu | %.3e | %.3e | %.3e |\n",
                             scan.mesh[0], scan.mesh[1], scan.mesh[2], scan.particles,
                             1.0e3 * distance, measured.mirror.electric, measured.mirror.magnetic,
                             measured.direct.electric, measured.direct.magnetic,
                             measured.largestAspect, measured.restFrameShift,
                             measured.mirror.nonFinite + measured.direct.nonFinite,
-                            measured.mirror.transverseE, measured.mirror.longitudinalE);
+                            measured.mirror.transverseE, measured.mirror.longitudinalE,
+                            errorOnDirectScale);
                     std::fflush(stdout);
                 }
             }
