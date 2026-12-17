@@ -205,15 +205,25 @@ public:
             const std::string& solveTag);
 
     /**
-     * @brief Write the charge density @p rho of a space-charge solve with @p snapshot.
-     *        Collective.
+     * @brief Whether writeChargeDensity() would write a snapshot labelled @p label of step
+     *        @p step; a solver asks before it keeps a copy of the charge density.
+     *
+     * True with HDF5 output or ASCIIDUMP on a run of one MPI rank. On more ranks the first call
+     * that would otherwise be true warns once per run that the snapshot is not written. The
+     * answer is the same on every rank.
+     */
+    bool takesChargeDensity(const std::string& label, long long step);
+
+    /**
+     * @brief Write the charge density @p rho of a space-charge solve with @p snapshot, if
+     *        takesChargeDensity() is true for it. Collective.
      *
      * @p rho is written as the solver normalized it (field_stage
      * "normalized_primary_rho_before_solve"): the deposit of the source before the Poisson solve,
-     * not physical C/m^3. With HDF5 output and without ASCIIDUMP it becomes one step of
-     * data/<basename>-RHO_scalar-collwin_vis.h5 (H5BeamBeamDiagnosticsWriter), else the text
-     * file data/<basename>-RHO_scalar-collwin_vis-<step>.dat. Only a run on one MPI rank writes
-     * it; on more ranks the first call warns and no snapshot is written.
+     * not physical C/m^3. With ASCIIDUMP it goes to the text file
+     * data/<basename>-RHO_scalar-collwin_vis-<step>.dat; with HDF5 output and without ASCIIDUMP
+     * it becomes one step of data/<basename>-RHO_scalar-collwin_vis.h5
+     * (H5BeamBeamDiagnosticsWriter). With neither nothing is written.
      */
     void writeChargeDensity(const ChargeDensitySnapshot& snapshot, const Field_t<3>& rho);
 
@@ -250,7 +260,7 @@ private:
     // Writer for dirichlet-plane diagnostics (rank 0 only).
     std::unique_ptr<DirichletPlaneWriter> dirichletPlaneWriter_m;
 
-    /// Set once writeChargeDensity() has warned that it writes on one MPI rank only.
+    /// Set once takesChargeDensity() has warned that snapshots are written on one MPI rank only.
     bool warnedChargeDensityRanks_m = false;
 
     /// Timer to track statistics write time.

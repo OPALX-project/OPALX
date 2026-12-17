@@ -46,7 +46,8 @@ namespace opalx::spacecharge {
      * not together with an active Dirichlet plane), and may leave the primary's E and B zero.
      * It may also name witness containers: the mesh then covers their particles inside the
      * witness region as well, and gatherOntoWitnesses() hands them the field of the solve later.
-     * With a snapshot label the charge density of the primary goes to the data sink.
+     * With a snapshot label the charge density of the primary goes to the data sink, if the sink
+     * takes it (DataSink::takesChargeDensity()); otherwise it is not copied.
      *
      * Particle containers, the data sink, and bunch state are borrowed. Field storage, the Poisson
      * solver, and orchestration helpers are owned.
@@ -94,6 +95,8 @@ namespace opalx::spacecharge {
             double mirrorPlaneZ     = 0.0;  ///< Mirror plane of PassKind::Mirror, solve frame [m].
             double mirrorChargeSign = 1.0;
             bool sourceReceives     = true;
+            /// Keep the primary's charge density for the data sink (writeChargeSnapshot()).
+            bool chargeSnapshot = false;
         };
 
         struct PassProperties {

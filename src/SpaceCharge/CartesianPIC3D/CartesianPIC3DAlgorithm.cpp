@@ -263,7 +263,7 @@ namespace opalx::spacecharge {
         SpaceChargeSolveResult result;
         witnessGather_m.reset();
         chargeSnapshot_m.reset();
-        const SolvePlan plan = makeSolvePlan(context.stepState());
+        SolvePlan plan = makeSolvePlan(context.stepState());
 
         auto fixedState = bunchState_m->fixedCartesianDomain();
         if (config_m.periodicBox > 0.0) {
@@ -313,6 +313,11 @@ namespace opalx::spacecharge {
                 result.redistributions += domainUpdater_m.updateForSolve(
                         DomainCoordinateFrame::Beam, context, plan.activeDirichletPlane,
                         fixedDomain ? &*fixedState : nullptr, *fieldStorage_m, *poissonSolver_m);
+                const std::optional<SelfFieldRequest>& request = context.stepState().request;
+                plan.chargeSnapshot = request.has_value() && !request->snapshotLabel.empty()
+                                      && dataSink_m->takesChargeDensity(
+                                              request->snapshotLabel,
+                                              static_cast<long long>(context.stepState().step));
                 if (solveInBeamFrame(context, plan, result)) {
                     keepWitnessGather(context, plan);
                     writeChargeSnapshot(context, plan);
@@ -708,8 +713,7 @@ namespace opalx::spacecharge {
         }
         m << endl;
 
-        const std::optional<SelfFieldRequest>& request = context.stepState().request;
-        if (pass == PassKind::Primary && request.has_value() && !request->snapshotLabel.empty()) {
+        if (pass == PassKind::Primary && plan.chargeSnapshot) {
             // The OPEN backend writes its potential into rho.
             chargeSnapshot_m.emplace(fieldStorage_m->chargeDensity().deepCopy());
         }

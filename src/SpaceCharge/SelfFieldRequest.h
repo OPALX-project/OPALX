@@ -61,8 +61,9 @@ namespace opalx::spacecharge {
         /**
          * Non-empty: the solve hands the charge density of the source with this label to
          * DataSink::writeChargeDensity(), as deposited for the last energy bin (the whole bunch
-         * unbinned) before the Poisson solve overwrites it. A solve whose only deposit includes
-         * image charges hands none, and a step whose solve is skipped (MINBINEMITTED) loses it.
+         * unbinned) before the Poisson solve overwrites it, if DataSink::takesChargeDensity()
+         * says it is written. A solve whose only deposit includes image charges hands none, and a
+         * step whose solve is skipped (MINBINEMITTED) loses it.
          */
         std::string snapshotLabel;
     };

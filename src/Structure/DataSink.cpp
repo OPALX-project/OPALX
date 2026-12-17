@@ -326,20 +326,31 @@ void DataSink::dumpBinConfig(
     binConfigWriter_m->writeEntry(step, time, preMerge, binCounts, binWidths, xMin);
 }
 
+bool DataSink::takesChargeDensity(const std::string& label, long long step) {
+    if (!options_m.enableHDF5 && !options_m.asciiDump) {
+        return false;
+    }
+    if (ippl::Comm->size() == 1) {
+        return true;
+    }
+    if (!warnedChargeDensityRanks_m) {
+        warnedChargeDensityRanks_m = true;
+        Inform m("DataSink::takesChargeDensity");
+        m << level1 << "Charge-density snapshots are written on one MPI rank only; the snapshot \""
+          << label << "\" of step " << step
+          << " is not written. Further occurrences are not reported." << endl;
+    }
+    return false;
+}
+
 void DataSink::writeChargeDensity(const ChargeDensitySnapshot& snapshot, const Field_t<3>& rho) {
-    Inform m("DataSink::writeChargeDensity");
-    if (ippl::Comm->size() != 1) {
-        if (!warnedChargeDensityRanks_m) {
-            warnedChargeDensityRanks_m = true;
-            m << level1 << "Charge-density snapshots are written on one MPI rank only; the "
-              << "snapshot \"" << snapshot.label << "\" of step " << snapshot.step
-              << " is not written. Further occurrences are not reported." << endl;
-        }
+    if (!takesChargeDensity(snapshot.label, snapshot.step)) {
         return;
     }
 
+    Inform m("DataSink::writeChargeDensity");
     std::string fileName;
-    if (options_m.enableHDF5 && !options_m.asciiDump) {
+    if (!options_m.asciiDump) {
         H5BeamBeamDiagnosticsWriter::StepMetadata meta;
         meta.globalStep      = snapshot.step;
         meta.time            = snapshot.time;

@@ -82,8 +82,10 @@ namespace {
             std::unique_ptr<NumericalIntegrator> integrator;
         };
 
-        /// The source, the witnesses on the mirror plane and the element with @p settings.
-        std::unique_ptr<Run> makeRun(BeamBeam::Settings settings) const {
+        /// The source, the witnesses on the mirror plane and the element with @p settings; the
+        /// data sink with @p sinkOptions writes into the test directory, without H5 phase space.
+        std::unique_ptr<Run> makeRun(
+                BeamBeam::Settings settings, const DataSinkOptions& sinkOptions = {}) const {
             auto run        = std::make_unique<Run>();
             const auto beam = opalx::test::makeKeywordObject<Beam>("BEAM", "BEAM");
             CartesianPIC3DConfig config;
@@ -102,7 +104,7 @@ namespace {
             run->bunch->setTimeStep(dt_m);
             run->bunch->setT(t0_m);
             run->sink = std::make_unique<DataSink>(
-                    DataSinkOptions{}, std::vector<H5PartWrapper*>{}, 2,
+                    sinkOptions, std::vector<H5PartWrapper*>{}, 2,
                     (directory_m.path() / "sink").string(), "test.in");
 
             auto element = std::make_shared<BeamBeam>("IP1", std::move(settings));
@@ -261,21 +263,26 @@ namespace {
     }
 
     // Over four steps in the element, with COPY_TIME reached in the third, the source's charge
-    // density is written once, in the third step, with the step and the mirror plane in the
-    // solve frame.
+    // density is written once with ASCIIDUMP, in the third step, with the step and the mirror
+    // plane in the solve frame. Without ASCIIDUMP and HDF5 the same steps write none.
     TEST_F(BeamBeamStepTest, ChargeDensitySnapshotOnceInTheFirstMirrorStep) {
-        const auto run = makeRun(settings(t0_m + 1.5 * dt_m));
-        run->bunch->setGlobalTrackStep(5);
-        for (int step = 0; step < 4; ++step) {
-            run->integrator->advance();
-            run->bunch->setT(run->bunch->getT() + dt_m);
-            run->bunch->incTrackSteps();
-        }
-        std::vector<std::filesystem::path> snapshots;
-        for (const auto& entry : std::filesystem::directory_iterator(directory_m.path())) {
-            if (entry.path().filename().string().find("RHO_scalar") != std::string::npos)
-                snapshots.push_back(entry.path());
-        }
+        const auto snapshotsAfterFourSteps = [this](const DataSinkOptions& sinkOptions) {
+            const auto run = makeRun(settings(t0_m + 1.5 * dt_m), sinkOptions);
+            run->bunch->setGlobalTrackStep(5);
+            for (int step = 0; step < 4; ++step) {
+                run->integrator->advance();
+                run->bunch->setT(run->bunch->getT() + dt_m);
+                run->bunch->incTrackSteps();
+            }
+            std::vector<std::filesystem::path> snapshots;
+            for (const auto& entry : std::filesystem::directory_iterator(directory_m.path())) {
+                if (entry.path().filename().string().find("RHO_scalar") != std::string::npos)
+                    snapshots.push_back(entry.path());
+            }
+            return snapshots;
+        };
+        EXPECT_TRUE(snapshotsAfterFourSteps({}).empty());
+        const auto snapshots = snapshotsAfterFourSteps({.asciiDump = true});
         ASSERT_EQ(snapshots.size(), 1u);
         EXPECT_EQ(snapshots[0].filename().string(), "sink-RHO_scalar-collwin_vis-000007.dat");
 

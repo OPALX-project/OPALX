@@ -1,7 +1,7 @@
 /**
  * @file TestDataSinkChargeDensity.cpp
  * @brief Charge-density snapshots of DataSink: the HDF5 step with its metadata, the text file of
- *        ASCIIDUMP or of a run without HDF5, and the one-rank rule.
+ *        ASCIIDUMP, nothing without HDF5 and ASCIIDUMP, and the one-rank rule with its warning.
  */
 #include <gtest/gtest.h>
 
@@ -15,6 +15,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -178,24 +179,26 @@ namespace {
         EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
     }
 
-    // Without HDF5, and with HDF5 and ASCIIDUMP, the snapshot is a text file named by its step.
-    TEST_F(DataSinkChargeDensityTest, TextSnapshotWithoutHdfOrWithAsciiDump) {
+    // With ASCIIDUMP, also together with HDF5, the snapshot is a text file named by its step.
+    TEST_F(DataSinkChargeDensityTest, TextSnapshotWithAsciiDump) {
         if (ippl::Comm->size() != 1) GTEST_SKIP() << "one rank only";
-        DataSinkOptions withAscii;
-        withAscii.enableHDF5 = true;
-        withAscii.asciiDump  = true;
-        auto wrapper         = std::make_unique<H5PartWrapperForPT>(
-                (directory_m.path() / "run.h5").string(), withAscii, H5_O_WRONLY);
+        DataSinkOptions withHdf;
+        withHdf.enableHDF5 = true;
+        withHdf.asciiDump  = true;
+        auto wrapper       = std::make_unique<H5PartWrapperForPT>(
+                (directory_m.path() / "run.h5").string(), withHdf, H5_O_WRONLY);
         for (const bool hdf : {false, true}) {
             const std::filesystem::path file =
                     stem() + "-RHO_scalar-collwin_vis-00000" + (hdf ? "8" : "7") + ".dat";
             auto shot = snapshot();
             shot.step = hdf ? 8 : 7;
             if (hdf) {
-                DataSink sink(withAscii, {wrapper.get()}, 1, stem(), "test.in");
+                DataSink sink(withHdf, {wrapper.get()}, 1, stem(), "test.in");
+                EXPECT_TRUE(sink.takesChargeDensity(shot.label, shot.step));
                 sink.writeChargeDensity(shot, fields_m->chargeDensity());
             } else {
-                DataSink sink({}, {}, 1, stem(), "test.in");
+                DataSink sink({.asciiDump = true}, {}, 1, stem(), "test.in");
+                EXPECT_TRUE(sink.takesChargeDensity(shot.label, shot.step));
                 sink.writeChargeDensity(shot, fields_m->chargeDensity());
             }
             ASSERT_TRUE(std::filesystem::exists(file)) << file;
@@ -233,18 +236,51 @@ namespace {
         EXPECT_FALSE(std::filesystem::exists(stem() + "-RHO_scalar-collwin_vis.h5"));
     }
 
-    // On more than one rank nothing is written. By hand: mpirun -n 2 ./TestDataSinkChargeDensity
+    // Without HDF5 and ASCIIDUMP no snapshot is taken or written.
+    TEST_F(DataSinkChargeDensityTest, NothingWithoutHdfOrAsciiDump) {
+        if (ippl::Comm->size() != 1) GTEST_SKIP() << "one rank only";
+        DataSink sink({}, {}, 1, stem(), "test.in");
+        EXPECT_FALSE(sink.takesChargeDensity("interaction_start", 7));
+        sink.writeChargeDensity(snapshot(), fields_m->chargeDensity());
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(directory_m.path()))
+            EXPECT_EQ(entry.path().string().find("RHO"), std::string::npos) << entry.path();
+    }
+
+    // On more than one rank nothing is taken or written; the first refusal of a snapshot that
+    // would otherwise be written warns, once. By hand: mpirun -n 2 ./TestDataSinkChargeDensity
     TEST_F(DataSinkChargeDensityTest, NothingIsWrittenOnMoreRanks) {
         if (ippl::Comm->size() != 2) GTEST_SKIP() << "needs two ranks";
         opalx::test::TemporaryDirectory shared;
         shared.create("opalx-data-sink-rho-ranks", ippl::Comm->getCommunicator());
         const std::string stemOnAllRanks = (shared.path() / "run").string();
-        DataSink sink({}, {}, 1, stemOnAllRanks, "test.in");
-        sink.writeChargeDensity(snapshot(), fields_m->chargeDensity());
-        sink.writeChargeDensity(snapshot(), fields_m->chargeDensity());
+        const int level                  = ippl::Info->getOutputLevel();
+        ippl::Info->setOutputLevel(1);
+        std::ostringstream output;
+        std::streambuf* const previous = std::cout.rdbuf(output.rdbuf());
+        {
+            DataSink silent({}, {}, 1, stemOnAllRanks, "test.in");
+            EXPECT_FALSE(silent.takesChargeDensity("interaction_start", 7));
+            DataSink sink({.asciiDump = true}, {}, 1, stemOnAllRanks, "test.in");
+            EXPECT_FALSE(sink.takesChargeDensity("interaction_start", 7));
+            EXPECT_FALSE(sink.takesChargeDensity("interaction_start", 8));
+            sink.writeChargeDensity(snapshot(), fields_m->chargeDensity());
+        }
+        std::cout.rdbuf(previous);
+        ippl::Info->setOutputLevel(level);
         ippl::Comm->barrier();
         for (const auto& entry : std::filesystem::recursive_directory_iterator(shared.path()))
             EXPECT_EQ(entry.path().string().find("RHO"), std::string::npos) << entry.path();
+        const std::string text = output.str();
+        const std::string warning =
+                "written on one MPI rank only; the snapshot \"interaction_start\" of step 7 is not "
+                "written";
+        if (ippl::Comm->rank() == 0) {
+            EXPECT_NE(text.find(warning), std::string::npos) << text;
+            EXPECT_EQ(text.find(warning), text.rfind(warning)) << text;
+            EXPECT_EQ(text.find("of step 8"), std::string::npos) << text;
+        } else {
+            EXPECT_EQ(text.find(warning), std::string::npos) << text;
+        }
         ippl::Comm->barrier();
     }
 

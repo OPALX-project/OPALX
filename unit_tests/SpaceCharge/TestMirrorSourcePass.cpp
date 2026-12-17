@@ -14,7 +14,7 @@
  *   shifted Green functions, a charge sign other than +1 or -1), and a source that does not
  *   receive: its E and B stay zero while the backend solves still run.
  * - A request with a snapshot label hands the source's charge density before the Poisson solve
- *   to the data sink.
+ *   to the data sink, and costs no copy of it if the sink writes no snapshot.
  * - DISABLED_AccuracyScan, run by hand, prints a table of the mirror and direct field errors
  *   over the plane distance and the mesh for the bunch of the colliding-beam experiment, the
  *   mirror error also relative to the bunch's own field:
@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -67,6 +68,14 @@ namespace opalx::spacecharge {
             return offset
                    * (charge * enclosed
                       / (4.0 * Physics::pi * Physics::epsilon_0 * radius * radius * radius));
+        }
+
+        /// Deep copies counted by countDeepCopy() while it is the Kokkos deep-copy callback.
+        std::size_t deepCopies = 0;
+        void countDeepCopy(
+                Kokkos::Tools::SpaceHandle, const char*, const void*, Kokkos::Tools::SpaceHandle,
+                const char*, const void*, std::uint64_t) {
+            ++deepCopies;
         }
 
         /// Measurement of one mirror solve; errors against the analytic Gaussian fields.
@@ -142,13 +151,15 @@ namespace opalx::spacecharge {
                  * @param toLab Reference frame to the lab.
                  * @param toSolve Reference frame to the solve frame; @p bunch is given in the
                  *        solve frame.
+                 * @param sinkOptions Options of the data sink; it writes no H5 phase space.
                  */
                 Run(const CartesianPIC3DConfig& config, const GaussianBunch& bunch,
                     std::size_t count, const CoordinateSystemTrafo& toLab = {},
-                    const CoordinateSystemTrafo& toSolve = {})
+                    const CoordinateSystemTrafo& toSolve = {},
+                    const DataSinkOptions& sinkOptions   = {})
                     : domain(makeCartesianDomainConfig(config)),
                       particles(domain.mesh(), domain.layout()),
-                      sink(DataSinkOptions{}, {}, 1, OpalData::getInstance()->getInputBasename(),
+                      sink(sinkOptions, {}, 1, OpalData::getInstance()->getInputBasename(),
                            OpalData::getInstance()->getInputFn()) {
                     particles.setBunchStateHandler(state);
                     particles.createParticles(count);
@@ -439,14 +450,13 @@ namespace opalx::spacecharge {
         }
 
         // A request with a snapshot label hands the source's charge density, as deposited before
-        // the Poisson solve, to the data sink; without a label nothing is written. The sink of
-        // the fixture writes text files.
+        // the Poisson solve, to a data sink with ASCIIDUMP; without a label nothing is written.
         TEST_F(MirrorSourcePassTest, SnapshotLabelHandsTheSourceDensityToTheSink) {
             GaussianBunch source;
             source.sigma  = Vector(1.0e-3);
             source.charge = -1.0e-12;
             source.gamma  = 2.0;
-            Run run(binnedConfig({8, 8, 8}), source, 256);
+            Run run(binnedConfig({8, 8, 8}), source, 256, {}, {}, {.asciiDump = true});
             const std::string stem = OpalData::getInstance()->getInputBasename();
             const auto fileOf      = [&stem](int step) {
                 return stem + "-RHO_scalar-collwin_vis-00000" + std::to_string(step) + ".dat";
@@ -497,6 +507,43 @@ namespace opalx::spacecharge {
             EXPECT_NEAR(hx, spacing[0], 1e-11 * spacing[0]);
             const double charge = sum * hx * hy * hz * source.gamma * Physics::epsilon_0;
             EXPECT_NEAR(charge, source.charge, 1e-9 * std::abs(source.charge));
+        }
+
+        // A sink that writes no snapshot (neither HDF5 nor ASCIIDUMP) costs a labelled request no
+        // copy of the charge density: the solve makes as many deep copies as one without the
+        // label. A sink with ASCIIDUMP makes the solve copy it.
+        TEST_F(MirrorSourcePassTest, NoDensityCopyForASinkThatWritesNone) {
+            GaussianBunch source;
+            source.sigma           = Vector(1.0e-3);
+            source.charge          = -1.0e-12;
+            source.gamma           = 2.0;
+            auto labelled          = mirrorRequest(Vector(0.0, 0.0, 2.0e-3));
+            labelled.snapshotLabel = "interaction_start";
+            const auto unlabelled  = mirrorRequest(Vector(0.0, 0.0, 2.0e-3));
+            const std::string stem = OpalData::getInstance()->getInputBasename();
+
+            Kokkos::Tools::Experimental::set_begin_deep_copy_callback(countDeepCopy);
+            Run quiet(binnedConfig({8, 8, 8}), source, 256);
+            (void)quiet.solve({}, unlabelled, 0);
+            deepCopies = 0;
+            (void)quiet.solve({}, unlabelled, 1);
+            const std::size_t withoutLabel = deepCopies;
+            deepCopies                     = 0;
+            (void)quiet.solve({}, labelled, 2);
+            const std::size_t quietLabel = deepCopies;
+
+            Run writing(binnedConfig({8, 8, 8}), source, 256, {}, {}, {.asciiDump = true});
+            (void)writing.solve({}, unlabelled, 0);
+            deepCopies = 0;
+            (void)writing.solve({}, labelled, 3);
+            const std::size_t writingLabel = deepCopies;
+            Kokkos::Tools::Experimental::set_begin_deep_copy_callback(nullptr);
+
+            EXPECT_GT(withoutLabel, 0u);
+            EXPECT_EQ(quietLabel, withoutLabel);
+            EXPECT_GT(writingLabel, withoutLabel);
+            EXPECT_FALSE(std::filesystem::exists(stem + "-RHO_scalar-collwin_vis-000002.dat"));
+            EXPECT_TRUE(std::filesystem::exists(stem + "-RHO_scalar-collwin_vis-000003.dat"));
         }
 
         TEST_F(MirrorSourcePassTest, DISABLED_AccuracyScan) {
