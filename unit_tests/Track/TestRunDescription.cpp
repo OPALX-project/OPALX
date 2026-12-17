@@ -188,6 +188,14 @@ TEST_F(RunDescriptionTest, FirstContainerDumpFrequency) {
     EXPECT_NE(section(dump(2), "options").find("c0PsDumpFreq = 3\n"), std::string::npos);
 }
 
+// OPTION SCFIELDDUMPSTEPS reaches the frozen options; -1, the default, writes no such dump.
+TEST_F(RunDescriptionTest, SelfFieldDumpSteps) {
+    run(common + trackAndRun + "OPTION, SCFIELDDUMPSTEPS = 4;" + trackAndRun
+        + "OPTION, SCFIELDDUMPSTEPS = -1;");
+    EXPECT_NE(section(dump(1), "options").find("scFieldDumpSteps = -1\n"), std::string::npos);
+    EXPECT_NE(section(dump(2), "options").find("scFieldDumpSteps = 4\n"), std::string::npos);
+}
+
 TEST_F(RunDescriptionTest, TimeIntegratorOfTheTrack) {
     run(common + trackAndRun + R"(
         TRACK, LINE = L1, BEAM = B1, TIMEINTEGRATOR = "BORIS-PRESTEP";

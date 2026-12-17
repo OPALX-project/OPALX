@@ -56,6 +56,7 @@ namespace {
         TELL,
         PSDUMPFREQ,
         C0PSDUMPFREQ,
+        SCFIELDDUMPSTEPS,
         STATDUMPFREQ,
         STEPINFOFQ,
         PRINTRANKDISTRFQ,
@@ -142,6 +143,14 @@ Option::Option()
             "Positive values are checked on global PSDUMPFREQ dump steps. "
             "The dump of the last step includes container 0. Default: -1.",
             c0PsDumpFreq);
+
+    itsAttr[SCFIELDDUMPSTEPS] = Attributes::makeReal(
+            "SCFIELDDUMPSTEPS",
+            "With ENABLEHDF5, also write the phase space of all particle containers right "
+            "after the self-field solve of every global step up to and including this one, "
+            "before external fields are added (with EBDUMP: the self field at the particles). "
+            "A negative value writes none. Default: -1.",
+            scFieldDumpSteps);
 
     itsAttr[STATDUMPFREQ] = Attributes::makeReal(
             "STATDUMPFREQ",
@@ -414,6 +423,7 @@ Option::Option()
     Attributes::setReal(itsAttr[SEED], seed);
     Attributes::setReal(itsAttr[PSDUMPFREQ], psDumpFreq);
     Attributes::setReal(itsAttr[C0PSDUMPFREQ], c0PsDumpFreq);
+    Attributes::setReal(itsAttr[SCFIELDDUMPSTEPS], scFieldDumpSteps);
     Attributes::setReal(itsAttr[STATDUMPFREQ], statDumpFreq);
     Attributes::setReal(itsAttr[STEPINFOFQ], stepInfoFreq);
     Attributes::setReal(itsAttr[PRINTRANKDISTRFQ], printRankDistrFreq);
@@ -557,6 +567,10 @@ void Option::execute() {
 
     if (itsAttr[C0PSDUMPFREQ]) {
         c0PsDumpFreq = int(Attributes::getReal(itsAttr[C0PSDUMPFREQ]));
+    }
+
+    if (itsAttr[SCFIELDDUMPSTEPS]) {
+        scFieldDumpSteps = int(Attributes::getReal(itsAttr[SCFIELDDUMPSTEPS]));
     }
 
     if (itsAttr[STATDUMPFREQ]) {

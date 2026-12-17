@@ -131,6 +131,17 @@ public:
             int reportedBinCount);
 
     /**
+     * @brief With HDF5 output, write the phase space of every non-empty container, external
+     *        fields 0, if the global step of @p bunch is from 0 up to SCFIELDDUMPSTEPS
+     *        (DataSinkOptions::scFieldDumpSteps). Collective.
+     *
+     * The integrator calls it right after the self-field solve of a step, before external fields
+     * are added, so that with EBDUMP the records hold the self field at the particles. Container
+     * 0 is written whatever C0PSDUMPFREQ says. Each record is a step of the phase-space files.
+     */
+    void writeSelfFieldDump(PartBunch_t& bunch);
+
+    /**
      * @brief Write H5 phase-space data with per-container external fields.
      * @param beam Borrowed particle bunch; DataSink does not own or retain it.
      * @param referenceFields External field at the reference particle of each container.

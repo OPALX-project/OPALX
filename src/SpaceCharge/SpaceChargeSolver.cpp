@@ -15,7 +15,7 @@ namespace opalx::spacecharge {
 
     using opalx::moments::Moment;
 
-    void SpaceChargeSolver::solveStep(
+    bool SpaceChargeSolver::solveStep(
             const PartBunch_t& bunch, int minBinEmitted,
             const std::function<EmissionProgress()>& emissionProgress,
             std::optional<SelfFieldRequest> request) {
@@ -23,13 +23,13 @@ namespace opalx::spacecharge {
         witnessFieldsReady_m = false;
         if (solveOnlyOnRequest_m && !request.has_value()) {
             m << level4 << "No self-field request in this step: no space-charge solve." << endl;
-            return;
+            return false;
         }
         const size_t totalParticles = bunch.getTotalNumAllContainers();
         if (totalParticles <= static_cast<size_t>(minBinEmitted)) {
             m << level4 << "Skipping space charge until more than MINBINEMITTED=" << minBinEmitted
               << " particles are present (total=" << totalParticles << ")." << endl;
-            return;
+            return false;
         }
 
         const auto frame    = stepSolveFrame(bunch, solveFrame());
@@ -55,6 +55,7 @@ namespace opalx::spacecharge {
         solve(context);
         bunch.requireReferenceFrame("SpaceChargeSolver::solveStep");
         m << level3 << "Compute space-charge fields done." << endl;
+        return true;
     }
 
     void SpaceChargeSolver::gatherOntoWitnesses(const PartBunch_t& bunch) {

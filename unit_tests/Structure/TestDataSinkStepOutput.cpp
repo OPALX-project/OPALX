@@ -1,7 +1,8 @@
 //
 // Tests of the step output of DataSink: which outputs are due at a step, the moments they read,
-// that writeStep() writes handed-in moments instead of computing them again, and the phase-space
-// dumps of container 0 under C0PSDUMPFREQ.
+// that writeStep() writes handed-in moments instead of computing them again, the phase-space
+// dumps of container 0 under C0PSDUMPFREQ, and the dumps after the self-field solve of
+// SCFIELDDUMPSTEPS.
 //
 #include <gtest/gtest.h>
 
@@ -226,5 +227,51 @@ namespace {
         EXPECT_EQ(dumpsOf(4), (Steps{2, 3}));
         EXPECT_EQ(dumpsOf(2), (Steps{3, 3}));
         EXPECT_EQ(dumpsOf(3), (Steps{1, 3}));
+    }
+
+    // Up to and including step SCFIELDDUMPSTEPS every container is written, container 0 also
+    // with C0PSDUMPFREQ = 0; -1 writes nothing, and neither does a run without HDF5.
+    TEST_F(DataSinkStepOutputTest, SelfFieldDumpsUpToTheirLastStep) {
+        const auto dumpsOf = [this](int scFieldDumpSteps) {
+            DataSinkOptions options;
+            options.enableHDF5       = true;
+            options.c0PsDumpFreq     = 0;
+            options.scFieldDumpSteps = scFieldDumpSteps;
+            const std::string stem =
+                    (directory_m.path() / ("sc-" + std::to_string(scFieldDumpSteps + 1))).string();
+            const std::array<std::string, 2> files{stem + "_c0.h5", stem + "_c1.h5"};
+            {
+                std::vector<std::unique_ptr<H5PartWrapperForPT>> wrappers;
+                std::vector<H5PartWrapper*> borrowed;
+                for (const std::string& file : files) {
+                    wrappers.push_back(
+                            std::make_unique<H5PartWrapperForPT>(file, options, H5_O_WRONLY));
+                    borrowed.push_back(wrappers.back().get());
+                }
+                DataSink sink(options, borrowed, 2, stem, "test.in");
+                for (long long step = 0; step < 4; ++step) {
+                    bunch_m->setGlobalTrackStep(step);
+                    sink.writeSelfFieldDump(*bunch_m);
+                }
+            }
+            std::array<h5_ssize_t, 2> result{};
+            for (std::size_t i = 0; i < files.size(); ++i) {
+                auto props    = H5CreateFileProp();
+                MPI_Comm comm = ippl::Comm->getCommunicator();
+                EXPECT_EQ(H5SetPropFileMPIOCollective(props, &comm), H5_SUCCESS);
+                auto file = H5OpenFile(files[i].c_str(), H5_O_RDONLY, props);
+                EXPECT_EQ(H5CloseProp(props), H5_SUCCESS);
+                result[i] = H5GetNumSteps(file);
+                EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
+            }
+            return result;
+        };
+        EXPECT_EQ(dumpsOf(-1), (std::array<h5_ssize_t, 2>{0, 0}));
+        EXPECT_EQ(dumpsOf(0), (std::array<h5_ssize_t, 2>{1, 1}));
+        EXPECT_EQ(dumpsOf(1), (std::array<h5_ssize_t, 2>{2, 2}));
+
+        DataSink withoutHdf(
+                {.scFieldDumpSteps = 3}, {}, 2, (directory_m.path() / "nohdf").string(), "test.in");
+        EXPECT_NO_THROW(withoutHdf.writeSelfFieldDump(*bunch_m));
     }
 }  // namespace

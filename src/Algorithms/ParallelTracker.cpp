@@ -55,7 +55,8 @@ ParallelTracker::ParallelTracker(TrackingSetup setup)
       integrator_m(makeNumericalIntegrator(
               setup.timeIntegrator,
               {*setup.bunch, itsOpalBeamline_m, *setup.spaceChargeSolver, emittingSamplers_m,
-               setup.dirichletPlane, options_m.minBinEmitted, options_m.aggressiveStateSync})),
+               setup.dirichletPlane, options_m.minBinEmitted, options_m.aggressiveStateSync,
+               setup.dataSink})),
       stepProcessesTimer_m(IpplTimings::getTimer("Step: processes")),
       stepReferenceTimer_m(IpplTimings::getTimer("Step: reference")),
       stepRemoveLostTimer_m(IpplTimings::getTimer("Step: remove lost")),

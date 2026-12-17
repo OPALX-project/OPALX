@@ -225,6 +225,17 @@ void DataSink::writeDumps(
     }
 }
 
+void DataSink::writeSelfFieldDump(PartBunch_t& bunch) {
+    const long long step = bunch.getGlobalTrackStep();
+    if (!options_m.enableHDF5 || step < 0 || step > options_m.scFieldDumpSteps) {
+        return;
+    }
+    StepOutputs due;
+    due.phaseSpace = true;
+    dumpH5(bunch, ReferenceFields(bunch.getNumParticleContainers()),
+           momentsOfContainers(bunch, due, {}), true);
+}
+
 void DataSink::dumpH5(
         PartBunch_t& beam, const ReferenceFields& referenceFields,
         std::span<const opalx::moments::BeamMoments> moments, bool everyContainer) const {

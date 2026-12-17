@@ -11,6 +11,7 @@
 #include "SpaceCharge/SpaceChargeSolver.h"
 #include "Steppers/BorisIntegrators.h"
 #include "Steppers/RungeKuttaIntegrator.h"
+#include "Structure/DataSink.h"
 #include "Utilities/OpalException.h"
 
 #include <functional>
@@ -61,7 +62,7 @@ void NumericalIntegrator::solveSelfFields() {
             context_m.beamline.selfFieldRequest(bunch, time);
     const std::vector<std::size_t> witnesses =
             request ? request->witnesses : std::vector<std::size_t>();
-    context_m.spaceChargeSolver.solveStep(
+    const bool solved = context_m.spaceChargeSolver.solveStep(
             bunch, context_m.minBinEmitted,
             [this, &witnesses] {
                 return context_m.emittingSamplers.spaceChargeEmissionProgress(
@@ -69,6 +70,7 @@ void NumericalIntegrator::solveSelfFields() {
             },
             std::move(request));
     IpplTimings::stopTimer(spaceChargeTimer_m);
+    if (solved && context_m.dataSink != nullptr) context_m.dataSink->writeSelfFieldDump(bunch);
 }
 
 void NumericalIntegrator::emit(EmissionStart start) {

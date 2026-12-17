@@ -28,7 +28,9 @@
 #include "Steppers/NumericalIntegrator.h"
 #include "Structure/Beam.h"
 #include "Structure/DataSink.h"
+#include "Structure/H5PartWrapperForPT.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -352,5 +354,59 @@ namespace {
         EXPECT_EQ(solver->backendSolveCount(), 2u);
         expectNoField(0);
         expectNoField(1);
+    }
+
+    // With SCFIELDDUMPSTEPS = 0 the step 0 writes the phase space right after its solve, with
+    // the self field at the particles; neither a later step nor a step without a solve does.
+    TEST_F(SelfFieldRequestStepTest, SelfFieldDumpRightAfterTheSolve) {
+        placeRequester(2.0);
+        DataSinkOptions options;
+        options.enableHDF5       = true;
+        options.ebDump           = true;
+        options.scFieldDumpSteps = 0;
+        const std::string file   = (directory_m.path() / "dump_c0.h5").string();
+        std::vector<std::size_t> steps;
+        std::vector<double> dumpedEx;
+        std::vector<double> heldEx;
+        {
+            auto first  = std::make_unique<H5PartWrapperForPT>(file, options, H5_O_WRONLY);
+            auto second = std::make_unique<H5PartWrapperForPT>(
+                    (directory_m.path() / "dump_c1.h5").string(), options, H5_O_WRONLY);
+            DataSink sink(
+                    options, {first.get(), second.get()}, 2, (directory_m.path() / "dump").string(),
+                    "test.in");
+            const auto solver = makeSolver();
+            EmittingSamplers samplers{EmittingSamplers::PerContainer(2)};
+            const auto withSink = [&](int minBinEmitted) {
+                return makeNumericalIntegrator(
+                        "BORIS", {*bunch_m, beamline_m, *solver, samplers, DirichletPlaneConfig{},
+                                  minBinEmitted, false, &sink});
+            };
+            // Skipped by MINBINEMITTED: no solve, no dump.
+            withSink(1000)->advance();
+            ASSERT_EQ(solver->backendSolveCount(), 0u);
+            withSink(0)->advance();
+            ASSERT_EQ(solver->backendSolveCount(), 1u);
+            for (const auto& field : fields(0))
+                heldEx.push_back(field[0](0));
+            bunch_m->incTrackSteps();
+            withSink(0)->advance();
+            ASSERT_EQ(solver->backendSolveCount(), 2u);
+        }
+        auto props    = H5CreateFileProp();
+        MPI_Comm comm = ippl::Comm->getCommunicator();
+        EXPECT_EQ(H5SetPropFileMPIOCollective(props, &comm), H5_SUCCESS);
+        auto h5 = H5OpenFile(file.c_str(), H5_O_RDONLY, props);
+        EXPECT_EQ(H5CloseProp(props), H5_SUCCESS);
+        ASSERT_EQ(H5GetNumSteps(h5), 1);
+        EXPECT_EQ(H5SetStep(h5, 0), H5_SUCCESS);
+        const auto count = H5PartGetNumParticles(h5);
+        ASSERT_EQ(count, static_cast<h5_ssize_t>(heldEx.size()));
+        dumpedEx.resize(count);
+        EXPECT_EQ(H5PartReadDataFloat64(h5, "Ex", dumpedEx.data()), H5_SUCCESS);
+        EXPECT_EQ(H5CloseFile(h5), H5_SUCCESS);
+        // No element adds a field, so the E the kick used is the self field of the dump.
+        EXPECT_EQ(dumpedEx, heldEx);
+        EXPECT_GT(std::abs(*std::max_element(dumpedEx.begin(), dumpedEx.end())), 0.0);
     }
 }  // namespace

@@ -78,8 +78,9 @@ namespace opalx::spacecharge {
          *        reduce over the ranks.
          * @param request Sources and receivers added to this step's solve; std::nullopt for
          *        ordinary space charge.
+         * @return Whether solve() ran, that is, the step was not skipped.
          */
-        void solveStep(
+        bool solveStep(
                 const PartBunch_t& bunch, int minBinEmitted,
                 const std::function<EmissionProgress()>& emissionProgress,
                 std::optional<SelfFieldRequest> request);

@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+class DataSink;
 class OpalBeamline;
 
 namespace opalx::spacecharge {
@@ -45,6 +46,8 @@ public:
         opalx::spacecharge::DirichletPlaneConfig dirichletPlane;
         int minBinEmitted        = 0;      ///< OPTION MINBINEMITTED.
         bool aggressiveStateSync = false;  ///< OPTION AGGRESSIVE_STATE_SYNC.
+        /// Output after the self-field solve (DataSink::writeSelfFieldDump()); none if null.
+        DataSink* dataSink = nullptr;
     };
 
     virtual ~NumericalIntegrator() = default;
@@ -90,7 +93,8 @@ protected:
      * (OpalBeamline::selfFieldRequest(), asked with the step as addExternalFields() gives it to
      * the elements); the samplers of its witness containers then do not count for the emission
      * progress. Elements add to E and B, so this must precede addExternalFields() of the same
-     * kick. Particles migrate between ranks only inside this operation.
+     * kick. Particles migrate between ranks only inside this operation. A step whose solve ran
+     * then hands the bunch to DataSink::writeSelfFieldDump() of the context's sink, if any.
      */
     void solveSelfFields();
 

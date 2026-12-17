@@ -26,6 +26,7 @@ struct DataSinkOptions {
     bool enableHDF5        = false;  ///< Write the phase space to H5 files.
     int psDumpFreq         = 0;      ///< Phase-space dump every this many steps; 0: none.
     int c0PsDumpFreq       = -1;     ///< Container 0 in the dumps (DataSink::dumpH5()).
+    int scFieldDumpSteps   = -1;     ///< Last step of writeSelfFieldDump(); -1: none.
     int statDumpFreq       = 0;      ///< Statistics row every this many steps; 0: none.
     int stepInfoFreq       = 0;      ///< Step line in the log every this many steps; 0: none.
     int printRankDistrFreq = 0;      ///< Particle load per rank every this many steps; 0: none.

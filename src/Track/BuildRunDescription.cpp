@@ -114,6 +114,7 @@ namespace opalx::run {
             o.seed                    = Options::seed;
             o.psDumpFreq              = Options::psDumpFreq;
             o.c0PsDumpFreq            = Options::c0PsDumpFreq;
+            o.scFieldDumpSteps        = Options::scFieldDumpSteps;
             o.statDumpFreq            = Options::statDumpFreq;
             o.stepInfoFreq            = Options::stepInfoFreq;
             o.printRankDistrFreq      = Options::printRankDistrFreq;
