@@ -145,12 +145,14 @@ void H5PartWrapperForPT::writeStepHeader(
         const std::map<std::string, double>& additionalStepAttributes,
         size_t particleContainerIndex) {
     IpplTimings::startTimer(h5StepHeaderTimer_m);
-    auto pc                      = bunch->getParticleContainer(particleContainerIndex);
-    double actPos                = pc->get_sPos();
-    double t                     = bunch->getT();
-    Vector_t<double, 3> rmin     = moments.minR();
-    Vector_t<double, 3> rmax     = moments.maxR();
-    Vector_t<double, 3> centroid = moments.meanR();
+    auto pc       = bunch->getParticleContainer(particleContainerIndex);
+    double actPos = pc->get_sPos();
+    double t      = bunch->getT();
+    // Positions are written relative to RefPartR (ParticleContainer::referenceInFrame()).
+    const Vector_t<double, 3> offset = pc->referenceInFrame();
+    Vector_t<double, 3> rmin         = moments.minR() - offset;
+    Vector_t<double, 3> rmax         = moments.maxR() - offset;
+    Vector_t<double, 3> centroid     = moments.meanR() - offset;
 
     Vector_t<double, 3> maxP(0.0);
     Vector_t<double, 3> minP(0.0);
@@ -270,6 +272,8 @@ void H5PartWrapperForPT::writeStepData(PartBunch_t* bunch, size_t particleContai
     auto rViewDevice = pc->R.getView();
     auto rView       = Kokkos::create_mirror_view(rViewDevice);
     copyToHost(rView, rViewDevice);
+    // Relative to RefPartR, as the header (writeStepHeader()).
+    const Vector_t<double, 3> offset = pc->referenceInFrame();
 
     IpplTimings::startTimer(h5DatasetWriteTimer_m);
     REPORTONERROR(H5PartSetNumParticles(file_m, (h5_size_t)numLocalParticles));
@@ -281,15 +285,15 @@ void H5PartWrapperForPT::writeStepData(PartBunch_t* bunch, size_t particleContai
     h5_int32_t* i32buffer   = reinterpret_cast<h5_int32_t*>(buffer_ptr);
 
     for (size_t i = 0; i < numLocalParticles; ++i)
-        f64buffer[i] = rView(i)(0);
+        f64buffer[i] = rView(i)(0) - offset(0);
     WRITE_TIMED_DATA(Float64, file_m, "x", f64buffer);
 
     for (size_t i = 0; i < numLocalParticles; ++i)
-        f64buffer[i] = rView(i)(1);
+        f64buffer[i] = rView(i)(1) - offset(1);
     WRITE_TIMED_DATA(Float64, file_m, "y", f64buffer);
 
     for (size_t i = 0; i < numLocalParticles; ++i)
-        f64buffer[i] = rView(i)(2);
+        f64buffer[i] = rView(i)(2) - offset(2);
     WRITE_TIMED_DATA(Float64, file_m, "z", f64buffer);
 
     auto pViewDevice = pc->P.getView();

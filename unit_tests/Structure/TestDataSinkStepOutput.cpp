@@ -1,8 +1,8 @@
 //
 // Tests of the step output of DataSink: which outputs are due at a step, the moments they read,
 // that writeStep() writes handed-in moments instead of computing them again, the phase-space
-// dumps of container 0 under C0PSDUMPFREQ, and the dumps after the self-field solve of
-// SCFIELDDUMPSTEPS.
+// dumps of container 0 under C0PSDUMPFREQ, the dumps after the self-field solve of
+// SCFIELDDUMPSTEPS, and that every record holds positions relative to its RefPartR.
 //
 #include <gtest/gtest.h>
 
@@ -18,6 +18,7 @@
 #include "Structure/H5PartWrapperForPT.h"
 
 #include <array>
+#include <cstdint>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -281,5 +282,89 @@ namespace {
         DataSink withoutHdf(
                 {.scFieldDumpSteps = 3}, {}, 2, (directory_m.path() / "nohdf").string(), "test.in");
         EXPECT_NO_THROW(withoutHdf.writeSelfFieldDump(*bunch_m));
+    }
+
+    // Every phase-space record holds positions relative to the RefPartR written with it, both a
+    // self-field record of a container whose frame is not yet on its reference particle (step 0
+    // of a run from ZSTART = 0: the frame is the beamline frame) and a step dump after
+    // updateRefToLabCSTrafo() has moved the frame onto the reference particle.
+    TEST_F(DataSinkStepOutputTest, RecordsArePositionsRelativeToRefPartR) {
+        if (ippl::Comm->size() != 1) GTEST_SKIP() << "one rank only";
+        auto& pc = *bunch_m->getParticleContainer(0);
+        {
+            auto R = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.R.getView());
+            for (size_t i = 0; i < pc.getLocalNum(); ++i)
+                R(i)(2) = 1e-3 * static_cast<double>(i);
+            Kokkos::deep_copy(pc.R.getView(), R);
+        }
+        // The frame is the identity, so these are the lab positions.
+        std::map<std::int64_t, Vector> lab;
+        {
+            auto R  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.R.getView());
+            auto id = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.ID.getView());
+            for (size_t i = 0; i < pc.getLocalNum(); ++i)
+                lab[id(i)] = R(i);
+        }
+        pc.setRefPartR(Vector({1e-4, -2e-4, 8e-3}));
+        pc.setRefPartP(Vector({0.0, 0.0, 1.0}));
+
+        DataSinkOptions options;
+        options.enableHDF5       = true;
+        options.psDumpFreq       = 1;
+        options.scFieldDumpSteps = 0;
+        const std::string stem   = (directory_m.path() / "relative").string();
+        const std::array<std::string, 2> files{stem + "_c0.h5", stem + "_c1.h5"};
+        {
+            std::vector<std::unique_ptr<H5PartWrapperForPT>> wrappers;
+            std::vector<H5PartWrapper*> borrowed;
+            for (const std::string& file : files) {
+                wrappers.push_back(
+                        std::make_unique<H5PartWrapperForPT>(file, options, H5_O_WRONLY));
+                borrowed.push_back(wrappers.back().get());
+            }
+            DataSink sink(options, borrowed, 2, stem, "test.in");
+            bunch_m->setGlobalTrackStep(0);
+            sink.writeSelfFieldDump(*bunch_m);
+            (void)pc.updateRefToLabCSTrafo(1e-12);
+            sink.writeStep(
+                    *bunch_m, sink.outputsDue(0), {},
+                    [] {
+                        return DataSink::ReferenceFields(2);
+                    },
+                    1);
+        }
+
+        auto props    = H5CreateFileProp();
+        MPI_Comm comm = ippl::Comm->getCommunicator();
+        EXPECT_EQ(H5SetPropFileMPIOCollective(props, &comm), H5_SUCCESS);
+        auto file = H5OpenFile(files[0].c_str(), H5_O_RDONLY, props);
+        EXPECT_EQ(H5CloseProp(props), H5_SUCCESS);
+        ASSERT_EQ(H5GetNumSteps(file), 2);
+        for (h5_int64_t step = 0; step < 2; ++step) {
+            SCOPED_TRACE(step);
+            EXPECT_EQ(H5SetStep(file, step), H5_SUCCESS);
+            h5_float64_t reference[3]{};
+            EXPECT_EQ(H5ReadStepAttribFloat64(file, "RefPartR", reference), H5_SUCCESS);
+            const h5_ssize_t count = H5PartGetNumParticles(file);
+            ASSERT_EQ(count, static_cast<h5_ssize_t>(lab.size()));
+            std::vector<h5_int64_t> ids(count);
+            std::array<std::vector<h5_float64_t>, 3> r;
+            EXPECT_EQ(H5PartReadDataInt64(file, "id", ids.data()), H5_SUCCESS);
+            const std::array<const char*, 3> names{"x", "y", "z"};
+            for (unsigned d = 0; d < 3; ++d) {
+                r[d].resize(count);
+                EXPECT_EQ(H5PartReadDataFloat64(file, names[d], r[d].data()), H5_SUCCESS);
+            }
+            for (h5_ssize_t i = 0; i < count; ++i) {
+                for (unsigned d = 0; d < 3; ++d) {
+                    EXPECT_NEAR(reference[d] + r[d][i], lab.at(ids[i])(d), 1e-15)
+                            << "id " << ids[i] << " d " << d;
+                }
+            }
+            h5_float64_t centroid[3]{};
+            EXPECT_EQ(H5ReadStepAttribFloat64(file, "centroid", centroid), H5_SUCCESS);
+            EXPECT_NEAR(centroid[2], 1.5e-3 - 8e-3, 1e-15);
+        }
+        EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
     }
 }  // namespace

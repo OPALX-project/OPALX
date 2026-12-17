@@ -482,7 +482,21 @@ public:
     /// @brief Set the reference frame to @p toLabTrafo; the particle data is declared to be in it.
     void setToLabTrafo(const CoordinateSystemTrafo& toLabTrafo) {
         requireReferenceFrame("ParticleContainer::setToLabTrafo");
-        toLabTrafo_m = toLabTrafo;
+        toLabTrafo_m       = toLabTrafo;
+        frameOnReference_m = false;
+    }
+
+    /**
+     * @brief The reference particle position in the reference frame [m], so that a position
+     *        minus it is relative to getRefPartR().
+     *
+     * Exactly zero once the frame has been placed on the reference particle
+     * (updateRefToLabCSTrafo(), applyFractionalStep(), or the frame of the root container);
+     * before that, in the frame setToLabTrafo() set, the reference position mapped into it.
+     */
+    Vector_t<double, 3> referenceInFrame() const {
+        return frameOnReference_m ? Vector_t<double, 3>(0.0)
+                                  : toLabTrafo_m.transformFrom(refPartR_m);
     }
 
     /**
@@ -502,7 +516,8 @@ public:
 
         CoordinateSystemTrafo update(R, getQuaternion(P, Vector_t<double, 3>(0, 0, 1)));
         transformBunch(update);
-        toLabTrafo_m = toLabTrafo_m * update.inverted();
+        toLabTrafo_m       = toLabTrafo_m * update.inverted();
+        frameOnReference_m = true;
         return update;
     }
 
@@ -515,11 +530,12 @@ public:
      */
     void copyReferenceOf(const ParticleContainer& root) {
         requireReferenceFrame("ParticleContainer::copyReferenceOf");
-        refPartR_m   = root.refPartR_m;
-        refPartP_m   = root.refPartP_m;
-        toLabTrafo_m = root.toLabTrafo_m;
-        sPos_m       = root.sPos_m;
-        turns_m      = root.turns_m;
+        refPartR_m         = root.refPartR_m;
+        refPartP_m         = root.refPartP_m;
+        toLabTrafo_m       = root.toLabTrafo_m;
+        frameOnReference_m = root.frameOnReference_m;
+        sPos_m             = root.sPos_m;
+        turns_m            = root.turns_m;
     }
 
     /**
@@ -550,7 +566,8 @@ public:
         sPos_m = pathLengthTarget;
         CoordinateSystemTrafo update(
                 refPartR_m, getQuaternion(refPartP_m, Vector_t<double, 3>(0, 0, 1)));
-        toLabTrafo_m = toLabTrafo_m * update.inverted();
+        toLabTrafo_m       = toLabTrafo_m * update.inverted();
+        frameOnReference_m = true;
     }
 
     /// @brief Zero E and B of the local particles.
@@ -1124,6 +1141,9 @@ private:
 
     /// Transform from the reference frame to the lab frame.
     CoordinateSystemTrafo toLabTrafo_m;
+
+    /// Whether the origin of the reference frame is the reference particle (referenceInFrame()).
+    bool frameOnReference_m = false;
 
     /// Charge, rest mass and start momentum of the species; empty until setReference().
     std::optional<PartData> reference_m;
