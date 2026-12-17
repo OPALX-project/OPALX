@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace opalx::spacecharge {
@@ -67,10 +68,13 @@ namespace opalx::spacecharge {
          * The particles are in their reference frame on entry and again on return.
          * @param emissionProgress Called once per solve, after the solve frame is built; it may
          *        reduce over the ranks.
+         * @param request Sources and receivers added to this step's solve; std::nullopt for
+         *        ordinary space charge.
          */
         void solveStep(
                 const PartBunch_t& bunch, int minBinEmitted,
-                const std::function<EmissionProgress()>& emissionProgress);
+                const std::function<EmissionProgress()>& emissionProgress,
+                std::optional<SelfFieldRequest> request);
 
         [[nodiscard]] SolveFrame solveFrame() const { return algorithm_m->solveFrame(); }
 

@@ -51,10 +51,13 @@ void NumericalIntegrator::kick() {
 void NumericalIntegrator::solveSelfFields() {
     IpplTimings::startTimer(spaceChargeTimer_m);
     context_m.bunch.resetFields();
-    context_m.spaceChargeSolver.solveStep(context_m.bunch, context_m.minBinEmitted, [this] {
-        return context_m.emittingSamplers.spaceChargeEmissionProgress(
-                context_m.bunch.getT(), context_m.aggressiveStateSync);
-    });
+    context_m.spaceChargeSolver.solveStep(
+            context_m.bunch, context_m.minBinEmitted,
+            [this] {
+                return context_m.emittingSamplers.spaceChargeEmissionProgress(
+                        context_m.bunch.getT(), context_m.aggressiveStateSync);
+            },
+            std::nullopt);
     IpplTimings::stopTimer(spaceChargeTimer_m);
 }
 

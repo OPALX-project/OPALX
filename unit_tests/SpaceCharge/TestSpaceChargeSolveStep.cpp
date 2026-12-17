@@ -1,6 +1,7 @@
 //
 // Tests of SpaceChargeSolver::solveStep(): the MINBINEMITTED threshold, the step state and solve
-// frame it hands to the algorithm, and the reference frame of the containers on return.
+// frame it hands to the algorithm, the self-field request it passes on, and the reference frame
+// of the containers on return.
 //
 #include <gtest/gtest.h>
 
@@ -106,9 +107,9 @@ namespace opalx::spacecharge {
             /// The configured CartesianPIC3D solver with Poisson backend @p backend.
             std::unique_ptr<SpaceChargeSolver> makeSolver(PoissonSolverType backend) {
                 CartesianPIC3DConfig config;
-                config.backend                         = backend;
-                config.grid.meshSize                   = domain_m.meshSize;
-                config.grid.decomposition              = domain_m.decomposition;
+                config.backend            = backend;
+                config.grid.meshSize      = domain_m.meshSize;
+                config.grid.decomposition = domain_m.decomposition;
                 return makeSpaceChargeSolver(config, *bunch_m, sink_m.get());
             }
 
@@ -135,13 +136,13 @@ namespace opalx::spacecharge {
             SpaceChargeSolver solver(std::move(algorithm), 2);
 
             // Eight particles in all: MINBINEMITTED = 8 still skips the step.
-            solver.solveStep(*bunch_m, 8, progress_m);
+            solver.solveStep(*bunch_m, 8, progress_m, std::nullopt);
             EXPECT_EQ(observer.calls, 0);
             EXPECT_EQ(progressCalls_m, 0);
             EXPECT_EQ(solver.backendSolveCount(), 0u);
 
             bunch_m->setPcAtSStop(1);
-            solver.solveStep(*bunch_m, 7, progress_m);
+            solver.solveStep(*bunch_m, 7, progress_m, std::nullopt);
             EXPECT_EQ(observer.calls, 1);
             EXPECT_EQ(progressCalls_m, 1);
             EXPECT_EQ(solver.backendSolveCount(), 1u);
@@ -153,6 +154,24 @@ namespace opalx::spacecharge {
             EXPECT_TRUE(observer.state->emissionActive);
             EXPECT_EQ(observer.state->emittedFraction, 0.25);
             EXPECT_TRUE(observer.state->solveFrame.isReference());
+            EXPECT_FALSE(observer.state->request.has_value());
+        }
+
+        TEST_F(SpaceChargeSolveStepTest, RequestReachesTheStepState) {
+            auto algorithm = std::make_unique<FrameAlgorithm>(
+                    *bunch_m->getParticleContainer(0), SolveFrame::Reference);
+            FrameAlgorithm& observer = *algorithm;
+            SpaceChargeSolver solver(std::move(algorithm), 2);
+
+            SelfFieldRequest request;
+            request.mirror         = MirrorSource{.pointLab = Vector(0.0, 0.0, 0.1)};
+            request.sourceReceives = false;
+            solver.solveStep(*bunch_m, 0, progress_m, request);
+            ASSERT_TRUE(observer.state);
+            ASSERT_TRUE(observer.state->request.has_value());
+            ASSERT_TRUE(observer.state->request->mirror.has_value());
+            EXPECT_EQ(observer.state->request->mirror->pointLab(2), 0.1);
+            EXPECT_FALSE(observer.state->request->sourceReceives);
         }
 
         TEST_F(SpaceChargeSolveStepTest, CentroidFrameComesFromThePrimaryContainer) {
@@ -162,7 +181,7 @@ namespace opalx::spacecharge {
             SpaceChargeSolver solver(std::move(algorithm), 2);
             const auto moments = moments::compute(primary, moments::Moment::MeanPosition);
 
-            solver.solveStep(*bunch_m, 0, progress_m);
+            solver.solveStep(*bunch_m, 0, progress_m, std::nullopt);
             ASSERT_TRUE(observer.state);
             const Vector centroid =
                     observer.state->solveFrame.fromReference().transformTo(moments.meanR());
@@ -175,7 +194,7 @@ namespace opalx::spacecharge {
             auto& primary = *bunch_m->getParticleContainer(0);
             SpaceChargeSolver solver(
                     std::make_unique<FrameAlgorithm>(primary, SolveFrame::Centroid, true), 2);
-            EXPECT_THROW(solver.solveStep(*bunch_m, 0, progress_m), OpalException);
+            EXPECT_THROW(solver.solveStep(*bunch_m, 0, progress_m, std::nullopt), OpalException);
             primary.enterReferenceFrame();
         }
 
@@ -188,7 +207,7 @@ namespace opalx::spacecharge {
                 before.push_back(
                         Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView()));
 
-            solver->solveStep(*bunch_m, 0, progress_m);
+            solver->solveStep(*bunch_m, 0, progress_m, std::nullopt);
             expectReferenceFrames();
             for (size_t c = 0; c < bunch_m->getNumParticleContainers(); ++c) {
                 const auto& pc = bunch_m->getParticleContainer(c);
@@ -208,7 +227,7 @@ namespace opalx::spacecharge {
         TEST_F(SpaceChargeSolveStepTest, OpenSolveReturnsEveryContainerToItsReferenceFrame) {
             auto solver = makeSolver(PoissonSolverType::Open);
             ASSERT_EQ(solver->solveFrame(), SolveFrame::Centroid);
-            solver->solveStep(*bunch_m, 0, progress_m);
+            solver->solveStep(*bunch_m, 0, progress_m, std::nullopt);
             EXPECT_GE(solver->backendSolveCount(), 1u);
             expectReferenceFrames();
         }

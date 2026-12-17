@@ -17,7 +17,8 @@ namespace opalx::spacecharge {
 
     void SpaceChargeSolver::solveStep(
             const PartBunch_t& bunch, int minBinEmitted,
-            const std::function<EmissionProgress()>& emissionProgress) {
+            const std::function<EmissionProgress()>& emissionProgress,
+            std::optional<SelfFieldRequest> request) {
         Inform m("SpaceChargeSolver::solveStep");
         const size_t totalParticles = bunch.getTotalNumAllContainers();
         if (totalParticles <= static_cast<size_t>(minBinEmitted)) {
@@ -44,7 +45,7 @@ namespace opalx::spacecharge {
                                        emission.fraction,
                                        ippl::Comm->size(),
                                        frame,
-                                       std::nullopt};
+                                       std::move(request)};
         SpaceChargeSolveContext context(containerActivity_m, std::move(stepState));
         solve(context);
         bunch.requireReferenceFrame("SpaceChargeSolver::solveStep");
