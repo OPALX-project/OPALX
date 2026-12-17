@@ -74,10 +74,7 @@ namespace opalx::spacecharge {
             parking[d] = origin[d] + (static_cast<double>(own[d].first()) + 0.5) * spacing[d];
         }
 
-        const Kokkos::View<Vector*> saved(
-                Kokkos::view_alloc(
-                        Kokkos::WithoutInitializing, "ParticleMeshFieldTransfer::parkedPositions"),
-                count);
+        const Kokkos::View<Vector*> saved("ParticleMeshFieldTransfer::parkedPositions", count);
         parkUnselected(particles.R, saved, selected, parking);
         gatherVector(particles.E, electricSource, particles.R, GatherMode::Replace);
         if (magneticSource != nullptr) {
