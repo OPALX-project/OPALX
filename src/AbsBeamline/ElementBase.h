@@ -40,6 +40,10 @@ namespace opalx::run {
     struct RunContext;
 }  // namespace opalx::run
 
+namespace opalx::spacecharge {
+    struct SelfFieldRequest;
+}  // namespace opalx::spacecharge
+
 namespace track_reference {
     struct State;
     struct Segment;
@@ -119,6 +123,19 @@ struct StepTime {
 
     /// @brief Time at which the fields are sampled [s].
     double fieldTime() const { return t + fieldFraction * dt; }
+};
+
+/**
+ * @brief What an element is told when OpalBeamline asks it for a self-field request
+ *        (ElementBase::selfFieldRequest()).
+ */
+struct SelfFieldQuery {
+    /// The step; t is the bunch time at the start of the step.
+    StepTime time;
+
+    /// Lab -> frame of the element, misalignment included: the map with which OpalBeamline puts
+    /// a bunch into that frame (OpalBeamline::getCSTrafoLab2Element()).
+    CoordinateSystemTrafo labToElement;
 };
 
 /**
@@ -459,6 +476,26 @@ public:
     virtual bool applyPlanesOnHost(
             const PartData& particle, const track_reference::Segment& segment,
             track_reference::State& end, bool record);
+
+    /**
+     * @brief Whether the element may add to the space-charge solve of a step through
+     *        selfFieldRequest(). OpalBeamline decides once, when it builds the element grid,
+     *        whether it asks at all; a line without such an element pays nothing per step.
+     */
+    virtual bool requestsSelfField() const { return false; }
+
+    /**
+     * @brief What this element adds to the space-charge solve of the step @p query describes.
+     *
+     * Called only if requestsSelfField(), by OpalBeamline::selfFieldRequest() in a step in which
+     * the first particle container, the source, is near the element by the rule that selects
+     * the elements of apply(). Called on every rank with the same @p query; the request must be
+     * the same on every rank. Lab positions and directions of the request are
+     * @p query.labToElement.transformFrom() and rotateFrom() of the element's own.
+     * @return std::nullopt (the default): nothing in this step.
+     */
+    virtual std::optional<opalx::spacecharge::SelfFieldRequest> selfFieldRequest(
+            const SelfFieldQuery& query);
 
     /// @brief Design energy of elements such as RF cavities and bends; -1 if the element has none.
     virtual double getDesignEnergy() const;

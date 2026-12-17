@@ -15,6 +15,7 @@
 #include "AbsBeamline/ElementBase.h"
 
 #include "PartBunch/PartBunch.h"
+#include "SpaceCharge/SelfFieldRequest.h"
 #include "Utilities/LogicalError.h"
 #include "Utility/Inform.h"
 
@@ -262,6 +263,11 @@ bool ElementBase::applyPlanesOnHost(
         const PartData& /*particle*/, const track_reference::Segment& /*segment*/,
         track_reference::State& /*end*/, bool /*record*/) {
     return false;
+}
+
+std::optional<opalx::spacecharge::SelfFieldRequest> ElementBase::selfFieldRequest(
+        const SelfFieldQuery& /*query*/) {
+    return std::nullopt;
 }
 
 void ElementBase::goOffline() { online_m = false; }

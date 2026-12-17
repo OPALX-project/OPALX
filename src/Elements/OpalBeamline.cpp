@@ -13,6 +13,7 @@
 #include "Steppers/TrackReferenceStep.h"
 #include "Structure/MeshGenerator.h"
 #include "Utilities/LogicalError.h"
+#include "Utilities/OpalException.h"
 #include "Utilities/Util.h"
 
 #include <algorithm>
@@ -67,6 +68,10 @@ void OpalBeamline::buildElementMapping(const std::array<unsigned, 3>& grid, doub
         element->checkRegions();
     }
     elementMapping_m = std::make_unique<const GeneralElementMapping>(elements_m, grid, reach);
+    anyRequestsSelfField_m =
+            std::any_of(elements_m.begin(), elements_m.end(), [](const auto& element) {
+                return element->requestsSelfField();
+            });
 }
 
 const GeneralElementMapping& OpalBeamline::getElementMapping() const {
@@ -216,6 +221,27 @@ void OpalBeamline::applyExternalFields(PartBunch_t& bunch, double fieldFraction)
                     const std::shared_ptr<ParticleContainer_t>& pc) {
                 element->apply(pc, time);
             });
+}
+
+std::optional<opalx::spacecharge::SelfFieldRequest> OpalBeamline::selfFieldRequest(
+        const PartBunch_t& bunch, const StepTime& time) {
+    if (!anyRequestsSelfField_m) return std::nullopt;
+    std::optional<opalx::spacecharge::SelfFieldRequest> request;
+    std::string requester;
+    for (const auto& element : candidateElements(bunch, 0)) {
+        if (!element->requestsSelfField()) continue;
+        auto answer = element->selfFieldRequest({time, getCSTrafoLab2Element(element)});
+        if (!answer) continue;
+        if (request) {
+            throw OpalException(
+                    "OpalBeamline::selfFieldRequest",
+                    "The elements \"" + requester + "\" and \"" + element->getName()
+                            + "\" both request a self field in the same step; at most one may.");
+        }
+        request   = std::move(answer);
+        requester = element->getName();
+    }
+    return request;
 }
 
 void OpalBeamline::forEachElementInBunchFrame(

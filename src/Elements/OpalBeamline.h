@@ -9,6 +9,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -20,6 +21,7 @@
 
 #include "Algorithms/CoordinateSystemTrafo.h"
 #include "Algorithms/GeneralElementMapping.h"
+#include "SpaceCharge/SelfFieldRequest.h"
 #include "SpaceCharge/SpaceChargeConfig.h"
 #include "Structure/ReferenceField.h"
 
@@ -58,6 +60,7 @@ public:
      *        (OPTION ELEMENTMAPPINGREACH). First checks that each element's aperture lies inside
      *        its reach (ElementBase::checkRegions()) and throws if not. Call once placement,
      *        misalignment and field-map extents are final; a later addElement() drops the grid.
+     *        Also notes whether some element requestsSelfField() (selfFieldRequest()).
      */
     void buildElementMapping(const std::array<unsigned, 3>& grid, double reach);
 
@@ -116,6 +119,20 @@ public:
      *        last element, also when an element throws. Collective.
      */
     void applyExternalFields(PartBunch_t& bunch, double fieldFraction = 0.5);
+
+    /**
+     * @brief The self-field request of the element near the first container of @p bunch, the
+     *        source, if that element returns one (ElementBase::selfFieldRequest()).
+     *
+     * Returns std::nullopt at once, without a reduction or a grid query, if no element of the
+     * line requestsSelfField() (noted by buildElementMapping()). Otherwise it asks every
+     * requesting element among the elements near the source, the elements applyExternalFields()
+     * selects for it, with @p time and the element's getCSTrafoLab2Element(). Collective then.
+     * @param time The step; t is the bunch time at the start of the step.
+     * @throws OpalException if two elements return a request in the same step.
+     */
+    std::optional<opalx::spacecharge::SelfFieldRequest> selfFieldRequest(
+            const PartBunch_t& bunch, const StepTime& time);
 
     /**
      * @brief Mark the particles of @p bunch outside the transverse aperture of each element near
@@ -279,6 +296,9 @@ private:
 
     /// Element grid for lookups by position; empty until buildElementMapping().
     std::unique_ptr<const GeneralElementMapping> elementMapping_m;
+
+    /// Some element requestsSelfField(); set by buildElementMapping().
+    bool anyRequestsSelfField_m = false;
 
     /// Lab -> LINE start (LINE ORIGIN and ORIENTATION).
     CoordinateSystemTrafo coordTransformationTo_m;

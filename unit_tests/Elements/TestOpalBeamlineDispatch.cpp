@@ -1,6 +1,7 @@
 //
 // Tests of the OpalBeamline dispatch to the elements near a container: the external fields in
-// each element's frame and the aperture loss marks.
+// each element's frame, the aperture loss marks, and the self-field request of the element near
+// the source (the first container).
 //
 #include <gtest/gtest.h>
 
@@ -8,10 +9,14 @@
 
 #include "../BunchBeam.h"
 #include "../KeywordObjects.h"
+#include "../RequestingElement.h"
 #include "AbsBeamline/Multipole.h"
+#include "Algorithms/Quaternion.hpp"
 #include "Elements/OpalBeamline.h"
 #include "PartBunch/PartBunch.h"
 #include "Structure/Beam.h"
+#include "Utilities/LogicalError.h"
+#include "Utilities/OpalException.h"
 
 #include <cmath>
 #include <memory>
@@ -21,6 +26,9 @@ extern Inform* gmsg;
 
 namespace {
     using Vector = Vector_t<double, 3>;
+    using opalx::test::RequestingElement;
+
+    Vector unit(const Vector& v) { return v / std::sqrt(dot(v, v)); }
 
     class OpalBeamlineDispatchTest : public ::testing::Test {
     protected:
@@ -68,12 +76,35 @@ namespace {
             beamline_m.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
         }
 
+        /// A line of its own with @p elements, each placed by @p placement and misaligned by
+        /// @p misalignment.
+        std::unique_ptr<OpalBeamline> lineWith(
+                const std::vector<std::shared_ptr<ElementBase>>& elements,
+                const CoordinateSystemTrafo& placement,
+                const CoordinateSystemTrafo& misalignment = CoordinateSystemTrafo()) {
+            auto line = std::make_unique<OpalBeamline>();
+            for (const auto& element : elements) {
+                element->setCSTrafoGlobal2Local(placement);
+                element->fixPosition();
+                element->setMisalignment(misalignment);
+                line->addElement(element, *bunch_m);
+            }
+            line->placeElements();
+            line->buildElementMapping(defaultElementMappingGrid, defaultElementReach);
+            return line;
+        }
+
         template <class Attribute>
         static auto host(const Attribute& attribute) {
             return Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), attribute.getView());
         }
 
         const CoordinateSystemTrafo toLab_m{Vector({0.0, 0.0, -0.3}), Quaternion()};
+        const StepTime time_m{2e-9, 1e-12, 7, 0.5};
+        /// Away from the origin and rotated; the source overlaps an element of length 0.6 m.
+        const CoordinateSystemTrafo placement_m{
+                Vector({0.02, -0.01, 0.25}),
+                getQuaternion(unit(Vector({0.3, -0.2, 1.0})), Vector({0, 0, 1}))};
         // Reference frame; local z of the quadrupole is z + 0.1. The first three are in its
         // body, the third outside its bore; the last two are in the drift behind it.
         const std::vector<Vector> positions_m{
@@ -121,5 +152,86 @@ namespace {
             for (unsigned d = 0; d < 3; ++d)
                 EXPECT_EQ(after(i)(d), before(i)(d)) << i;
         }
+    }
+
+    TEST_F(OpalBeamlineDispatchTest, LineWithoutRequestingElementAsksNothing) {
+        EXPECT_FALSE(beamline_m.selfFieldRequest(*bunch_m, time_m));
+        // Not even the element grid is searched: a line without one answers too, where every
+        // search throws.
+        OpalBeamline unmapped;
+        EXPECT_THROW(unmapped.applyExternalFields(*bunch_m), LogicalError);
+        EXPECT_FALSE(unmapped.selfFieldRequest(*bunch_m, time_m));
+    }
+
+    TEST_F(OpalBeamlineDispatchTest, RequestIsInTheLabFrameOfThePlacedElement) {
+        const CoordinateSystemTrafo misalignment(
+                Vector({1e-3, -2e-3, 4e-3}),
+                getQuaternion(unit(Vector({0.0, 0.05, 1.0})), Vector({0, 0, 1})));
+        const auto element = std::make_shared<RequestingElement>("REQUESTER", 0.6);
+        const auto line    = lineWith({element}, placement_m, misalignment);
+
+        const auto request = line->selfFieldRequest(*bunch_m, time_m);
+        ASSERT_TRUE(request);
+        ASSERT_EQ(element->queries.size(), 1u);
+        const SelfFieldQuery& query = element->queries.front();
+        EXPECT_EQ(query.time.t, time_m.t);
+        EXPECT_EQ(query.time.dt, time_m.dt);
+        EXPECT_EQ(query.time.step, time_m.step);
+        EXPECT_EQ(query.time.fieldFraction, time_m.fieldFraction);
+
+        // The middle of the element and its axes, from the placement and misalignment made here.
+        const Vector middle =
+                placement_m.transformFrom(misalignment.transformFrom(Vector({0, 0, 0.3})));
+        ASSERT_TRUE(request->mirror);
+        ASSERT_TRUE(request->witnessRegion);
+        for (unsigned d = 0; d < 3; ++d) {
+            EXPECT_NEAR(request->mirror->pointLab(d), middle(d), 1e-14) << d;
+            for (unsigned k = 0; k < 3; ++k) {
+                Vector axis(0.0);
+                axis(k) = 1.0;
+                EXPECT_NEAR(
+                        request->witnessRegion->axes[k](d),
+                        placement_m.rotateFrom(misalignment.rotateFrom(axis))(d), 1e-15)
+                        << k << " " << d;
+            }
+        }
+        // The element is rotated: its axis is not the lab z axis.
+        EXPECT_LT(request->witnessRegion->axes[2](2), 0.96);
+
+        // labToElement is the map with which the beamline puts the bunch into the element frame.
+        line->applyExternalFields(*bunch_m);
+        ASSERT_EQ(element->applied.size(), 1u);
+        EXPECT_EQ(element->applied.front().first, pc_m.get());
+        const auto& local = element->applied.front().second;
+        ASSERT_EQ(local.size(), positions_m.size());
+        for (size_t i = 0; i < positions_m.size(); ++i) {
+            const Vector expected =
+                    query.labToElement.transformTo(toLab_m.transformTo(positions_m[i]));
+            for (unsigned d = 0; d < 3; ++d)
+                EXPECT_NEAR(local[i](d), expected(d), 1e-14) << i << " " << d;
+        }
+    }
+
+    TEST_F(OpalBeamlineDispatchTest, ElementAwayFromTheSourceIsNotAsked) {
+        const auto element = std::make_shared<RequestingElement>("REQUESTER", 0.6);
+        const CoordinateSystemTrafo downstream(Vector({0.0, 0.0, 3.0}), placement_m.getRotation());
+        const auto line = lineWith({element}, downstream);
+        EXPECT_FALSE(line->selfFieldRequest(*bunch_m, time_m));
+        EXPECT_TRUE(element->queries.empty());
+    }
+
+    TEST_F(OpalBeamlineDispatchTest, TwoRequestsInOneStepThrow) {
+        const auto first  = std::make_shared<RequestingElement>("FIRST", 0.6);
+        const auto second = std::make_shared<RequestingElement>("SECOND", 0.6);
+        const auto line   = lineWith({first, second}, placement_m);
+        EXPECT_THROW(line->selfFieldRequest(*bunch_m, time_m), OpalException);
+
+        // Both are asked; one request is fine.
+        first->returnsRequest = false;
+        first->queries.clear();
+        second->queries.clear();
+        EXPECT_TRUE(line->selfFieldRequest(*bunch_m, time_m));
+        EXPECT_EQ(first->queries.size(), 1u);
+        EXPECT_EQ(second->queries.size(), 1u);
     }
 }  // namespace
