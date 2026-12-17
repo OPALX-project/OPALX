@@ -55,9 +55,9 @@ namespace Options {
     /// the PSDUMPFREQ dump steps with (step % f) + 1 == f, the dump of the last step included.
     extern int c0PsDumpFreq;
 
-    /// The phase space of every container is also written right after the self-field solve of
-    /// each global step up to and including this one, before external fields are added; -1:
-    /// never.
+    /// The phase space of every container is also written once the self field of each global
+    /// step up to and including this one is set, witnesses included, before external fields are
+    /// added; -1: never.
     extern int scFieldDumpSteps;
 
     /// The frequency to dump statistical values, i.e. dump data when

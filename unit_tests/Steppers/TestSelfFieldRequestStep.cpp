@@ -6,7 +6,8 @@
 // the mirror pass; one born in the step does too under BORIS and RK4 and has none under
 // BORIS-PRESTEP. BORIS-PRESTEP gives the witnesses the field at their start positions, as RK4. A
 // solver that solves only on request does nothing outside the element, and a step inside that
-// MINBINEMITTED skips leaves the witnesses without field. The element is a test-only
+// MINBINEMITTED skips leaves the witnesses without field. The self-field dump of SCFIELDDUMPSTEPS
+// is written after the witnesses have their field, in each scheme. The element is a test-only
 // RequestingElement, placed away from the origin and rotated; the witnesses (container 1) are born
 // from an EMITTEDFROMFILE sampler.
 //
@@ -239,6 +240,42 @@ namespace {
             expectNoField(1);
         }
 
+        /// E of every particle of container @p container, by particle ID.
+        std::map<std::int64_t, Vector> heldE(std::size_t container) const {
+            const auto& pc = *bunch_m->getParticleContainer(container);
+            auto E   = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.E.getView());
+            auto ids = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc.ID.getView());
+            std::map<std::int64_t, Vector> result;
+            for (std::size_t i = 0; i < pc.getLocalNum(); ++i)
+                result[ids(i)] = E(i);
+            return result;
+        }
+
+        /// E of the particles of the one record of phase-space file @p file, by particle ID.
+        static std::map<std::int64_t, Vector> recordedE(const std::string& file) {
+            auto props    = H5CreateFileProp();
+            MPI_Comm comm = ippl::Comm->getCommunicator();
+            EXPECT_EQ(H5SetPropFileMPIOCollective(props, &comm), H5_SUCCESS);
+            auto h5 = H5OpenFile(file.c_str(), H5_O_RDONLY, props);
+            EXPECT_EQ(H5CloseProp(props), H5_SUCCESS);
+            EXPECT_EQ(H5GetNumSteps(h5), 1);
+            EXPECT_EQ(H5SetStep(h5, 0), H5_SUCCESS);
+            const std::size_t count = std::max<h5_ssize_t>(0, H5PartGetNumParticles(h5));
+            std::vector<h5_int64_t> ids(count);
+            std::array<std::vector<h5_float64_t>, 3> e;
+            EXPECT_EQ(H5PartReadDataInt64(h5, "id", ids.data()), H5_SUCCESS);
+            const std::array<const char*, 3> names{"Ex", "Ey", "Ez"};
+            for (unsigned d = 0; d < 3; ++d) {
+                e[d].resize(count);
+                EXPECT_EQ(H5PartReadDataFloat64(h5, names[d], e[d].data()), H5_SUCCESS);
+            }
+            EXPECT_EQ(H5CloseFile(h5), H5_SUCCESS);
+            std::map<std::int64_t, Vector> result;
+            for (std::size_t i = 0; i < count; ++i)
+                result[ids[i]] = Vector(e[0][i], e[1][i], e[2][i]);
+            return result;
+        }
+
         /// Expect E = B = 0 at every particle of container @p container.
         void expectNoField(std::size_t container) const {
             for (const auto& [E, B] : fields(container)) {
@@ -443,8 +480,8 @@ namespace {
         expectNoField(1);
     }
 
-    // With SCFIELDDUMPSTEPS = 0 the step 0 writes the phase space right after its solve, with
-    // the self field at the particles; neither a later step nor a step without a solve does.
+    // With SCFIELDDUMPSTEPS = 0 the step 0 writes the phase space once its self field is set,
+    // with the self field at the particles; neither a later step nor a step without a solve does.
     TEST_F(SelfFieldRequestStepTest, SelfFieldDumpRightAfterTheSolve) {
         placeRequester(2.0);
         DataSinkOptions options;
@@ -495,5 +532,60 @@ namespace {
         // No element adds a field, so the E the kick used is the self field of the dump.
         EXPECT_EQ(dumpedEx, heldEx);
         EXPECT_GT(std::abs(*std::max_element(dumpedEx.begin(), dumpedEx.end())), 0.0);
+    }
+
+    // With SCFIELDDUMPSTEPS = 0 the record of step 0 is written after the witnesses have their
+    // field, in each scheme: every witness record holds the field the witness carries through the
+    // step, which is not zero; the witness born in the step is in the record under BORIS and RK4,
+    // which emit before the gather, and not under BORIS-PRESTEP, which emits after it. The source
+    // record holds the self field of the source. No element adds a field, so E after the step is
+    // the self field of the step, up to the rounding of the frame changes of addExternalFields()
+    // into the rotated element.
+    TEST_F(SelfFieldRequestStepTest, SelfFieldDumpHoldsTheWitnessField) {
+        if (ippl::Comm->size() != 1) GTEST_SKIP() << "one rank only";
+        const auto expectRecordIsHeld = [](const std::map<std::int64_t, Vector>& record,
+                                           const std::map<std::int64_t, Vector>& held) {
+            for (const auto& [id, E] : record) {
+                ASSERT_EQ(held.count(id), 1u) << id;
+                const Vector difference = E - held.at(id);
+                EXPECT_LE(
+                        std::sqrt(dot(difference, difference)),
+                        1e-12 * std::sqrt(dot(held.at(id), held.at(id))))
+                        << id;
+            }
+        };
+        for (const std::string name : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+            SCOPED_TRACE(name);
+            restart();
+            placeRequester(-0.1);
+            DataSinkOptions options;
+            options.enableHDF5       = true;
+            options.ebDump           = true;
+            options.scFieldDumpSteps = 0;
+            const std::string stem   = (directory_m.path() / ("witness-dump-" + name)).string();
+            const std::array<std::string, 2> files{stem + "_c0.h5", stem + "_c1.h5"};
+            {
+                auto first  = std::make_unique<H5PartWrapperForPT>(files[0], options, H5_O_WRONLY);
+                auto second = std::make_unique<H5PartWrapperForPT>(files[1], options, H5_O_WRONLY);
+                DataSink sink(options, {first.get(), second.get()}, 2, stem, "test.in");
+                const auto solver = makeSolver();
+                EmittingSamplers samplers({{}, {witnessSampler()}});
+                makeNumericalIntegrator(
+                        name, {*bunch_m, beamline_m, *solver, samplers, DirichletPlaneConfig{}, 0,
+                               false, &sink})
+                        ->advance();
+                ASSERT_EQ(solver->backendSolveCount(), 2u);
+            }
+
+            const auto source = recordedE(files[0]);
+            EXPECT_EQ(source.size(), heldE(0).size());
+            expectRecordIsHeld(source, heldE(0));
+
+            const auto witness = recordedE(files[1]);
+            EXPECT_EQ(witness.size(), witnesses_m.size() + (name == "BORIS-PRESTEP" ? 0 : 1));
+            expectRecordIsHeld(witness, heldE(1));
+            for (const auto& [id, E] : witness)
+                EXPECT_GT(std::sqrt(dot(E, E)), 0.0) << id;
+        }
     }
 }  // namespace

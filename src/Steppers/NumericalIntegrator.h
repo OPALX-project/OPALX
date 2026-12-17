@@ -46,7 +46,7 @@ public:
         opalx::spacecharge::DirichletPlaneConfig dirichletPlane;
         int minBinEmitted        = 0;      ///< OPTION MINBINEMITTED.
         bool aggressiveStateSync = false;  ///< OPTION AGGRESSIVE_STATE_SYNC.
-        /// Output after the self-field solve (DataSink::writeSelfFieldDump()); none if null.
+        /// Output once the self field of a step is set (dumpSelfFields()); none if null.
         DataSink* dataSink = nullptr;
     };
 
@@ -93,8 +93,8 @@ protected:
      * (OpalBeamline::selfFieldRequest(), asked with the step as addExternalFields() gives it to
      * the elements); the samplers of its witness containers then do not count for the emission
      * progress. Elements add to E and B, so this must precede addExternalFields() of the same
-     * kick. Particles migrate between ranks only inside this operation. A step whose solve ran
-     * then hands the bunch to DataSink::writeSelfFieldDump() of the context's sink, if any.
+     * kick. Particles migrate between ranks only inside this operation. Whether the solve ran is
+     * kept for dumpSelfFields().
      */
     void solveSelfFields();
 
@@ -119,6 +119,18 @@ protected:
      * it costs one check and changes nothing.
      */
     void gatherWitnessFields();
+
+    /**
+     * @brief Hand the bunch to DataSink::writeSelfFieldDump() of the context's sink, if there is
+     *        one and the solve of this step ran. Collective.
+     *
+     * A scheme calls it right after gatherWitnessFields(), so that the records of the witness
+     * containers hold their self field, and before addExternalFields(), so that E and B hold the
+     * self field alone: BORIS after emit() and the gather, BORIS-PRESTEP before the first half
+     * drift, RK4 before holdSelfField(). Under BORIS and RK4 the particles born in the step are
+     * in the records.
+     */
+    void dumpSelfFields();
 
     /**
      * @brief Delete the particles moving backwards behind the source plane
@@ -156,6 +168,7 @@ protected:
 
 private:
     Context context_m;
+    bool selfFieldsSolved_m = false;  ///< Whether the solve of the last solveSelfFields() ran.
 
     /// Created in this order, which is the order of their rows in the timing output; they do not
     /// overlap.

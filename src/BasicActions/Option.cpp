@@ -145,10 +145,11 @@ Option::Option()
 
     itsAttr[SCFIELDDUMPSTEPS] = Attributes::makeReal(
             "SCFIELDDUMPSTEPS",
-            "With ENABLEHDF5, also write the phase space of all particle containers right "
-            "after the self-field solve of every global step up to and including this one, "
-            "before external fields are added (with EBDUMP: the self field at the particles). "
-            "A negative value writes none. Default: -1.",
+            "With ENABLEHDF5, also write the phase space of all particle containers once the "
+            "self field of every global step up to and including this one is set, before "
+            "external fields are added (with EBDUMP: the self field at the particles, the "
+            "witnesses of a BEAMBEAM included). Under BORIS and RK4 the particles born in the "
+            "step are included. A negative value writes none. Default: -1.",
             scFieldDumpSteps);
 
     itsAttr[STATDUMPFREQ] = Attributes::makeReal(

@@ -41,6 +41,7 @@ void RungeKutta4::advance() {
     solveSelfFields();
     emit(EmissionStart::Birth);
     gatherWitnessFields();
+    dumpSelfFields();
     holdSelfField();
     for (unsigned i = 0; i < numStages; ++i) {
         if (i > 0) restoreSelfField();

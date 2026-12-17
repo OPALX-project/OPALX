@@ -34,6 +34,7 @@ public:
         solveSelfFields();
         emit(EmissionStart::HalfDrifted);
         gatherWitnessFields();
+        dumpSelfFields();
         applySourcePlaneLoss();
         addExternalFields();
         applyPlanes(0.5, 0.5);
@@ -59,6 +60,7 @@ public:
     void advance() override {
         solveSelfFields();
         gatherWitnessFields();
+        dumpSelfFields();
         halfDrift();
         emit(EmissionStart::HalfDrifted);
         applySourcePlaneLoss();
