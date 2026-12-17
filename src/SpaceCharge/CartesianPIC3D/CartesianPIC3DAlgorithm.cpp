@@ -262,6 +262,7 @@ namespace opalx::spacecharge {
     SpaceChargeSolveResult CartesianPIC3DAlgorithm::solve(const SpaceChargeSolveContext& context) {
         SpaceChargeSolveResult result;
         witnessGather_m.reset();
+        chargeSnapshot_m.reset();
         const SolvePlan plan = makeSolvePlan(context.stepState());
 
         auto fixedState = bunchState_m->fixedCartesianDomain();
@@ -314,6 +315,7 @@ namespace opalx::spacecharge {
                         fixedDomain ? &*fixedState : nullptr, *fieldStorage_m, *poissonSolver_m);
                 if (solveInBeamFrame(context, plan, result)) {
                     keepWitnessGather(context, plan);
+                    writeChargeSnapshot(context, plan);
                 }
             }
         }
@@ -349,6 +351,51 @@ namespace opalx::spacecharge {
         gather.extents    = domain.layoutExtents();
         gather.composed   = particleBinTraversal_m != nullptr || plan.passCount > 1;
         witnessGather_m   = std::move(gather);
+    }
+
+    void CartesianPIC3DAlgorithm::writeChargeSnapshot(
+            const SpaceChargeSolveContext& context, const SolvePlan& plan) {
+        if (!chargeSnapshot_m.has_value()) {
+            return;
+        }
+        const SpaceChargeStepState& stepState = context.stepState();
+        const auto& domain                    = fieldStorage_m->domain();
+        DataSink::ChargeDensitySnapshot snapshot;
+        snapshot.label      = stepState.request->snapshotLabel;
+        snapshot.step       = static_cast<long long>(stepState.step);
+        snapshot.time       = stepState.time;
+        snapshot.pathLength = primary_m->get_sPos();
+        if (stepState.solveFrame.isReference()) {
+            snapshot.frame = "reference";
+        } else {
+            switch (solveFrame()) {
+                case SolveFrame::Reference:
+                    snapshot.frame = "reference";
+                    break;
+                case SolveFrame::Centroid:
+                    snapshot.frame = "solve_centroid";
+                    break;
+                case SolveFrame::PathLength:
+                    snapshot.frame = "solve_path_length";
+                    break;
+            }
+        }
+        const auto extents = domain.layoutExtents();
+        for (unsigned d = 0; d < 3; ++d) {
+            snapshot.shape[d] = static_cast<long long>(extents[d]);
+        }
+        snapshot.origin         = domain.origin();
+        snapshot.spacing        = domain.spacing();
+        snapshot.lower          = domain.lower();
+        snapshot.upper          = domain.upper();
+        snapshot.particleCount  = static_cast<long long>(primary_m->getTotalNum());
+        snapshot.particleCharge = primary_m->getTotalCharge();
+        if (std::find(plan.passes.begin(), plan.passes.begin() + plan.passCount, PassKind::Mirror)
+            != plan.passes.begin() + plan.passCount) {
+            snapshot.mirrorPlaneZ = plan.mirrorPlaneZ;
+        }
+        dataSink_m->writeChargeDensity(snapshot, *chargeSnapshot_m);
+        chargeSnapshot_m.reset();
     }
 
     void CartesianPIC3DAlgorithm::gatherOntoWitnesses(
@@ -661,6 +708,11 @@ namespace opalx::spacecharge {
         }
         m << endl;
 
+        const std::optional<SelfFieldRequest>& request = context.stepState().request;
+        if (pass == PassKind::Primary && request.has_value() && !request->snapshotLabel.empty()) {
+            // The OPEN backend writes its potential into rho.
+            chargeSnapshot_m.emplace(fieldStorage_m->chargeDensity().deepCopy());
+        }
         poissonSolver_m->solve(poissonRequest, {.suppressFieldDump = policy.suppressFieldDump});
         ++result.backendSolves;
 

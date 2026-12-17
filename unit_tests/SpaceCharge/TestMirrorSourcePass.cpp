@@ -13,6 +13,8 @@
  * - Requests the solve rejects (an active Dirichlet plane, an unbinned solve, a backend without
  *   shifted Green functions, a charge sign other than +1 or -1), and a source that does not
  *   receive: its E and B stay zero while the backend solves still run.
+ * - A request with a snapshot label hands the source's charge density before the Poisson solve
+ *   to the data sink.
  * - DISABLED_AccuracyScan, run by hand, prints a table of the mirror and direct field errors
  *   over the plane distance and the mesh for the bunch of the colliding-beam experiment, the
  *   mirror error also relative to the bunch's own field:
@@ -41,8 +43,12 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -430,6 +436,67 @@ namespace opalx::spacecharge {
                     }
                 }
             }
+        }
+
+        // A request with a snapshot label hands the source's charge density, as deposited before
+        // the Poisson solve, to the data sink; without a label nothing is written. The sink of
+        // the fixture writes text files.
+        TEST_F(MirrorSourcePassTest, SnapshotLabelHandsTheSourceDensityToTheSink) {
+            GaussianBunch source;
+            source.sigma  = Vector(1.0e-3);
+            source.charge = -1.0e-12;
+            source.gamma  = 2.0;
+            Run run(binnedConfig({8, 8, 8}), source, 256);
+            const std::string stem = OpalData::getInstance()->getInputBasename();
+            const auto fileOf      = [&stem](int step) {
+                return stem + "-RHO_scalar-collwin_vis-00000" + std::to_string(step) + ".dat";
+            };
+
+            auto request = mirrorRequest(Vector(0.0, 0.0, 2.0e-3));
+            EXPECT_EQ(run.solve({}, request, 3).backendSolves, 2u);
+            request.snapshotLabel = "interaction_start";
+            EXPECT_EQ(run.solve({}, request, 4).backendSolves, 2u);
+            EXPECT_FALSE(std::filesystem::exists(fileOf(3)));
+            ASSERT_TRUE(std::filesystem::exists(fileOf(4)));
+
+            std::ifstream in(fileOf(4));
+            std::map<std::string, std::string> header;
+            double sum       = 0.0;
+            std::size_t rows = 0;
+            for (std::string line; std::getline(in, line);) {
+                if (line.rfind("# ", 0) == 0) {
+                    const auto equals = line.find('=');
+                    if (equals != std::string::npos)
+                        header[line.substr(2, equals - 2)] = line.substr(equals + 1);
+                    continue;
+                }
+                std::istringstream row(line);
+                int i = 0, j = 0, k = 0;
+                double x = 0, y = 0, z = 0, rho = 0;
+                row >> i >> j >> k >> x >> y >> z >> rho;
+                sum += rho;
+                ++rows;
+            }
+            EXPECT_EQ(rows, 8u * 8u * 8u);
+            EXPECT_EQ(header["snapshot_kind"], "interaction_start");
+            EXPECT_EQ(header["global_step"], "4");
+            EXPECT_EQ(header["coordinate_frame"], "reference");
+            EXPECT_EQ(header["particle_total_num"], "256");
+            EXPECT_EQ(header["particle_total_charge"], "-1e-12");
+            EXPECT_EQ(header["interaction_point_local_z"], "0.002");
+            EXPECT_EQ(header["field_stage"], "normalized_primary_rho_before_solve");
+            EXPECT_EQ(header.count("interaction_point_s"), 0u);
+
+            // Before the solve rho is (1/epsilon_0) Q / (gamma h^3) summed over the cells: the
+            // whole charge of the one bin, which the potential the solve leaves would not give.
+            const auto& spacing = run.domain.spacing();
+            std::istringstream hText(header["mesh_spacing"]);
+            std::string open, comma;
+            double hx = 0, hy = 0, hz = 0;
+            hText >> open >> hx >> comma >> hy >> comma >> hz;
+            EXPECT_NEAR(hx, spacing[0], 1e-11 * spacing[0]);
+            const double charge = sum * hx * hy * hz * source.gamma * Physics::epsilon_0;
+            EXPECT_NEAR(charge, source.charge, 1e-9 * std::abs(source.charge));
         }
 
         TEST_F(MirrorSourcePassTest, DISABLED_AccuracyScan) {

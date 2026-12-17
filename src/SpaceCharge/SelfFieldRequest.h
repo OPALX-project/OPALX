@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace opalx::spacecharge {
@@ -57,6 +58,13 @@ namespace opalx::spacecharge {
         std::vector<std::size_t> witnesses;
         /// Only witness particles inside it widen the mesh and receive a field; absent: all.
         std::optional<OrientedBox> witnessRegion;
+        /**
+         * Non-empty: the solve hands the charge density of the source with this label to
+         * DataSink::writeChargeDensity(), as deposited for the last energy bin (the whole bunch
+         * unbinned) before the Poisson solve overwrites it. A solve whose only deposit includes
+         * image charges hands none.
+         */
+        std::string snapshotLabel;
     };
 
 }  // namespace opalx::spacecharge

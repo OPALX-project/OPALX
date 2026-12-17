@@ -46,6 +46,7 @@ namespace opalx::spacecharge {
      * not together with an active Dirichlet plane), and may leave the primary's E and B zero.
      * It may also name witness containers: the mesh then covers their particles inside the
      * witness region as well, and gatherOntoWitnesses() hands them the field of the solve later.
+     * With a snapshot label the charge density of the primary goes to the data sink.
      *
      * Particle containers, the data sink, and bunch state are borrowed. Field storage, the Poisson
      * solver, and orchestration helpers are owned.
@@ -151,6 +152,9 @@ namespace opalx::spacecharge {
                 SpaceChargeSolveResult& result);
         /// Keep the solve frame and mesh of a solve whose request names witnesses.
         void keepWitnessGather(const SpaceChargeSolveContext& context, const SolvePlan& plan);
+        /// Hand chargeSnapshot_m with the mesh and step of the solve to the data sink, if a
+        /// request asked for it; called while the mesh is still the one of the solve.
+        void writeChargeSnapshot(const SpaceChargeSolveContext& context, const SolvePlan& plan);
         void gatherOntoWitness(ParticleContainer& witness, const WitnessGather& gather);
         void solveWholeBunch(
                 const SpaceChargeSolveContext& context, const SolvePlan& plan,
@@ -191,6 +195,9 @@ namespace opalx::spacecharge {
         std::vector<BinStatsRow> binStats_m;
         /// Set by a solve() that prepared witness fields, cleared when the next solve() starts.
         std::optional<WitnessGather> witnessGather_m;
+        /// The primary's charge density before the Poisson solve of its last bin, kept in a
+        /// solve whose request has a snapshot label until writeChargeSnapshot().
+        std::optional<FieldStorage::ScalarField> chargeSnapshot_m;
         bool warnedPlaneDumpParallelUnsupported_m = false;
         bool warnedRestFrameP3MResolution_m       = false;
         bool warnedRequestAspect_m                = false;
