@@ -102,8 +102,14 @@ namespace opalx::spacecharge {
         };
 
         /// @throws OpalException if the request asks for a mirror this solve cannot add, or one
-        ///         whose charge sign is not +1 or -1.
+        ///         whose charge sign is not +1 or -1, or for witnesses validateWitnesses() rejects.
         [[nodiscard]] SolvePlan makeSolvePlan(const SpaceChargeStepState& stepState) const;
+        /**
+         * @throws OpalException if a witness index names the source or no container, if a P3M
+         *         backend would leave witnesses without the short-range field, or if the witness
+         *         region has axes that are not orthonormal or negative half extents.
+         */
+        void validateWitnesses(const SelfFieldRequest& request) const;
         /// z [m] in @p solveFrame of the lab point @p pointLab, taken through the primary's
         /// reference frame.
         [[nodiscard]] double planeZInSolveFrame(
@@ -134,6 +140,7 @@ namespace opalx::spacecharge {
 
         CartesianPIC3DConfig config_m;
         ParticleContainer* primary_m = nullptr;
+        std::vector<ParticleContainer*> particles_m;  ///< All containers; [0] is the primary.
         std::shared_ptr<const BunchStateHandler> bunchState_m;
         std::unique_ptr<FieldStorage> fieldStorage_m;
         std::unique_ptr<PoissonSolver> poissonSolver_m;

@@ -14,6 +14,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <string>
 #include <utility>
 
 namespace opalx::spacecharge {
@@ -96,7 +97,73 @@ namespace opalx::spacecharge {
             return {!parallel[0], !parallel[1], !parallel[2]};
         }
 
+        /// Smallest and largest position per axis.
+        struct PositionExtremes {
+            double lowest[3];
+            double highest[3];
+        };
+
+        /**
+         * @brief Min/max over the witness particles inside the region, in the solve frame.
+         *
+         * Positions are read in the witness reference frame; @c toSolve and @c region are built
+         * on the host for that frame.
+         */
+        struct WitnessExtremes {
+            using value_type = PositionExtremes;
+            using PositionView =
+                    CartesianDomainUpdater::ParticleContainer::particle_position_type::view_type;
+
+            PositionView positions;
+            RigidTransform toSolve;
+            WitnessRegionTest region;
+
+            KOKKOS_INLINE_FUNCTION void init(value_type& value) const {
+                for (int d = 0; d < 3; ++d) {
+                    value.lowest[d]  = Kokkos::reduction_identity<double>::min();
+                    value.highest[d] = Kokkos::reduction_identity<double>::max();
+                }
+            }
+
+            KOKKOS_INLINE_FUNCTION void join(value_type& into, const value_type& from) const {
+                for (int d = 0; d < 3; ++d) {
+                    into.lowest[d]  = Kokkos::min(into.lowest[d], from.lowest[d]);
+                    into.highest[d] = Kokkos::max(into.highest[d], from.highest[d]);
+                }
+            }
+
+            KOKKOS_INLINE_FUNCTION void operator()(std::size_t i, value_type& value) const {
+                const ippl::Vector<double, 3> position = positions(i);
+                if (!region.contains(position)) {
+                    return;
+                }
+                const ippl::Vector<double, 3> solve = toSolve.pointTo(position);
+                for (int d = 0; d < 3; ++d) {
+                    value.lowest[d]  = Kokkos::min(value.lowest[d], solve[d]);
+                    value.highest[d] = Kokkos::max(value.highest[d], solve[d]);
+                }
+            }
+        };
+
     }  // namespace
+
+    WitnessRegionTest WitnessRegionTest::make(
+            const std::optional<OrientedBox>& region, const CoordinateSystemTrafo& frameToLab) {
+        WitnessRegionTest test;
+        if (!region.has_value()) {
+            return test;
+        }
+        test.limited         = true;
+        test.toLab           = frameToLab.rigid();
+        test.labToBox.origin = region->centre;
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < 3; ++column) {
+                test.labToBox.rotation(row, column) = region->axes[row][column];
+            }
+        }
+        test.half = region->half;
+        return test;
+    }
 
     CartesianDomainUpdater::CartesianDomainUpdater(
             CartesianPIC3DConfig config, std::span<ParticleContainer* const> particles)
@@ -143,6 +210,9 @@ namespace opalx::spacecharge {
             }
         } else {
             bounds = computeBounds(beamFrame);
+            if (beamFrame) {
+                uniteWitnessBounds(bounds, context);
+            }
             extendImageBounds(bounds, dirichletPlane);
             expandBounds(
                     bounds, beamFrame && context.stepState().emissionActive,
@@ -179,6 +249,57 @@ namespace opalx::spacecharge {
         // Empty containers add nothing; without any particle the box is a point at the origin.
         const auto moments = opalx::moments::compute(containers, opalx::moments::Moment::Bounds);
         return {moments.minR(), moments.maxR()};
+    }
+
+    void CartesianDomainUpdater::uniteWitnessBounds(
+            CartesianBounds& bounds, const SpaceChargeSolveContext& context) const {
+        const std::optional<SelfFieldRequest>& request = context.stepState().request;
+        if (!request.has_value() || request->witnesses.empty()) {
+            return;
+        }
+        // Lab to the solve frame, through the reference frame of the primary.
+        const CoordinateSystemTrafo labToSolve = context.stepState().solveFrame.fromReference()
+                                                 * primary().getToLabTrafo().inverted();
+        WitnessExtremes extremes{};
+        PositionExtremes total;
+        extremes.init(total);
+        for (const std::size_t index : request->witnesses) {
+            if (index == 0 || index >= particles_m.size()) {
+                throw OpalException(
+                        "CartesianDomainUpdater::uniteWitnessBounds",
+                        "A witness must be a container other than the source, not container "
+                                + std::to_string(index) + ".");
+            }
+            if (context.trackingActive()[index] == 0) {
+                continue;
+            }
+            const ParticleContainer& witness = *particles_m[index];
+            witness.requireReferenceFrame("CartesianDomainUpdater::uniteWitnessBounds");
+            const CoordinateSystemTrafo& toLab = witness.getToLabTrafo();
+            extremes.positions                 = witness.R.getView();
+            extremes.toSolve                   = (labToSolve * toLab).rigid();
+            extremes.region = WitnessRegionTest::make(request->witnessRegion, toLab);
+            PositionExtremes local;
+            Kokkos::parallel_reduce(
+                    "CartesianDomainUpdater::witnessExtremes",
+                    Kokkos::RangePolicy<>(0, witness.getLocalNum()), extremes, local);
+            extremes.join(total, local);
+        }
+
+        // One MPI_MIN over (min, -max), as for the source bounds.
+        double reduced[6];
+        for (unsigned d = 0; d < 3; ++d) {
+            reduced[d]     = total.lowest[d];
+            reduced[3 + d] = -total.highest[d];
+        }
+        ippl::Comm->allreduce(&reduced[0], 6, std::less<double>());
+        for (unsigned d = 0; d < 3; ++d) {
+            // No witness particle inside the region on any rank leaves min > max.
+            if (reduced[d] <= -reduced[3 + d]) {
+                bounds.lower[d] = std::min(bounds.lower[d], reduced[d]);
+                bounds.upper[d] = std::max(bounds.upper[d], -reduced[3 + d]);
+            }
+        }
     }
 
     void CartesianDomainUpdater::updateLayoutsAndMigrate(

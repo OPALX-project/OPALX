@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -28,6 +29,31 @@ namespace opalx::spacecharge {
     struct CartesianBounds {
         ippl::Vector<double, 3> lower{0.0};
         ippl::Vector<double, 3> upper{0.0};
+    };
+
+    /**
+     * @brief Kernel test whether a point lies in the witness region of a SelfFieldRequest.
+     *
+     * Built on the host for points in one frame; without a region every point lies inside.
+     */
+    struct WitnessRegionTest {
+        RigidTransform toLab;     ///< The frame of the tested points into the lab.
+        RigidTransform labToBox;  ///< The lab into the box axes, with the box centre as origin.
+        ippl::Vector<double, 3> half = ippl::Vector<double, 3>(0.0);
+        bool limited                 = false;
+
+        /// @param frameToLab Maps the frame of the tested points into the lab (transformTo()).
+        [[nodiscard]] static WitnessRegionTest make(
+                const std::optional<OrientedBox>& region, const CoordinateSystemTrafo& frameToLab);
+
+        KOKKOS_INLINE_FUNCTION bool contains(const ippl::Vector<double, 3>& point) const {
+            if (!limited) {
+                return true;
+            }
+            const ippl::Vector<double, 3> local = labToBox.pointTo(toLab.pointTo(point));
+            return Kokkos::fabs(local[0]) <= half[0] && Kokkos::fabs(local[1]) <= half[1]
+                   && Kokkos::fabs(local[2]) <= half[2];
+        }
     };
 
     /** @brief Owns Cartesian mesh geometry, particle migration, and ORB scheduling. */
@@ -47,8 +73,11 @@ namespace opalx::spacecharge {
         /**
          * @brief Update geometry and ownership for one solve phase.
          *
-         * Beam-frame updates use only the first (primary) container. Reference-frame updates place
-         * all containers on one tracker-frame layout. Fixed bounds apply only in the beam frame.
+         * Beam-frame updates use only the first (primary) container. With witnesses in the step's
+         * SelfFieldRequest, the beam-frame bounds also cover the witness particles inside the
+         * witness region, mapped into the solve frame; the witnesses do not move. Reference-frame
+         * updates place all containers on one tracker-frame layout. Fixed bounds apply only in
+         * the beam frame.
          *
          * @return Whether ORB changed the particle decomposition.
          */
@@ -59,6 +88,12 @@ namespace opalx::spacecharge {
 
     private:
         [[nodiscard]] CartesianBounds computeBounds(bool primaryOnly);
+        /**
+         * @brief Widen @p bounds to the active witness particles of the step's request that lie
+         *        in its witness region, taken into the solve frame. Collective.
+         */
+        void uniteWitnessBounds(
+                CartesianBounds& bounds, const SpaceChargeSolveContext& context) const;
         /**
          * @brief Update the particle layouts to the current mesh and migrate particles.
          *

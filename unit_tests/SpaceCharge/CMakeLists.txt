@@ -19,3 +19,4 @@ add_opalx_test(TestSliceGrid USE_GTEST_MAIN RUN_SERIAL)
 add_opalx_test(TestSpaceChargeSolveStep USE_GTEST_MAIN RUN_SERIAL)
 add_opalx_test(TestMirrorSourcePass USE_GTEST_MAIN RUN_SERIAL)
 
+add_opalx_test(TestWitnessFields USE_GTEST_MAIN RUN_SERIAL)

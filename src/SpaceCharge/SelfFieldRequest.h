@@ -8,7 +8,10 @@
 
 #include "Types/Vector.h"
 
+#include <array>
+#include <cstddef>
 #include <optional>
+#include <vector>
 
 namespace opalx::spacecharge {
 
@@ -27,11 +30,33 @@ namespace opalx::spacecharge {
         int chargeSign = 1;
     };
 
+    /**
+     * @brief A box in the lab frame [m] with arbitrary orientation.
+     *
+     * A point p lies inside when |(p - centre) . axes[k]| <= half[k] for k = 0, 1, 2. The axes
+     * must be orthonormal; a solve rejects others.
+     */
+    struct OrientedBox {
+        ippl::Vector<double, 3> centre              = ippl::Vector<double, 3>(0.0);
+        std::array<ippl::Vector<double, 3>, 3> axes = {
+                ippl::Vector<double, 3>(1.0, 0.0, 0.0), ippl::Vector<double, 3>(0.0, 1.0, 0.0),
+                ippl::Vector<double, 3>(0.0, 0.0, 1.0)};
+        ippl::Vector<double, 3> half = ippl::Vector<double, 3>(0.0);  ///< Half extents [m].
+    };
+
     /** @brief What a caller adds to, or leaves out of, the space-charge solve of one step. */
     struct SelfFieldRequest {
         std::optional<MirrorSource> mirror;
         /// False: the source still deposits and the solve runs, but its E and B stay zero.
         bool sourceReceives = true;
+        /**
+         * Containers that receive the field of the solve (source and mirror) without
+         * depositing, each in its own reference frame. Indices into the solver's containers;
+         * never 0, the source. SpaceChargeSolver::gatherOntoWitnesses() hands them the field.
+         */
+        std::vector<std::size_t> witnesses;
+        /// Only witness particles inside it widen the mesh and receive a field; absent: all.
+        std::optional<OrientedBox> witnessRegion;
     };
 
 }  // namespace opalx::spacecharge

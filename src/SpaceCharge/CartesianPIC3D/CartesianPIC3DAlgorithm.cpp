@@ -10,6 +10,7 @@
 #include "Utilities/OpalException.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <optional>
 #include <string>
@@ -42,6 +43,7 @@ namespace opalx::spacecharge {
             std::shared_ptr<const BunchStateHandler> bunchState)
         : config_m(config),
           primary_m(&requirePrimaryParticles(particles)),
+          particles_m(particles.begin(), particles.end()),
           bunchState_m(std::move(bunchState)),
           fieldStorage_m(std::move(fieldStorage)),
           dataSink_m(dataSink),
@@ -107,6 +109,7 @@ namespace opalx::spacecharge {
         }
         const SelfFieldRequest& request = *stepState.request;
         plan.sourceReceives             = request.sourceReceives;
+        validateWitnesses(request);
         if (!request.mirror.has_value()) {
             return plan;
         }
@@ -138,6 +141,44 @@ namespace opalx::spacecharge {
         plan.mirrorChargeSign = static_cast<double>(request.mirror->chargeSign);
         plan.passes[plan.passCount++] = PassKind::Mirror;
         return plan;
+    }
+
+    void CartesianPIC3DAlgorithm::validateWitnesses(const SelfFieldRequest& request) const {
+        for (const std::size_t index : request.witnesses) {
+            if (index == 0 || index >= particles_m.size()) {
+                throw OpalException(
+                        "CartesianPIC3DAlgorithm::validateWitnesses",
+                        "A witness must be a particle container other than the source (index 1 to "
+                                + std::to_string(particles_m.size() - 1) + "), not container "
+                                + std::to_string(index) + ".");
+            }
+        }
+        if (!request.witnesses.empty() && shortRangeInteraction_m.has_value()) {
+            throw OpalException(
+                    "CartesianPIC3DAlgorithm::validateWitnesses",
+                    "Witnesses would receive only the mesh part of the P3M field; the short-range "
+                    "part is computed for the source particles alone.");
+        }
+        if (!request.witnessRegion.has_value()) {
+            return;
+        }
+        const OrientedBox& region = *request.witnessRegion;
+        for (unsigned row = 0; row < 3; ++row) {
+            if (!std::isfinite(region.half[row]) || region.half[row] < 0.0) {
+                throw OpalException(
+                        "CartesianPIC3DAlgorithm::validateWitnesses",
+                        "The half extents of the witness region must be finite and not "
+                        "negative.");
+            }
+            for (unsigned column = 0; column < 3; ++column) {
+                const double expected = row == column ? 1.0 : 0.0;
+                if (!(std::abs(region.axes[row].dot(region.axes[column]) - expected) <= 1.0e-9)) {
+                    throw OpalException(
+                            "CartesianPIC3DAlgorithm::validateWitnesses",
+                            "The axes of the witness region must be orthonormal.");
+                }
+            }
+        }
     }
 
     double CartesianPIC3DAlgorithm::planeZInSolveFrame(
