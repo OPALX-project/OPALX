@@ -535,6 +535,9 @@ namespace opalx::spacecharge {
                             static_cast<long long>(unit->ordinal),
                             static_cast<unsigned long long>(unit->globalParticleCount),
                             unit->gamma});
+            if (context.stepState().request.has_value()) {
+                warnAboutRequestAspect(*unit);
+            }
 
             for (std::size_t index = 0; index < plan.passCount; ++index) {
                 solvePass(context, plan, &*unit, plan.passes[index], result);
@@ -692,6 +695,26 @@ namespace opalx::spacecharge {
         if (unit != nullptr) {
             mesh.setMeshSpacing(originalSpacing);
         }
+    }
+
+    void CartesianPIC3DAlgorithm::warnAboutRequestAspect(const ParticleBinType& unit) {
+        if (warnedRequestAspect_m) {
+            return;
+        }
+        // The lab-frame spacing; solvePass() stretches z by gamma for the rest-frame solve.
+        const auto& spacing  = fieldStorage_m->mesh().getMeshSpacing();
+        const double aspectX = unit.gamma * spacing[2] / spacing[0];
+        const double aspectY = unit.gamma * spacing[2] / spacing[1];
+        if (!(std::max(aspectX, aspectY) > 1.0e5)) {
+            return;
+        }
+        warnedRequestAspect_m = true;
+        Inform warning("CartesianPIC3DAlgorithm::solveBinned");
+        warning << level1 << "The rest-frame mesh of bin " << static_cast<int>(unit.ordinal)
+                << " has gamma*hz/hx = " << aspectX << " and gamma*hz/hy = " << aspectY
+                << " in a solve with a self-field request; the accuracy of the mirror and "
+                << "witness fields is not established above 1e5. A larger NZ or a smaller NX "
+                << "and NY lowers the ratio. Further occurrences are not reported." << endl;
     }
 
     void CartesianPIC3DAlgorithm::depositChargeForBin(

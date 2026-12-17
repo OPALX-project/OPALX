@@ -161,6 +161,11 @@ namespace opalx::spacecharge {
         void solvePass(
                 const SpaceChargeSolveContext& context, const SolvePlan& plan,
                 const ParticleBinType* unit, PassKind pass, SpaceChargeSolveResult& result);
+        /**
+         * @brief In a solve with a SelfFieldRequest, warn once per run when the rest-frame mesh
+         *        of @p unit has gamma*hz/hx or gamma*hz/hy above 1e5.
+         */
+        void warnAboutRequestAspect(const ParticleBinType& unit);
         void depositChargeForBin(
                 const SpaceChargeSolveContext& context, const ParticleBinType& unit,
                 const PassProperties& pass);
@@ -188,6 +193,7 @@ namespace opalx::spacecharge {
         std::optional<WitnessGather> witnessGather_m;
         bool warnedPlaneDumpParallelUnsupported_m = false;
         bool warnedRestFrameP3MResolution_m       = false;
+        bool warnedRequestAspect_m                = false;
     };
 
 }  // namespace opalx::spacecharge
