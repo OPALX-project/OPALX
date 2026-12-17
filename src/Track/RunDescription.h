@@ -138,6 +138,7 @@ namespace opalx::run {
         bool echo = false, info = false, mtrace = false, warn = false;
         int seed       = 0;
         int psDumpFreq = 0, statDumpFreq = 0, stepInfoFreq = 0;
+        int c0PsDumpFreq       = -1;  ///< C0PSDUMPFREQ; -1: container 0 as the others.
         int printRankDistrFreq = 0;
         bool useQMAttributes   = false;
         int repartFreq = 0, minBinEmitted = 0;

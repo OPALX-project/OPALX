@@ -87,6 +87,7 @@ namespace opalx::run {
                << "warn = " << flag(o.warn) << "\n"
                << "seed = " << o.seed << "\n"
                << "psDumpFreq = " << o.psDumpFreq << "\n"
+               << "c0PsDumpFreq = " << o.c0PsDumpFreq << "\n"
                << "statDumpFreq = " << o.statDumpFreq << "\n"
                << "stepInfoFreq = " << o.stepInfoFreq << "\n"
                << "printRankDistrFreq = " << o.printRankDistrFreq << "\n"

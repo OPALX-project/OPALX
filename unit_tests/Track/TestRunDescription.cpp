@@ -180,6 +180,14 @@ TEST_F(RunDescriptionTest, OptionsTrackAndBeam) {
     EXPECT_NE(beam.find("reference.momentum = 99999999.99999998"), std::string::npos) << beam;
 }
 
+// OPTION C0PSDUMPFREQ reaches the frozen options; -1, the default, keeps container 0 in every dump.
+TEST_F(RunDescriptionTest, FirstContainerDumpFrequency) {
+    run(common + trackAndRun + "OPTION, C0PSDUMPFREQ = 3;" + trackAndRun
+        + "OPTION, C0PSDUMPFREQ = -1;");
+    EXPECT_NE(section(dump(1), "options").find("c0PsDumpFreq = -1\n"), std::string::npos);
+    EXPECT_NE(section(dump(2), "options").find("c0PsDumpFreq = 3\n"), std::string::npos);
+}
+
 TEST_F(RunDescriptionTest, TimeIntegratorOfTheTrack) {
     run(common + trackAndRun + R"(
         TRACK, LINE = L1, BEAM = B1, TIMEINTEGRATOR = "BORIS-PRESTEP";
@@ -233,7 +241,7 @@ TEST_F(RunDescriptionTest, EkinStopOfTheTrack) {
 }
 
 TEST_F(RunDescriptionTest, FieldDumpsExecutedBeforeTheRun) {
-    const std::string fieldDump = R"(
+    const std::string fieldDump       = R"(
         DUMPEMFIELDS, FILE_NAME = "fields.dat", X_START = 0, DX = 0.1, X_STEPS = 2, Y_START = 0,
                       DY = 0.1, Y_STEPS = 1, Z_START = -0.5, DZ = 0.25, Z_STEPS = 5, T_START = 0,
                       DT = 1, T_STEPS = 1;

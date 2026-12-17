@@ -123,6 +123,8 @@ public:
      * @brief After the last step, the dumps that the step loop did not write at it: the
      *        phase space and statistics whose frequency is set but not due at that step.
      *        Collective.
+     *
+     * Its phase-space dump includes container 0 whatever C0PSDUMPFREQ says.
      */
     void writeLastStep(
             PartBunch_t& bunch, const std::function<ReferenceFields()>& referenceFields,
@@ -134,10 +136,16 @@ public:
      * @param referenceFields External field at the reference particle of each container.
      * @param moments One snapshot per container holding H5PartWrapperForPT::requiredMoments;
      *        empty containers are skipped.
+     * @param everyContainer Write container 0 also at a step that C0PSDUMPFREQ leaves out.
+     *
+     * C0PSDUMPFREQ (DataSinkOptions::c0PsDumpFreq) selects the steps s, the global step of
+     * @p beam, at which container 0 is written: -1 every step, 0 none, f > 0 those with
+     * (s % f) + 1 == f.
      */
     void dumpH5(
             PartBunch_t& beam, const ReferenceFields& referenceFields,
-            std::span<const opalx::moments::BeamMoments> moments) const;
+            std::span<const opalx::moments::BeamMoments> moments,
+            bool everyContainer = false) const;
 
     /**
      * @brief Write SDDS statistics with per-container external fields.
@@ -211,11 +219,13 @@ private:
             const PartBunch_t& bunch, const StepOutputs& due,
             std::span<const opalx::moments::BeamMoments> computed) const;
 
-    /// The statistics and phase-space dumps that are @p due, with the moments of every container.
+    /// The statistics and phase-space dumps that are @p due, with the moments of every container;
+    /// @p everyContainer as for dumpH5().
     void writeDumps(
             PartBunch_t& bunch, const StepOutputs& due,
             std::span<const opalx::moments::BeamMoments> moments,
-            const std::function<ReferenceFields()>& referenceFields, int reportedBinCount);
+            const std::function<ReferenceFields()>& referenceFields, int reportedBinCount,
+            bool everyContainer = false);
 
     DataSinkOptions options_m;
     std::string outputBasename_m;

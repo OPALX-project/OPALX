@@ -51,6 +51,10 @@ namespace Options {
     /// step%psDumpFreq==0; 0 disables phase space dumps.
     extern int psDumpFreq;
 
+    /// Phase-space dumps of particle container 0: -1 as the other containers, 0 never, f > 0 at
+    /// the PSDUMPFREQ dump steps with (step % f) + 1 == f. The dump of the last step includes it.
+    extern int c0PsDumpFreq;
+
     /// The frequency to dump statistical values, i.e. dump data when
     /// step%statDumpFreq==0; 0 disables statistical dumps.
     extern int statDumpFreq;

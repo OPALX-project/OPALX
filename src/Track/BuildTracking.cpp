@@ -162,6 +162,7 @@ namespace opalx::run {
             DataSinkOptions sinkOptions;
             sinkOptions.enableHDF5         = options.enableHDF5;
             sinkOptions.psDumpFreq         = options.psDumpFreq;
+            sinkOptions.c0PsDumpFreq       = options.c0PsDumpFreq;
             sinkOptions.statDumpFreq       = options.statDumpFreq;
             sinkOptions.stepInfoFreq       = options.stepInfoFreq;
             sinkOptions.printRankDistrFreq = options.printRankDistrFreq;

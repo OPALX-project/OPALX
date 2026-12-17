@@ -195,7 +195,9 @@ void DataSink::writeLastStep(
     due.phaseSpace = options_m.psDumpFreq > 0 && !outputDue(options_m.psDumpFreq, lastStep);
     due.statistics = options_m.statDumpFreq > 0 && !outputDue(options_m.statDumpFreq, lastStep);
 
-    writeDumps(bunch, due, momentsOfContainers(bunch, due, {}), referenceFields, reportedBinCount);
+    writeDumps(
+            bunch, due, momentsOfContainers(bunch, due, {}), referenceFields, reportedBinCount,
+            true);
 
     if (due.phaseSpace) {
         *gmsg << level2 << "* Dump phase space of last step" << endl;
@@ -205,7 +207,8 @@ void DataSink::writeLastStep(
 void DataSink::writeDumps(
         PartBunch_t& bunch, const StepOutputs& due,
         std::span<const opalx::moments::BeamMoments> moments,
-        const std::function<ReferenceFields()>& referenceFields, int reportedBinCount) {
+        const std::function<ReferenceFields()>& referenceFields, int reportedBinCount,
+        bool everyContainer) {
     if (!due.phaseSpace && !due.statistics) {
         return;
     }
@@ -217,14 +220,14 @@ void DataSink::writeDumps(
     }
 
     if (due.phaseSpace && bunch.getTotalNumAllContainers() > 0) {
-        dumpH5(bunch, fields, moments);
+        dumpH5(bunch, fields, moments, everyContainer);
         *gmsg << level3 << "* Wrote beam phase space." << endl;
     }
 }
 
 void DataSink::dumpH5(
         PartBunch_t& beam, const ReferenceFields& referenceFields,
-        std::span<const opalx::moments::BeamMoments> moments) const {
+        std::span<const opalx::moments::BeamMoments> moments, bool everyContainer) const {
     if (!options_m.enableHDF5) {
         return;
     }
@@ -243,6 +246,11 @@ void DataSink::dumpH5(
         }
         auto pc = beam.getParticleContainer(i);
         if (!pc || pc->getTotalNum() == 0) {
+            continue;
+        }
+        const int c0Freq = options_m.c0PsDumpFreq;
+        if (i == 0 && !everyContainer && c0Freq >= 0
+            && !outputDue(c0Freq, beam.getGlobalTrackStep())) {
             continue;
         }
         h5Writers_m[i]->writePhaseSpace(beam, moments[i], referenceFields[i], i);
