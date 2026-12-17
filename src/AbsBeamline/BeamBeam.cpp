@@ -17,7 +17,12 @@ BeamBeam::BeamBeam(const std::string& name, Settings settings)
 
 ElementType BeamBeam::getType() const { return ElementType::BEAMBEAM; }
 
-void BeamBeam::initialise(PartBunch_t* /*bunch*/) {}
+void BeamBeam::initialise(PartBunch_t* bunch) { report_m.start(bunch); }
+
+void BeamBeam::goOffline() {
+    report_m.finish();
+    ElementBase::goOffline();
+}
 
 void BeamBeam::getFieldExtent(double& zBegin, double& zEnd) const {
     zBegin = 0.0;
@@ -52,6 +57,8 @@ std::optional<opalx::spacecharge::SelfFieldRequest> BeamBeam::selfFieldRequest(
     }
     region.half           = Vector(transverse.halfX, transverse.halfY, halfLength);
     request.witnessRegion = region;
+
+    report_m.record(query.time, request);
     return request;
 }
 

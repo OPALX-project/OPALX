@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include "Ippl.h"
+
 #include "AbsBeamline/BeamBeam.h"
 #include "Algorithms/Quaternion.hpp"
 #include "SpaceCharge/SelfFieldRequest.h"
@@ -71,10 +73,21 @@ namespace {
 
 }  // namespace
 
+// The element prints its BB-DIAG lines through Inform, which needs IPPL.
+class BeamBeamTest : public ::testing::Test {
+protected:
+    static void SetUpTestSuite() {
+        int argc    = 0;
+        char** argv = nullptr;
+        ippl::initialize(argc, argv);
+    }
+    static void TearDownTestSuite() { ippl::finalize(); }
+};
+
 // COPY_TIME reached while the source overlaps the element: every step gets a request, without a
 // mirror before COPY_TIME and with one from the first step that starts at or after it. The
 // answer depends only on the query.
-TEST(BeamBeamTest, MirrorIsOnFromTheFirstStepAtCopyTime) {
+TEST_F(BeamBeamTest, MirrorIsOnFromTheFirstStepAtCopyTime) {
     BeamBeam element = makeElement(2e-12);
     const std::vector<std::pair<double, bool>> steps{
             {0.0, false}, {1e-12, false}, {1.999e-12, false}, {2e-12, true}, {3e-12, true}};
@@ -91,7 +104,7 @@ TEST(BeamBeamTest, MirrorIsOnFromTheFirstStepAtCopyTime) {
 }
 
 // COPY_TIME = 0, the default, never turns the mirror on.
-TEST(BeamBeamTest, ZeroCopyTimeMeansNoMirror) {
+TEST_F(BeamBeamTest, ZeroCopyTimeMeansNoMirror) {
     BeamBeam element = makeElement();
     for (const double t : {0.0, 1e-12, 1.0}) {
         const auto request = element.selfFieldRequest(queryAt(t));
@@ -104,7 +117,7 @@ TEST(BeamBeamTest, ZeroCopyTimeMeansNoMirror) {
 
 // The mirror has the charge of the source and its plane passes through the middle of the element,
 // taken to the lab with the query's map.
-TEST(BeamBeamTest, MirrorPointIsTheMiddleOfTheElementInTheLab) {
+TEST_F(BeamBeamTest, MirrorPointIsTheMiddleOfTheElementInTheLab) {
     BeamBeam element       = makeElement(1e-12);
     const SelfFieldQuery q = queryAt(1e-12);
     const auto request     = element.selfFieldRequest(q);
@@ -117,7 +130,7 @@ TEST(BeamBeamTest, MirrorPointIsTheMiddleOfTheElementInTheLab) {
     EXPECT_GT(std::abs(request->mirror->pointLab(0)), 0.03);
 }
 
-TEST(BeamBeamTest, RigidSourceAndWitnessesReachTheRequest) {
+TEST_F(BeamBeamTest, RigidSourceAndWitnessesReachTheRequest) {
     BeamBeam element   = makeElement(0.0, true, {2, 1});
     const auto request = element.selfFieldRequest(queryAt(0.0));
     ASSERT_TRUE(request);
@@ -126,7 +139,7 @@ TEST(BeamBeamTest, RigidSourceAndWitnessesReachTheRequest) {
 }
 
 // Without APERTURE the region is the element's support box: the reach across, [0, L] along z.
-TEST(BeamBeamTest, RegionWithoutApertureIsTheSupportBox) {
+TEST_F(BeamBeamTest, RegionWithoutApertureIsTheSupportBox) {
     BeamBeam element = makeElement(0.0, false, {1});
     for (const double reach : {0.2, 0.7}) {
         element.setReach(reach);
@@ -145,7 +158,7 @@ TEST(BeamBeamTest, RegionWithoutApertureIsTheSupportBox) {
 
 // With APERTURE the region is its bounding box, also when the reach is wider; an ellipse gives the
 // same box as a rectangle.
-TEST(BeamBeamTest, RegionWithApertureIsItsBoundingBox) {
+TEST_F(BeamBeamTest, RegionWithApertureIsItsBoundingBox) {
     for (const ApertureType type : {ApertureType::RECTANGULAR, ApertureType::ELLIPTICAL}) {
         BeamBeam element = makeElement(0.0, false, {1});
         element.setReach(0.2);
@@ -157,7 +170,7 @@ TEST(BeamBeamTest, RegionWithApertureIsItsBoundingBox) {
     }
 }
 
-TEST(BeamBeamTest, WitnessListsThatParse) {
+TEST_F(BeamBeamTest, WitnessListsThatParse) {
     using List = std::vector<std::size_t>;
     EXPECT_EQ(BeamBeam::parseWitnesses("NONE"), List{});
     EXPECT_EQ(BeamBeam::parseWitnesses(" none "), List{});
@@ -167,7 +180,7 @@ TEST(BeamBeamTest, WitnessListsThatParse) {
 }
 
 // Every malformed list is refused with a message that names WITNESS_CONTAINERS and the reason.
-TEST(BeamBeamTest, MalformedWitnessListsAreRefused) {
+TEST_F(BeamBeamTest, MalformedWitnessListsAreRefused) {
     const std::vector<std::pair<std::string, std::string>> cases{
             {"", "give NONE or a comma-separated list"},
             {"  ", "give NONE or a comma-separated list"},

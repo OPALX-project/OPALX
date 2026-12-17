@@ -5,6 +5,7 @@
 #ifndef OPALX_ABS_BEAMLINE_BEAM_BEAM_H
 #define OPALX_ABS_BEAMLINE_BEAM_BEAM_H
 
+#include "AbsBeamline/BeamBeamReport.h"
 #include "AbsBeamline/ElementBase.h"
 
 #include <cstddef>
@@ -32,6 +33,8 @@
  * The mirror plane is normal to the z axis of the solve frame of the step, which follows the
  * source's mean momentum, not the element axis. For a bunch whose mean momentum is tilted against
  * the element axis the plane is therefore tilted with the bunch; it still passes through the IP.
+ *
+ * The element prints what it requests in BB-DIAG lines (BeamBeamReport).
  */
 class BeamBeam final : public FramelessElement {
 public:
@@ -49,8 +52,11 @@ public:
 
     const Settings& getSettings() const { return settings_m; }
 
-    /// @brief Nothing to prepare: the element reads no bunch.
+    /// @brief Start the report of a run of @p bunch.
     void initialise(PartBunch_t* bunch) override;
+
+    /// @brief Print the closing line of the report.
+    void goOffline() override;
 
     /// @brief z from 0 to L.
     void getFieldExtent(double& zBegin, double& zEnd) const override;
@@ -78,6 +84,7 @@ public:
 
 private:
     Settings settings_m;
+    BeamBeamReport report_m;
 };
 
 #endif  // OPALX_ABS_BEAMLINE_BEAM_BEAM_H

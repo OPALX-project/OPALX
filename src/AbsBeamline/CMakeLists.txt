@@ -6,6 +6,7 @@ add_subdirectory(EndFieldModel)
 # List local source and header files
 set(_SRCS
     BeamBeam.cpp
+    BeamBeamReport.cpp
     Box.cpp
     Collimator.cpp
     ConstantEFieldCavity.cpp
@@ -34,6 +35,7 @@ set(_SRCS
 
 set(_HDRS
     BeamBeam.h
+    BeamBeamReport.h
     Box.h
     Collimator.h
     ConstantEFieldCavity.h
