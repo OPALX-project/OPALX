@@ -154,14 +154,15 @@ public:
 
 private:
     /**
-     * @brief Raw row parsed from an old-OPAL emitted distribution dump.
+     * @brief Raw row parsed from a legacy or explicit emitted distribution.
      */
     struct RawRecord {
         double x        = 0.0;    ///< Horizontal position from the file.
         double px       = 0.0;    ///< Horizontal momentum offset from the file.
         double y        = 0.0;    ///< Vertical position from the file.
         double py       = 0.0;    ///< Vertical momentum offset from the file.
-        double fileTime = 0.0;    ///< Old-OPAL pre-emission time column.
+        double z        = 0.0;    ///< Explicit longitudinal position; zero for legacy rows.
+        double fileTime = 0.0;    ///< Legacy time or explicit birth-time offset.
         double pz       = 0.0;    ///< Longitudinal momentum offset from the file.
         size_t bin      = 0;      ///< Optional old-OPAL emission bin number.
         bool hasBin     = false;  ///< True if the optional bin number was present.
@@ -182,11 +183,11 @@ private:
     void resolveFilenameFromInput(const std::string& inputDirectory);
 
     /**
-     * @brief Reads and parses an old-OPAL emitted particle file.
+     * @brief Reads and parses a legacy or explicit emitted particle file.
      *
      * Accepted files may contain a leading particle count and header, or a
-     * comment header. Data rows are interpreted positionally as
-     * x px y py t pz [optional-bin].
+     * comment header. Without an explicit spacetime header, data rows use the
+     * legacy positional format `x px y py t pz [optional-bin]`.
      *
      * @param filename Path to the file to read.
      */
@@ -210,6 +211,7 @@ private:
     std::string filename_m;                     ///< File path to read emitted particle data from.
     std::vector<RawRecord> rawRecords_m;        ///< Parsed file rows before selection and sorting.
     std::vector<Record> records_m;              ///< Selected records sorted by tracker birth time.
+    bool explicitBirthFormat_m        = false;  ///< True for named x/y/z/.../birth_time files.
     size_t nextGlobalIndex_m          = 0;      ///< First global record index not emitted yet.
     bool inventoryBuilt_m             = false;  ///< True once records_m is ready for emission.
     Vector_t<double, 3> initialRefP_m = 0.0;    ///< Average initial reference momentum.

@@ -3,13 +3,14 @@
 #include <mpi.h>
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
+#include <unordered_map>
 
 #include <Kokkos_Core.hpp>
 
@@ -39,11 +40,65 @@ namespace {
         return stream && stream.eof();
     }
 
-    bool looksLikeHeader(const std::string& line) {
-        const std::string lower = lowercase(line);
-        return lower.find("x") != std::string::npos && lower.find("px") != std::string::npos
-               && lower.find("y") != std::string::npos && lower.find("py") != std::string::npos
-               && lower.find("t") != std::string::npos && lower.find("pz") != std::string::npos;
+    struct HeaderLayout {
+        bool explicitBirth = false;
+        std::unordered_map<std::string, size_t> column;
+    };
+
+    std::optional<HeaderLayout> parseHeader(const std::string& line) {
+        // Old-OPAL headers annotate columns with units such as "x [m]" and
+        // "px [betax gamma]". These labels are not data columns (and repeat).
+        // Strip balanced annotations before mapping names so explicit timed
+        // headers also retain the correct indices when units contain spaces.
+        // Annotations do not change the file's existing SI/normalized units.
+        std::string names;
+        bool inUnits = false;
+        for (char c : line) {
+            if (c == '[') {
+                if (inUnits) return std::nullopt;
+                inUnits = true;
+                names += ' ';
+            } else if (c == ']') {
+                if (!inUnits) return std::nullopt;
+                inUnits = false;
+                names += ' ';
+            } else if (!inUnits) {
+                names += c;
+            }
+        }
+        if (inUnits) return std::nullopt;
+
+        std::istringstream stream(names);
+        HeaderLayout layout;
+        std::string token;
+        size_t index   = 0;
+        bool duplicate = false;
+        while (stream >> token) {
+            token = lowercase(token);
+            if (!layout.column.emplace(token, index).second) {
+                duplicate = true;
+            }
+            ++index;
+        }
+
+        const auto has = [&layout](const std::string& name) {
+            return layout.column.find(name) != layout.column.end();
+        };
+        const bool common = has("x") && has("y") && has("px") && has("py") && has("pz");
+        // A malformed named comment header must not be silently skipped and
+        // followed by fallback to the legacy positional interpretation.
+        if (duplicate && common && (has("t") || has("birth_time"))) {
+            throw OpalException(
+                    "EmittedFromFile::readFile", "Duplicate column name in emitted-file header.");
+        }
+        if (common && has("z") && (has("birth_time") || has("t"))) {
+            layout.explicitBirth = true;
+            return layout;
+        }
+        if (common && !has("z") && has("t")) {
+            return layout;
+        }
+        return std::nullopt;
     }
 
     double getConfiguredEmissionTime(const std::optional<DistributionSettings>& opalDist) {
@@ -66,39 +121,13 @@ namespace {
         return cutoffLong * (sigmaTRise + sigmaTFall) + flattopTime;
     }
 
-    struct ParsedRecordValues {
-        std::array<double, 6> coordinates;
-        size_t bin  = 0;
-        bool hasBin = false;
-    };
-
-    bool parseRecordValues(
-            const std::string& line, ParsedRecordValues& record, std::string& error) {
+    bool parseNumericValues(const std::string& line, std::vector<double>& values) {
         std::istringstream stream(line);
-        std::vector<double> values;
         double value = 0.0;
         while (stream >> value) {
             values.push_back(value);
         }
-        if (values.size() < record.coordinates.size()) {
-            return false;
-        }
-
-        for (size_t i = 0; i < record.coordinates.size(); ++i) {
-            record.coordinates[i] = values[i];
-        }
-
-        if (values.size() >= 7) {
-            const double rawBin     = values[6];
-            const double roundedBin = std::round(rawBin);
-            if (roundedBin <= 0.0 || std::fabs(rawBin - roundedBin) > 1.0e-9) {
-                error = "optional bin column must be a positive integer";
-                return false;
-            }
-            record.bin    = static_cast<size_t>(roundedBin);
-            record.hasBin = true;
-        }
-        return true;
+        return stream.eof();
     }
 }  // namespace
 
@@ -148,11 +177,13 @@ void EmittedFromFile::readFile(const std::string& filename) {
     }
 
     rawRecords_m.clear();
+    explicitBirthFormat_m   = false;
     bool sawFirstPayload    = false;
     bool expectHeaderAfterN = false;
     bool hasDeclaredCount   = false;
     size_t declaredCount    = 0;
     size_t lineNumber       = 0;
+    std::optional<HeaderLayout> header;
 
     std::string line;
     while (std::getline(file, line)) {
@@ -163,8 +194,19 @@ void EmittedFromFile::readFile(const std::string& filename) {
         }
 
         if (stripped[0] == '#') {
-            // Old OPAL emitted dumps use a comment header.  The data order is
-            // positional, so the header is accepted but not needed for mapping.
+            // Recognize named spacetime headers even when commented, while retaining
+            // positional interpretation of historical old-OPAL comment headers.
+            if (const auto parsedHeader = parseHeader(trim(stripped.substr(1)));
+                parsedHeader.has_value()) {
+                if (!rawRecords_m.empty()) {
+                    throw OpalException(
+                            "EmittedFromFile::readFile",
+                            "A header appears after particle data in '" + filename + "'.");
+                }
+                header                = parsedHeader;
+                explicitBirthFormat_m = header->explicitBirth;
+                expectHeaderAfterN    = false;
+            }
             continue;
         }
 
@@ -186,38 +228,82 @@ void EmittedFromFile::readFile(const std::string& filename) {
         }
 
         if (expectHeaderAfterN) {
-            if (!looksLikeHeader(stripped)) {
+            header = parseHeader(stripped);
+            if (!header.has_value()) {
                 throw OpalException(
                         "EmittedFromFile::readFile",
-                        "Expected a header containing x px y py t pz after the count line in '"
+                        "Expected a legacy 'x px y py t pz' or explicit "
+                        "'x y z px py pz birth_time' header after the count line in '"
                                 + filename + "'.");
             }
-            expectHeaderAfterN = false;
+            explicitBirthFormat_m = header->explicitBirth;
+            expectHeaderAfterN    = false;
             continue;
         }
 
-        if (looksLikeHeader(stripped)) {
+        if (const auto parsedHeader = parseHeader(stripped); parsedHeader.has_value()) {
+            if (!rawRecords_m.empty()) {
+                throw OpalException(
+                        "EmittedFromFile::readFile", "A header appears after particle data on line "
+                                                             + std::to_string(lineNumber) + " in '"
+                                                             + filename + "'.");
+            }
+            header                = parsedHeader;
+            explicitBirthFormat_m = header->explicitBirth;
             continue;
         }
 
-        ParsedRecordValues values;
-        std::string parseError;
-        if (!parseRecordValues(stripped, values, parseError)) {
-            const std::string detail =
-                    parseError.empty() ? "has fewer than six numeric columns" : parseError;
+        std::vector<double> values;
+        if (!parseNumericValues(stripped, values)) {
             throw OpalException(
                     "EmittedFromFile::readFile", "Line " + std::to_string(lineNumber) + " in '"
-                                                         + filename + "' " + detail + ".");
+                                                         + filename + "' is not fully numeric.");
         }
         RawRecord record;
-        record.x        = values.coordinates[0];
-        record.px       = values.coordinates[1];
-        record.y        = values.coordinates[2];
-        record.py       = values.coordinates[3];
-        record.fileTime = values.coordinates[4];
-        record.pz       = values.coordinates[5];
-        record.bin      = values.bin;
-        record.hasBin   = values.hasBin;
+        if (explicitBirthFormat_m) {
+            const auto valueAt = [&](const std::string& name) -> double {
+                const size_t column = header->column.at(name);
+                if (column >= values.size()) {
+                    throw OpalException(
+                            "EmittedFromFile::readFile",
+                            "Line " + std::to_string(lineNumber) + " in '" + filename
+                                    + "' has fewer columns than its explicit header.");
+                }
+                return values[column];
+            };
+            record.x        = valueAt("x");
+            record.y        = valueAt("y");
+            record.z        = valueAt("z");
+            record.px       = valueAt("px");
+            record.py       = valueAt("py");
+            record.pz       = valueAt("pz");
+            record.fileTime = valueAt(header->column.count("birth_time") ? "birth_time" : "t");
+        } else {
+            if (values.size() < 6) {
+                throw OpalException(
+                        "EmittedFromFile::readFile",
+                        "Line " + std::to_string(lineNumber) + " in '" + filename
+                                + "' has fewer than six numeric columns.");
+            }
+            record.x        = values[0];
+            record.px       = values[1];
+            record.y        = values[2];
+            record.py       = values[3];
+            record.fileTime = values[4];
+            record.pz       = values[5];
+            if (values.size() >= 7) {
+                const double rawBin     = values[6];
+                const double roundedBin = std::round(rawBin);
+                if (roundedBin <= 0.0 || std::fabs(rawBin - roundedBin) > 1.0e-9) {
+                    throw OpalException(
+                            "EmittedFromFile::readFile",
+                            "Line " + std::to_string(lineNumber) + " in '" + filename
+                                    + "' optional bin column must be a positive integer.");
+                }
+                record.bin    = static_cast<size_t>(roundedBin);
+                record.hasBin = true;
+            }
+        }
         rawRecords_m.push_back(record);
     }
 
