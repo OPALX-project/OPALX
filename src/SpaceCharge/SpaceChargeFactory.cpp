@@ -34,13 +34,15 @@ namespace opalx::spacecharge {
         static_assert(
                 std::variant_size_v<SpaceChargeConfig> == 2, "Add construction for this algorithm");
         std::unique_ptr<SpaceChargeAlgorithm> algorithm;
+        bool solveOnlyOnRequest = false;
         if (auto* selected = std::get_if<CartesianPIC3DConfig>(&config)) {
             if (selected->backend == PoissonSolverType::ConjugateGradient) {
                 throw OpalException(
                         "makeSpaceChargeSolver",
                         "The CG Poisson backend is recognized but not implemented.");
             }
-            algorithm = std::make_unique<CartesianPIC3DAlgorithm>(
+            solveOnlyOnRequest = selected->solveOnlyOnRequest;
+            algorithm          = std::make_unique<CartesianPIC3DAlgorithm>(
                     std::move(*selected), particles,
                     std::make_unique<CartesianPIC3DFieldStorage<double, 3>>(
                             bunch.cartesianDomain()),
@@ -49,7 +51,8 @@ namespace opalx::spacecharge {
             algorithm = std::make_unique<FFT2D5Algorithm>(
                     std::get<FFT2D5Config>(std::move(config)), particles, bunchState);
         }
-        return std::make_unique<SpaceChargeSolver>(std::move(algorithm), particles.size());
+        return std::make_unique<SpaceChargeSolver>(
+                std::move(algorithm), particles.size(), solveOnlyOnRequest);
     }
 
 }  // namespace opalx::spacecharge

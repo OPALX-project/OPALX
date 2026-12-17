@@ -114,6 +114,11 @@ namespace opalx::spacecharge {
         double loadBalancingPairWeight = 0.0;
         DirichletPlaneConfig dirichletPlane;
         std::string fieldDumpBasename;  ///< See PoissonSolverConfig::fieldDumpBasename.
+        /**
+         * @brief Solve only in steps with a SelfFieldRequest; in the others the self field stays
+         * zero and no particle migrates (FIELDSOLVER DISABLEOUTSIDEBB).
+         */
+        bool solveOnlyOnRequest = false;
 
         [[nodiscard]] const std::array<bool, 3>& layoutDecomposition() const {
             return layoutRebuildDecomposition.has_value() ? *layoutRebuildDecomposition

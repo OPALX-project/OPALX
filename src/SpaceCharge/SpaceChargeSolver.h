@@ -22,10 +22,14 @@ namespace opalx::spacecharge {
     /** @brief Stable tracker-facing entry point for all space-charge algorithms. */
     class SpaceChargeSolver {
     public:
+        /// @param solveOnlyOnRequest Solve only in steps with a self-field request
+        ///        (CartesianPIC3DConfig::solveOnlyOnRequest).
         SpaceChargeSolver(
-                std::unique_ptr<SpaceChargeAlgorithm> algorithm, std::size_t particleContainerCount)
+                std::unique_ptr<SpaceChargeAlgorithm> algorithm, std::size_t particleContainerCount,
+                bool solveOnlyOnRequest = false)
             : algorithm_m(std::move(algorithm)),
               particleContainerCount_m(particleContainerCount),
+              solveOnlyOnRequest_m(solveOnlyOnRequest),
               containerActivity_m(particleContainerCount, 0) {
             if (algorithm_m == nullptr) {
                 throw OpalException(
@@ -64,9 +68,11 @@ namespace opalx::spacecharge {
          * @brief The space-charge solve of one tracker step for @p bunch, the bunch whose
          *        containers the algorithm borrows. Collective.
          *
-         * Skips the step while the bunch holds at most @p minBinEmitted particles. Otherwise it
-         * builds the solve frame the algorithm requests from the primary container's moments
-         * (makeSolveFrame()), the container activity and the step state, and calls solve().
+         * Skips the step while the bunch holds at most @p minBinEmitted particles, and, if the
+         * solver solves only on request, a step without @p request, before any moment or frame
+         * work; a skipped step leaves E and B as they are. Otherwise it builds the solve frame
+         * the algorithm requests from the primary container's moments (makeSolveFrame()), the
+         * container activity and the step state, and calls solve().
          * The particles are in their reference frame on entry and again on return.
          * @param emissionProgress Called once per solve, after the solve frame is built; it may
          *        reduce over the ranks.
@@ -108,6 +114,7 @@ namespace opalx::spacecharge {
 
         std::unique_ptr<SpaceChargeAlgorithm> algorithm_m;
         std::size_t particleContainerCount_m = 0;
+        bool solveOnlyOnRequest_m            = false;
         /// Per container: 1 if it takes part in the solve of the current step.
         std::vector<std::uint8_t> containerActivity_m;
         std::size_t backendSolveCount_m   = 0;

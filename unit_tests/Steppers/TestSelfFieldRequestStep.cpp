@@ -3,8 +3,10 @@
 // element near the source reaches the solve, the emission progress of that solve leaves out the
 // samplers of the witness containers, and after one Boris step of a CartesianPIC3D solve with
 // one energy bin the witnesses, also one born in the step, hold the field of a solve with the
-// mirror pass. The element is a test-only RequestingElement, placed away from the origin and
-// rotated; the witnesses (container 1) are born from an EMITTEDFROMFILE sampler.
+// mirror pass. A solver that solves only on request does nothing outside the element, and a step
+// inside that MINBINEMITTED skips leaves the witnesses without field. The element is a test-only
+// RequestingElement, placed away from the origin and rotated; the witnesses (container 1) are
+// born from an EMITTEDFROMFILE sampler.
 //
 #include <gtest/gtest.h>
 
@@ -104,8 +106,10 @@ namespace {
             return config;
         }
 
-        std::unique_ptr<SpaceChargeSolver> makeSolver() {
-            return makeSpaceChargeSolver(solverConfig(), *bunch_m, sink_m.get());
+        std::unique_ptr<SpaceChargeSolver> makeSolver(bool solveOnlyOnRequest = false) {
+            CartesianPIC3DConfig config = solverConfig();
+            config.solveOnlyOnRequest   = solveOnlyOnRequest;
+            return makeSpaceChargeSolver(config, *bunch_m, sink_m.get());
         }
 
         /// E and B of every particle of container @p container.
@@ -135,9 +139,10 @@ namespace {
          *        backend solves for the one bin, the primary and the mirror, and a field at
          *        every witness, also at the one born in the step.
          */
-        void expectWitnessFieldsAfterOneStepInside(const std::string& name) {
+        void expectWitnessFieldsAfterOneStepInside(
+                const std::string& name, bool solveOnlyOnRequest = false) {
             placeRequester(-0.1);
-            const auto solver = makeSolver();
+            const auto solver = makeSolver(solveOnlyOnRequest);
             EmittingSamplers samplers({{}, {witnessSampler()}});
             integrator(name, *solver, samplers)->advance();
 
@@ -299,6 +304,38 @@ namespace {
         integrator("BORIS", *solver, samplers)->advance();
         EXPECT_EQ(solver->backendSolveCount(), 1u);
         ASSERT_EQ(fields(1).size(), witnesses_m.size() + 1);
+        expectNoField(1);
+    }
+
+    TEST_F(SelfFieldRequestStepTest, OnlyOnRequestSolvesNothingOutside) {
+        placeRequester(2.0);
+        const auto solver = makeSolver(true);
+        EmittingSamplers samplers({{}, {witnessSampler()}});
+        integrator("BORIS", *solver, samplers)->advance();
+        EXPECT_EQ(solver->backendSolveCount(), 0u);
+        expectNoField(0);
+        expectNoField(1);
+    }
+
+    TEST_F(SelfFieldRequestStepTest, OnlyOnRequestSolvesInside) {
+        expectWitnessFieldsAfterOneStepInside("BORIS", true);
+    }
+
+    TEST_F(SelfFieldRequestStepTest, StepInsideSkippedByMinBinEmittedLeavesNoWitnessField) {
+        placeRequester(-0.1);
+        const auto solver = makeSolver(true);
+        EmittingSamplers samplers({{}, {witnessSampler()}});
+        integrator("BORIS", *solver, samplers)->advance();
+        ASSERT_EQ(solver->backendSolveCount(), 2u);
+        const auto witness = fields(1);
+        ASSERT_FALSE(witness.empty());
+        EXPECT_GT(std::sqrt(dot(witness[0][0], witness[0][0])), 0.0);
+
+        // The next step holds no more particles than MINBINEMITTED: the field of the step before
+        // is not handed out again.
+        integrator("BORIS", *solver, samplers, 1000)->advance();
+        EXPECT_EQ(solver->backendSolveCount(), 2u);
+        expectNoField(0);
         expectNoField(1);
     }
 }  // namespace

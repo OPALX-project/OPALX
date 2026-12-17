@@ -20,7 +20,11 @@ namespace opalx::spacecharge {
             const std::function<EmissionProgress()>& emissionProgress,
             std::optional<SelfFieldRequest> request) {
         Inform m("SpaceChargeSolver::solveStep");
-        witnessFieldsReady_m        = false;
+        witnessFieldsReady_m = false;
+        if (solveOnlyOnRequest_m && !request.has_value()) {
+            m << level4 << "No self-field request in this step: no space-charge solve." << endl;
+            return;
+        }
         const size_t totalParticles = bunch.getTotalNumAllContainers();
         if (totalParticles <= static_cast<size_t>(minBinEmitted)) {
             m << level4 << "Skipping space charge until more than MINBINEMITTED=" << minBinEmitted

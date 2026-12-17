@@ -1,8 +1,8 @@
 //
 // Tests of SpaceChargeSolver::solveStep(): the MINBINEMITTED threshold, the step state and solve
-// frame it hands to the algorithm, the self-field request it passes on, the reference frame of
-// the containers on return, and that a witness gather acts only after a solve with witnesses in
-// the same step.
+// frame it hands to the algorithm, the self-field request it passes on, a solver that solves only
+// on request, the reference frame of the containers on return, and that a witness gather acts
+// only after a solve with witnesses in the same step.
 //
 #include <gtest/gtest.h>
 
@@ -106,11 +106,13 @@ namespace opalx::spacecharge {
             }
 
             /// The configured CartesianPIC3D solver with Poisson backend @p backend.
-            std::unique_ptr<SpaceChargeSolver> makeSolver(PoissonSolverType backend) {
+            std::unique_ptr<SpaceChargeSolver> makeSolver(
+                    PoissonSolverType backend, bool solveOnlyOnRequest = false) {
                 CartesianPIC3DConfig config;
                 config.backend            = backend;
                 config.grid.meshSize      = domain_m.meshSize;
                 config.grid.decomposition = domain_m.decomposition;
+                config.solveOnlyOnRequest = solveOnlyOnRequest;
                 return makeSpaceChargeSolver(config, *bunch_m, sink_m.get());
             }
 
@@ -173,6 +175,36 @@ namespace opalx::spacecharge {
             ASSERT_TRUE(observer.state->request->mirror.has_value());
             EXPECT_EQ(observer.state->request->mirror->pointLab(2), 0.1);
             EXPECT_FALSE(observer.state->request->sourceReceives);
+        }
+
+        TEST_F(SpaceChargeSolveStepTest, SolveOnlyOnRequestSkipsStepsWithoutOne) {
+            auto& primary  = *bunch_m->getParticleContainer(0);
+            auto algorithm = std::make_unique<FrameAlgorithm>(primary, SolveFrame::Centroid);
+            FrameAlgorithm& observer = *algorithm;
+            SpaceChargeSolver solver(std::move(algorithm), 2, true);
+
+            // Out of its reference frame the primary fails every moment and frame request: a
+            // step without request returns before any of them.
+            primary.enterFrame(ParticleFrame(
+                    ParticleFrame::Kind::SpaceChargeSolve,
+                    CoordinateSystemTrafo(Vector({0.0, 0.0, 0.1}), Quaternion())));
+            EXPECT_NO_THROW(solver.solveStep(*bunch_m, 0, progress_m, std::nullopt));
+            primary.enterReferenceFrame();
+            EXPECT_EQ(observer.calls, 0);
+            EXPECT_EQ(progressCalls_m, 0);
+            EXPECT_EQ(solver.backendSolveCount(), 0u);
+
+            solver.solveStep(*bunch_m, 0, progress_m, SelfFieldRequest{});
+            EXPECT_EQ(observer.calls, 1);
+            EXPECT_EQ(progressCalls_m, 1);
+
+            // The factory passes the setting of the configuration on.
+            const auto configured = makeSolver(PoissonSolverType::Open, true);
+            configured->solveStep(*bunch_m, 0, progress_m, std::nullopt);
+            EXPECT_EQ(configured->backendSolveCount(), 0u);
+            configured->solveStep(*bunch_m, 0, progress_m, SelfFieldRequest{});
+            EXPECT_EQ(configured->backendSolveCount(), 1u);
+            expectReferenceFrames();
         }
 
         TEST_F(SpaceChargeSolveStepTest, CentroidFrameComesFromThePrimaryContainer) {
