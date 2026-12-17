@@ -133,6 +133,12 @@ FieldSolverCmd::FieldSolverCmd()
             "SLICEBATCH", "Transverse slices per batched FFT, a positive integer [FFT2D5 only]",
             64.0);
 
+    itsAttr[FIELDSOLVER::DISABLEOUTSIDEBB] = Attributes::makeBool(
+            "DISABLEOUTSIDEBB",
+            "TRUE: solve space charge only in the steps in which an element of the line asks for "
+            "a self field; the other steps have none. Default: FALSE.",
+            false);
+
     // \todo does not work   registerOwnership(AttributeHandler::STATEMENT);
 }
 
@@ -251,6 +257,10 @@ int FieldSolverCmd::getSliceBatchSize(const ObjectValues& values) {
     return static_cast<int>(batch);
 }
 
+bool FieldSolverCmd::getSolveOnlyOnRequest(const ObjectValues& values) {
+    return values.getBool("DISABLEOUTSIDEBB");
+}
+
 FieldSolverCmdType FieldSolverCmd::getFieldSolverCmdType(const ObjectValues& values) {
     static const std::map<std::string, FieldSolverCmdType> types = {
             {"NONE", FieldSolverCmdType::NONE}, {"FFT", FieldSolverCmdType::FFT},
@@ -305,6 +315,10 @@ Inform& FieldSolverCmd::printInfo(
     if (getRepeatCount(values) > 0) {
         os << "* REPEATS      " << getRepeatCount(values) << " on each side, spacing "
            << getRepeatSpacing(values) << " [m]" << endl;
+    }
+
+    if (getSolveOnlyOnRequest(values)) {
+        os << "* DISABLEOUTSIDEBB  solve only in steps in which an element asks for it" << endl;
     }
 
     if (values.getBool("PARFFTX")) {

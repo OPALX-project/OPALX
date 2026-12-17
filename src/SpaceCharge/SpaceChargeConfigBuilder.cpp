@@ -358,6 +358,7 @@ namespace opalx::spacecharge {
         values.loadBalancingThreshold  = loadBalancingThreshold;
         values.loadBalancingPairWeight = loadBalancingPairWeight;
         values.dirichletPlane          = buildDirichletPlaneConfig(emissionSources);
+        values.solveOnlyOnRequest      = FieldSolverCmd::getSolveOnlyOnRequest(fieldSolver);
 
         SpaceChargeConfig config = std::move(values);
         validateSpaceChargeConfig(config);

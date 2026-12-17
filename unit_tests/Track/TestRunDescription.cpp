@@ -197,6 +197,24 @@ TEST_F(RunDescriptionTest, TimeIntegratorOfTheTrack) {
     EXPECT_THROW(track.findAttribute("TIMEINTEGRATOR")->parse(statement, true), ParseError);
 }
 
+// FIELDSOLVER DISABLEOUTSIDEBB is written with the other attributes of the field solver.
+TEST_F(RunDescriptionTest, FieldSolverDisableOutside) {
+    run(common + trackAndRun + R"(
+        FS2: FIELDSOLVER, TYPE = NONE, NX = 8, NY = 8, NZ = 8, DISABLEOUTSIDEBB = TRUE;
+        TRACK, LINE = L1, BEAM = B1, MAXSTEPS = 5, DT = 1e-12, ZSTOP = 1;
+        RUN, METHOD = "PARALLEL", FIELDSOLVER = FS2;
+        ENDTRACK;
+    )");
+    const std::string first  = section(dump(1), "fieldsolver FS1");
+    const std::string second = section(dump(2), "fieldsolver FS2");
+    EXPECT_NE(first.find("attr CLOSEDRING (logical, default) = false\n"), std::string::npos)
+            << first;
+    EXPECT_NE(first.find("attr DISABLEOUTSIDEBB (logical, default) = false\n"), std::string::npos)
+            << first;
+    EXPECT_NE(second.find("attr DISABLEOUTSIDEBB (logical, set) = true\n"), std::string::npos)
+            << second;
+}
+
 // TRACK EKINSTOP is stored in eV and written only when it is given.
 TEST_F(RunDescriptionTest, EkinStopOfTheTrack) {
     run(common + trackAndRun + R"(

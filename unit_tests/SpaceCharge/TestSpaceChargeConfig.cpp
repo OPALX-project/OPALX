@@ -16,8 +16,9 @@
  * `SpaceChargeConfigBuilderTest` starts from parsed `FIELDSOLVER` and `EMISSIONSOURCE` commands:
  * the P3M shifted source plane, the choice between `RCUT` and `RCUT_CELLS` (by default a
  * mesh-tied cutoff of two cells), early rejection of `TYPE=CG` and of invalid mesh sizes,
- * leaving compatibility checks to the validation step, and `TYPE=FFT2D5` with its positive
- * `SLICEBATCH`, required `REFPATHFNAME`, longitudinal slabs only and no binning.
+ * leaving compatibility checks to the validation step, `DISABLEOUTSIDEBB`, and `TYPE=FFT2D5`
+ * with its positive `SLICEBATCH`, required `REFPATHFNAME`, longitudinal slabs only and no
+ * binning.
  *
  * The tests use configuration structs and command objects only; no particles or fields are
  * created.
@@ -66,6 +67,9 @@ namespace opalx::spacecharge {
             }
             void setBinsName(const std::string& name) {
                 Attributes::setString(itsAttr[FIELDSOLVER::BINS], name);
+            }
+            void setDisableOutside(bool disable) {
+                Attributes::setBool(itsAttr[FIELDSOLVER::DISABLEOUTSIDEBB], disable);
             }
         };
 
@@ -248,6 +252,21 @@ namespace opalx::spacecharge {
             EXPECT_DOUBLE_EQ(config.dirichletPlane.planeZ, 0.125);
             EXPECT_EQ(config.dirichletPlane.maximumSteps, 7u);
             EXPECT_DOUBLE_EQ(config.p3mCutoff, 0.025);
+        }
+
+        TEST(SpaceChargeConfigBuilderTest, DisableOutsideSolvesOnlyOnRequest) {
+            TestableFieldSolverCmd command;
+            command.setType("OPEN");
+            command.setNX(8);
+            command.setNY(8);
+            command.setNZ(8);
+            const auto build = [&command] {
+                return std::get<CartesianPIC3DConfig>(buildSpaceChargeConfig(
+                        opalx::test::valuesOf(command), std::nullopt, {}, {}, 0, 0.05, 0.0));
+            };
+            EXPECT_FALSE(build().solveOnlyOnRequest);
+            command.setDisableOutside(true);
+            EXPECT_TRUE(build().solveOnlyOnRequest);
         }
 
         TEST(SpaceChargeConfigTest, DerivesIndependentFFT2D5Domain) {

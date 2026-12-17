@@ -62,6 +62,7 @@ namespace FIELDSOLVER {
         REFPATHFNAME,   // Reference path file name [FFT2D5 only]
         SCATTERLONGITUDINALLY,  // Scatter charge between longitudinal slices [FFT2D5 only]
         SLICEBATCH,             // Transverse slices per batched FFT [FFT2D5 only]
+        DISABLEOUTSIDEBB,       // Solve only in steps in which an element asks for a self field
         SIZE
     };
 }
@@ -121,6 +122,8 @@ public:
     static std::string getRefPathFileName(const ObjectValues& values);
     /// Transverse slices per batched FFT2D5 transform (SLICEBATCH), a positive integer.
     static int getSliceBatchSize(const ObjectValues& values);
+    /// DISABLEOUTSIDEBB: solve only in steps in which an element asks for a self field.
+    static bool getSolveOnlyOnRequest(const ObjectValues& values);
 
     /// Execute (init) the field solver data.
     virtual void execute();
