@@ -135,8 +135,9 @@ FieldSolverCmd::FieldSolverCmd()
 
     itsAttr[FIELDSOLVER::DISABLEOUTSIDEBB] = Attributes::makeBool(
             "DISABLEOUTSIDEBB",
-            "TRUE: solve space charge only in the steps in which an element of the line asks for "
-            "a self field; the other steps have none. Default: FALSE.",
+            "TRUE: solve space charge only in the steps in which the first beam is at the BEAMBEAM "
+            "element of the line; in all other steps the bunch has no space charge. Needs a "
+            "BEAMBEAM in the line. Default: FALSE.",
             false);
 
     // \todo does not work   registerOwnership(AttributeHandler::STATEMENT);

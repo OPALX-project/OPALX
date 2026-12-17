@@ -274,3 +274,144 @@ TEST(ValidateRun, EkinStopIsAnEnergyAboveZero) {
             errors[0],
             "Beam \"B1\" has both EKINSTOP (from TRACK) and UNTILMAXSTEPS; give only one of them.");
 }
+
+namespace {
+
+    /// validRun() with a second beam B2, an OPEN solver with a BINNING and a BEAMBEAM "IP1" whose
+    /// witness is B2.
+    RunDescription collisionRun() {
+        RunDescription run = validRun();
+        BeamDescription b2 = run.beams[0];
+        b2.object.name     = "B2";
+        run.beams.push_back(b2);
+        run.track.beamNames.push_back("B2");
+        run.track.fieldSolverType    = "OPEN";
+        run.binning                  = ObjectDescription{"BINNING", "BINS1", {}};
+        ElementDescription collision = element("IP1", elementTypeOf("BEAMBEAM"), "BEAMBEAM");
+        collision.object.attributes.push_back(entry("WITNESS_CONTAINERS", std::string("1")));
+        run.line.elements.push_back(collision);
+        return run;
+    }
+
+}  // namespace
+
+// The BEAMBEAM rules accept their run with each integration scheme.
+TEST(ValidateRun, CollisionRunIsValidWithEachScheme) {
+    RunDescription run = collisionRun();
+    for (const std::string scheme : {"BORIS", "BORIS-PRESTEP", "RK4"}) {
+        run.track.timeIntegrator = scheme;
+        EXPECT_TRUE(validate(run).empty()) << scheme << ": " << joinErrors(validate(run));
+    }
+    run.fieldSolver->attributes.push_back(entry("DISABLEOUTSIDEBB", true));
+    EXPECT_TRUE(validate(run).empty()) << joinErrors(validate(run));
+}
+
+TEST(ValidateRun, OneBeamBeamPerLine) {
+    RunDescription run = collisionRun();
+    run.line.elements.push_back(run.line.elements.back());
+    run.line.elements.back().object.name = "IP2";
+    const auto errors                    = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "LINE \"L1\" has 2 BEAMBEAM elements (\"IP1\", \"IP2\"); at most one is supported.");
+}
+
+TEST(ValidateRun, BeamBeamNeedsTheOpenSolver) {
+    RunDescription run = collisionRun();
+    for (const std::string type : {"P3M", "FFT2D5", "NONE", "FFT"}) {
+        run.track.fieldSolverType = type;
+        const auto errors         = validate(run);
+        ASSERT_EQ(errors.size(), 1u) << type << ": " << joinErrors(errors);
+        EXPECT_EQ(
+                errors[0],
+                "BEAMBEAM \"IP1\" needs FIELDSOLVER TYPE=OPEN, the solver that adds the mirror "
+                "bunch; FIELDSOLVER \"FS1\" has TYPE="
+                        + type + ".");
+    }
+}
+
+TEST(ValidateRun, BeamBeamNeedsBinning) {
+    RunDescription run = collisionRun();
+    run.binning.reset();
+    const auto errors = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "BEAMBEAM \"IP1\" needs a BINNING, since the mirror bunch is composed per energy bin: "
+            "set BINS on FIELDSOLVER \"FS1\".");
+}
+
+TEST(ValidateRun, BeamBeamRefusesCathodePlanes) {
+    for (const std::string plane : {"ZEROFACE_R0Z", "SHIFTED_GREENS_FUNCTION"}) {
+        RunDescription run = collisionRun();
+        ObjectDescription source{"EMISSIONSOURCE", "ES1", {}};
+        source.attributes.push_back(entry(plane, true));
+        run.emissionSources.push_back(source);
+        const auto errors = validate(run);
+        ASSERT_EQ(errors.size(), 1u) << plane << ": " << joinErrors(errors);
+        EXPECT_EQ(
+                errors[0],
+                "BEAMBEAM \"IP1\" cannot be combined with a cathode plane, but "
+                "EMISSIONSOURCE \"ES1\" sets "
+                        + plane + "=TRUE.");
+
+        run.emissionSources.back().attributes.back().value = false;
+        EXPECT_TRUE(validate(run).empty()) << joinErrors(validate(run));
+    }
+}
+
+TEST(ValidateRun, BeamBeamNeedsAnOpenLine) {
+    RunDescription run = collisionRun();
+    run.line.closed    = true;
+    const auto errors  = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(errors[0], "BEAMBEAM \"IP1\" needs an open LINE; \"L1\" is a RING.");
+}
+
+// A witness must be a beam of the TRACK. A malformed list is left to buildElements().
+TEST(ValidateRun, BeamBeamWitnessesAreBeamsOfTheTrack) {
+    RunDescription run                                                             = collisionRun();
+    std::get<std::string>(run.line.elements.back().object.attributes.back().value) = "1,3,2";
+    const auto errors                                                              = validate(run);
+    ASSERT_EQ(errors.size(), 2u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "BEAMBEAM \"IP1\": WITNESS_CONTAINERS names beam 3, but TRACK BEAMS has 2 beams, "
+            "numbered from 0.");
+    EXPECT_TRUE(contains(errors, "names beam 2, but TRACK BEAMS has 2 beams"));
+
+    std::get<std::string>(run.line.elements.back().object.attributes.back().value) = "0,,x";
+    EXPECT_TRUE(validate(run).empty()) << joinErrors(validate(run));
+}
+
+TEST(ValidateRun, DisableOutsideBeamBeamNeedsABeamBeam) {
+    RunDescription run = validRun();
+    run.fieldSolver->attributes.push_back(entry("DISABLEOUTSIDEBB", false));
+    EXPECT_TRUE(validate(run).empty()) << joinErrors(validate(run));
+
+    run.fieldSolver->attributes.back().value = true;
+    const auto errors                        = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "FIELDSOLVER \"FS1\" sets DISABLEOUTSIDEBB=TRUE, but LINE \"L1\" has no BEAMBEAM, so "
+            "space charge would never be solved.");
+}
+
+// Every BEAMBEAM rule a run breaks is reported, together with the other input errors.
+TEST(ValidateRun, BeamBeamErrorsComeWithTheOthers) {
+    RunDescription run        = collisionRun();
+    run.track.fieldSolverType = "P3M";
+    run.binning.reset();
+    run.line.closed                                                                = true;
+    std::get<std::string>(run.line.elements.back().object.attributes.back().value) = "5";
+    run.beams[0].isPhoton                                                          = true;
+    const auto errors                                                              = validate(run);
+    ASSERT_EQ(errors.size(), 5u) << joinErrors(errors);
+    EXPECT_TRUE(contains(errors, "needs FIELDSOLVER TYPE=OPEN"));
+    EXPECT_TRUE(contains(errors, "needs a BINNING"));
+    EXPECT_TRUE(contains(errors, "needs an open LINE"));
+    EXPECT_TRUE(contains(errors, "names beam 5"));
+    EXPECT_TRUE(contains(errors, "PARTICLE=PHOTON"));
+}

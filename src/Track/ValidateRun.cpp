@@ -9,10 +9,12 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "AbsBeamline/BeamBeam.h"
 #include "AbsBeamline/ElementBase.h"
 #include "BuildInfo.h"
 #include "Physics/Physics.h"
@@ -38,6 +40,14 @@ namespace opalx::run {
             if (entry == nullptr || !entry->hasValue || !entry->error.empty()) return "";
             const std::string* value = std::get_if<std::string>(&entry->value);
             return value != nullptr ? *value : "";
+        }
+
+        /// Value of a bool attribute; false if it has none.
+        bool flag(const ObjectDescription& object, const std::string& name) {
+            const AttributeEntry* entry = attribute(object, name);
+            if (entry == nullptr || !entry->hasValue || !entry->error.empty()) return false;
+            const bool* value = std::get_if<bool>(&entry->value);
+            return value != nullptr && *value;
         }
 
     }  // namespace
@@ -125,6 +135,74 @@ namespace opalx::run {
             std::ostringstream value;
             value << *track.ekinStop * Units::eV2GeV;
             errors.push_back("EKINSTOP = " + value.str() + " GeV is not a number above 0.");
+        }
+
+        // BEAMBEAM: one per line, on an open line. The OPEN CartesianPIC3D solve adds its mirror
+        // per energy bin, and no cathode plane may take that pass. Its witnesses are beams of the
+        // TRACK; buildElements() reports a malformed WITNESS_CONTAINERS.
+        const std::string collisionType = ElementBase::getTypeString(ElementType::BEAMBEAM);
+        std::vector<const ElementDescription*> collisions;
+        for (const ElementDescription& element : run.line.elements) {
+            if (element.elementType == collisionType) collisions.push_back(&element);
+        }
+        if (collisions.size() > 1) {
+            std::string listed;
+            for (const ElementDescription* element : collisions) {
+                listed += (listed.empty() ? "\"" : ", \"") + element->object.name + "\"";
+            }
+            errors.push_back(
+                    "LINE \"" + run.line.name + "\" has " + std::to_string(collisions.size())
+                    + " BEAMBEAM elements (" + listed + "); at most one is supported.");
+        }
+        if (!collisions.empty()) {
+            const std::string element = "BEAMBEAM \"" + collisions.front()->object.name + "\"";
+            if (run.fieldSolver && track.fieldSolverType != "OPEN") {
+                errors.push_back(
+                        element + " needs FIELDSOLVER TYPE=OPEN, the solver that adds the mirror "
+                        "bunch; FIELDSOLVER \"" + run.fieldSolver->name + "\" has TYPE="
+                        + track.fieldSolverType + ".");
+            }
+            if (run.fieldSolver && !run.binning) {
+                errors.push_back(
+                        element + " needs a BINNING, since the mirror bunch is composed per "
+                        "energy bin: set BINS on FIELDSOLVER \"" + run.fieldSolver->name + "\".");
+            }
+            for (const ObjectDescription& source : run.emissionSources) {
+                for (const char* plane : {"ZEROFACE_R0Z", "SHIFTED_GREENS_FUNCTION"}) {
+                    if (!flag(source, plane)) continue;
+                    errors.push_back(
+                            element + " cannot be combined with a cathode plane, but "
+                            "EMISSIONSOURCE \"" + source.name + "\" sets " + plane + "=TRUE.");
+                }
+            }
+            if (run.line.closed) {
+                errors.push_back(
+                        element + " needs an open LINE; \"" + run.line.name + "\" is a RING.");
+            }
+            std::set<std::string> checked;
+            for (const ElementDescription* collision : collisions) {
+                if (!checked.insert(collision->object.name).second) continue;
+                std::vector<std::size_t> witnesses;
+                try {
+                    witnesses =
+                            BeamBeam::parseWitnesses(text(collision->object, "WITNESS_CONTAINERS"));
+                } catch (const OpalException&) {
+                    continue;
+                }
+                for (const std::size_t index : witnesses) {
+                    if (index < track.beamNames.size()) continue;
+                    errors.push_back(
+                            "BEAMBEAM \"" + collision->object.name
+                            + "\": WITNESS_CONTAINERS names beam " + std::to_string(index)
+                            + ", but TRACK BEAMS has " + std::to_string(track.beamNames.size())
+                            + " beams, numbered from 0.");
+                }
+            }
+        } else if (run.fieldSolver && flag(*run.fieldSolver, "DISABLEOUTSIDEBB")) {
+            errors.push_back(
+                    "FIELDSOLVER \"" + run.fieldSolver->name
+                    + "\" sets DISABLEOUTSIDEBB=TRUE, but LINE \"" + run.line.name
+                    + "\" has no BEAMBEAM, so space charge would never be solved.");
         }
 
         // Beams, in TRACK BEAMS order.
