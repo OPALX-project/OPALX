@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 class OpalBeamline;
@@ -81,9 +82,13 @@ public:
      *        those, for the space-charge mesh stretch during emission.
      * @param aggressiveStateSync OPTION AGGRESSIVE_STATE_SYNC: reduce both over the ranks
      *        (collective).
+     * @param excludedContainers The samplers of these containers do not count. A solve with a
+     *        self-field request leaves out its witness containers, so that their births do not
+     *        stretch the mesh fitted to the source.
      */
     [[nodiscard]] opalx::spacecharge::EmissionProgress spaceChargeEmissionProgress(
-            double t, bool aggressiveStateSync) const;
+            double t, bool aggressiveStateSync,
+            std::span<const std::size_t> excludedContainers = {}) const;
 
 private:
     PerContainer samplers_m;

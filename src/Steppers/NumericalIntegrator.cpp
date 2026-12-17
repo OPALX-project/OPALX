@@ -14,8 +14,10 @@
 #include "Utilities/OpalException.h"
 
 #include <functional>
+#include <optional>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 NumericalIntegrator::NumericalIntegrator(Context context)
     : context_m(std::move(context)),
@@ -50,14 +52,22 @@ void NumericalIntegrator::kick() {
 
 void NumericalIntegrator::solveSelfFields() {
     IpplTimings::startTimer(spaceChargeTimer_m);
-    context_m.bunch.resetFields();
+    PartBunch_t& bunch = context_m.bunch;
+    bunch.resetFields();
+    // The bunch time is still the one at the start of the step.
+    const StepTime time{
+            bunch.getT(), bunch.getdT(), static_cast<long long>(bunch.getGlobalTrackStep()), 0.5};
+    std::optional<opalx::spacecharge::SelfFieldRequest> request =
+            context_m.beamline.selfFieldRequest(bunch, time);
+    const std::vector<std::size_t> witnesses =
+            request ? request->witnesses : std::vector<std::size_t>();
     context_m.spaceChargeSolver.solveStep(
-            context_m.bunch, context_m.minBinEmitted,
-            [this] {
+            bunch, context_m.minBinEmitted,
+            [this, &witnesses] {
                 return context_m.emittingSamplers.spaceChargeEmissionProgress(
-                        context_m.bunch.getT(), context_m.aggressiveStateSync);
+                        context_m.bunch.getT(), context_m.aggressiveStateSync, witnesses);
             },
-            std::nullopt);
+            std::move(request));
     IpplTimings::stopTimer(spaceChargeTimer_m);
 }
 

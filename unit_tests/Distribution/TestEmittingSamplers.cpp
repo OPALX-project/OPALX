@@ -1,6 +1,7 @@
 //
 // Tests of EmittingSamplers: the containers emission keeps active, the emission time step and
-// progress the tracker reads, and emit() with samplers that append particles.
+// progress the tracker reads (also without the samplers of some containers), and emit() with
+// samplers that append particles.
 //
 #include <gtest/gtest.h>
 
@@ -14,6 +15,7 @@
 #include "PartBunch/PartBunch.h"
 #include "Structure/Beam.h"
 
+#include <cstddef>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -122,6 +124,20 @@ namespace {
             EXPECT_EQ(progress.fraction, 0.6);
             // Only a sampler that emitted everything is left.
             progress = samplers.spaceChargeEmissionProgress(2.5e-9, sync);
+            EXPECT_FALSE(progress.active);
+            EXPECT_EQ(progress.fraction, 1.0);
+        }
+    }
+
+    TEST_F(EmittingSamplersTest, SpaceChargeProgressLeavesOutExcludedContainers) {
+        EmittingSamplers samplers({{stub(0, 0.6, 1e-9)}, {stub(1, 0.3, 1e-9)}});
+        const std::vector<std::size_t> witness{1}, both{0, 1};
+        for (const bool sync : {false, true}) {
+            EXPECT_EQ(samplers.spaceChargeEmissionProgress(0.0, sync).fraction, 0.3);
+            auto progress = samplers.spaceChargeEmissionProgress(0.0, sync, witness);
+            EXPECT_TRUE(progress.active);
+            EXPECT_EQ(progress.fraction, 0.6);
+            progress = samplers.spaceChargeEmissionProgress(0.0, sync, both);
             EXPECT_FALSE(progress.active);
             EXPECT_EQ(progress.fraction, 1.0);
         }

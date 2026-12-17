@@ -86,8 +86,11 @@ protected:
      *        positions and zero those of the other containers (PartBunch::resetFields(), then
      *        SpaceChargeSolver::solveStep()). Collective.
      *
-     * Elements add to E and B, so this must precede addExternalFields() of the same kick.
-     * Particles migrate between ranks only inside this operation.
+     * The solve takes the self-field request of the element near the primary, if there is one
+     * (OpalBeamline::selfFieldRequest(), asked with the step as addExternalFields() gives it to
+     * the elements); the samplers of its witness containers then do not count for the emission
+     * progress. Elements add to E and B, so this must precede addExternalFields() of the same
+     * kick. Particles migrate between ranks only inside this operation.
      */
     void solveSelfFields();
 

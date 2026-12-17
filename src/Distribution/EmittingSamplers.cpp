@@ -119,7 +119,7 @@ std::optional<double> EmittingSamplers::emissionTimeStep(double t) const {
 }
 
 opalx::spacecharge::EmissionProgress EmittingSamplers::spaceChargeEmissionProgress(
-        double t, bool aggressiveStateSync) const {
+        double t, bool aggressiveStateSync, std::span<const std::size_t> excludedContainers) const {
     opalx::spacecharge::EmissionProgress progress;
 
     // While emission is active, CartesianPIC3D stretches its beam-frame mesh over the full source
@@ -127,8 +127,12 @@ opalx::spacecharge::EmissionProgress EmittingSamplers::spaceChargeEmissionProgre
     // factor-20 longitudinal stretch. Without it, early charge is compressed onto an artificially
     // short mesh and can receive excessive self-field kicks, including kicks back into the source.
     // The least-complete active source determines the required stretch.
-    for (const auto& samplers : samplers_m) {
-        for (const auto& sampler : samplers) {
+    for (std::size_t ci = 0; ci < samplers_m.size(); ++ci) {
+        if (std::find(excludedContainers.begin(), excludedContainers.end(), ci)
+            != excludedContainers.end()) {
+            continue;
+        }
+        for (const auto& sampler : samplers_m[ci]) {
             if (!sampler || sampler->isEmissionDone(t)) {
                 continue;
             }
