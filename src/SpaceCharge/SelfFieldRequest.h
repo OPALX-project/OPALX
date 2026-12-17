@@ -23,7 +23,8 @@ namespace opalx::spacecharge {
     struct MirrorSource {
         /// A point of the mirror plane in the lab frame [m].
         ippl::Vector<double, 3> pointLab = ippl::Vector<double, 3>(0.0);
-        int chargeSign = 1;  ///< +1: the charge of the source; -1: the opposite charge.
+        /// +1: the charge of the source; -1: the opposite charge. A solve rejects other values.
+        int chargeSign = 1;
     };
 
     /** @brief What a caller adds to, or leaves out of, the space-charge solve of one step. */

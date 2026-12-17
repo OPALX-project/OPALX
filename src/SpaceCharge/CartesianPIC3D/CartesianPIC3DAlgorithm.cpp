@@ -110,6 +110,13 @@ namespace opalx::spacecharge {
         if (!request.mirror.has_value()) {
             return plan;
         }
+        const int chargeSign = request.mirror->chargeSign;
+        if (chargeSign != 1 && chargeSign != -1) {
+            throw OpalException(
+                    "CartesianPIC3DAlgorithm::makeSolvePlan",
+                    "The charge sign of a mirror source must be +1 or -1, not "
+                            + std::to_string(chargeSign) + ".");
+        }
         if (plan.activeDirichletPlane.enabled()) {
             throw OpalException(
                     "CartesianPIC3DAlgorithm::makeSolvePlan",

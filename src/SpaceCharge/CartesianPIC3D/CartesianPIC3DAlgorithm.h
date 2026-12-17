@@ -101,7 +101,8 @@ namespace opalx::spacecharge {
             double gamma;
         };
 
-        /// @throws OpalException if the request asks for a mirror this solve cannot add.
+        /// @throws OpalException if the request asks for a mirror this solve cannot add, or one
+        ///         whose charge sign is not +1 or -1.
         [[nodiscard]] SolvePlan makeSolvePlan(const SpaceChargeStepState& stepState) const;
         /// z [m] in @p solveFrame of the lab point @p pointLab, taken through the primary's
         /// reference frame.

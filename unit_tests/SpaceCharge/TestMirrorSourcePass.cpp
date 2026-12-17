@@ -11,8 +11,8 @@
  *   plane, with the same charge and reversed longitudinal velocity. The plane is given in the
  *   lab, and the reference frame and the solve frame are rotated and translated.
  * - Requests the solve rejects (an active Dirichlet plane, an unbinned solve, a backend without
- *   shifted Green functions), and a source that does not receive: its E and B stay zero while
- *   the backend solves still run.
+ *   shifted Green functions, a charge sign other than +1 or -1), and a source that does not
+ *   receive: its E and B stay zero while the backend solves still run.
  * - DISABLED_AccuracyScan, run by hand, prints a table of the mirror and direct field errors
  *   over the plane distance and the mesh for the bunch of the colliding-beam experiment:
  *   TestMirrorSourcePass --gtest_also_run_disabled_tests --gtest_filter=*AccuracyScan*
@@ -577,6 +577,18 @@ namespace opalx::spacecharge {
             Run withoutShift(periodic, source, 64);
             EXPECT_THROW((void)withoutShift.solve({}, request), OpalException);
             EXPECT_EQ(withoutShift.solve({}, std::nullopt).backendSolves, 1u);
+
+            // The mirror carries the charge of the source or its opposite, nothing else.
+            Run signs(binnedConfig({8, 8, 8}), source, 64);
+            for (const int sign : {0, 2, -3}) {
+                auto badSign               = request;
+                badSign.mirror->chargeSign = sign;
+                EXPECT_THROW((void)signs.solve({}, badSign), OpalException) << sign;
+                EXPECT_TRUE(signs.particles.frame().isReference());
+            }
+            auto opposite               = request;
+            opposite.mirror->chargeSign = -1;
+            EXPECT_EQ(signs.solve({}, opposite).backendSolves, 2u);
         }
 
         TEST_F(MirrorSourcePassTest, SourceThatDoesNotReceiveKeepsZeroFields) {
