@@ -271,8 +271,6 @@ void EmittedFromFile::buildInventory(size_t requested) {
     emissionTime_m    = 0.0;
 
     if (selected == 0) {
-        if (opalDist_m) {
-        }
         inventoryBuilt_m = true;
         return;
     }
@@ -324,8 +322,6 @@ void EmittedFromFile::buildInventory(size_t requested) {
         }
         emissionTime_m = configuredEmissionTime;
         pulseCenter    = 0.5 * emissionTime_m;
-    }
-    if (opalDist_m) {
     }
 
     double pxSum = 0.0;
