@@ -9,16 +9,15 @@ add_executable(TestParseOnlyCLI TestParseOnlyCLI.cpp)
 target_link_libraries(TestParseOnlyCLI PRIVATE GTest::gtest opalx_test_support)
 # TemporaryDirectory declares an unused MPI overload; only its headers are needed.
 target_include_directories(TestParseOnlyCLI SYSTEM PRIVATE ${MPI_CXX_INCLUDE_DIRS})
+# Prevent MPI headers from introducing unused C++ binding symbols into the driver.
+target_compile_definitions(TestParseOnlyCLI PRIVATE OMPI_SKIP_MPICXX=1 MPICH_SKIP_MPICXX=1)
 target_compile_features(TestParseOnlyCLI PRIVATE cxx_std_20)
 add_dependencies(TestParseOnlyCLI opalx_exe)
 
 if(BUILD_TESTING)
-  set(_parse_only_launcher)
-  if(MPIEXEC_EXECUTABLE)
-    set(_parse_only_launcher ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1
-                             ${MPIEXEC_PREFLAGS})
-  endif()
+  # Each isolated OPALX invocation uses MPI's single-process mode; avoid
+  # starting mpiexec separately for every parser input case.
   add_test(NAME ParseOnlyCLI
-    COMMAND TestParseOnlyCLI "$<TARGET_FILE:opalx_exe>" --launcher ${_parse_only_launcher})
+    COMMAND TestParseOnlyCLI "$<TARGET_FILE:opalx_exe>")
   set_tests_properties(ParseOnlyCLI PROPERTIES TIMEOUT 180 LABELS "integration;parser")
 endif()
