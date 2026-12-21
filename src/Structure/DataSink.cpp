@@ -409,9 +409,12 @@ void DataSink::writeChargeDensity(const ChargeDensitySnapshot& snapshot, const F
         }
         output << headers.str() << "# field_stage=" << chargeDensityStage << '\n'
                << "# i j k x[m] y[m] z[m] normalized_rho\n";
-        for (int i = 0; i < owned[0].length(); ++i) {
-            for (int j = 0; j < owned[1].length(); ++j) {
-                for (int k = 0; k < owned[2].length(); ++k) {
+        const int nx = static_cast<int>(owned[0].length());
+        const int ny = static_cast<int>(owned[1].length());
+        const int nz = static_cast<int>(owned[2].length());
+        for (int i = 0; i < nx; ++i) {
+            for (int j = 0; j < ny; ++j) {
+                for (int k = 0; k < nz; ++k) {
                     output << i << ' ' << j << ' ' << k << ' '
                            << origin[0] + (owned[0].first() + i) * spacing[0] << ' '
                            << origin[1] + (owned[1].first() + j) * spacing[1] << ' '

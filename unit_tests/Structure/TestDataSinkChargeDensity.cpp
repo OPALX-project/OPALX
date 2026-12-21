@@ -57,9 +57,12 @@ namespace {
             const int halo  = rho.getNghost();
             const auto mesh = rho.getLayout().getLocalNDIndex();
             Kokkos::deep_copy(host, 0.0);
-            for (int i = 0; i < mesh[0].length(); ++i)
-                for (int j = 0; j < mesh[1].length(); ++j)
-                    for (int k = 0; k < mesh[2].length(); ++k)
+            const int nx = static_cast<int>(mesh[0].length());
+            const int ny = static_cast<int>(mesh[1].length());
+            const int nz = static_cast<int>(mesh[2].length());
+            for (int i = 0; i < nx; ++i)
+                for (int j = 0; j < ny; ++j)
+                    for (int k = 0; k < nz; ++k)
                         host(i + halo, j + halo, k + halo) = valueAt(i, j, k);
             Kokkos::deep_copy(rho.getView(), host);
         }
