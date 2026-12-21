@@ -418,7 +418,8 @@ namespace {
 
     // BORIS-PRESTEP and RK4 both solve at the start positions and gather there, before any drift,
     // so from the same start the witnesses present at the start hold the same E and B after the
-    // step. A gather after the first half drift would take the field of R_n at R_{n+1/2}.
+    // step, up to the rounding of the deposition (atomic sums in any order on a GPU). A gather
+    // after the first half drift would take the field of R_n at R_{n+1/2}, a few percent off.
     TEST_F(SelfFieldRequestStepTest, BorisPrestepGivesTheWitnessesTheFieldAtTheStartPositions) {
         const auto rk4 = startWitnessFieldsAfterOneStep("RK4");
         restart();
@@ -428,9 +429,11 @@ namespace {
         for (const auto& [id, field] : rk4) {
             ASSERT_EQ(prestep.count(id), 1u) << id;
             EXPECT_GT(std::sqrt(dot(field[0], field[0])), 0.0) << id;
+            const double eTolerance = 1e-12 * std::sqrt(dot(field[0], field[0]));
+            const double bTolerance = 1e-12 * std::sqrt(dot(field[1], field[1]));
             for (unsigned d = 0; d < 3; ++d) {
-                EXPECT_EQ(prestep.at(id)[0](d), field[0](d)) << id << " " << d;
-                EXPECT_EQ(prestep.at(id)[1](d), field[1](d)) << id << " " << d;
+                EXPECT_NEAR(prestep.at(id)[0](d), field[0](d), eTolerance) << id << " " << d;
+                EXPECT_NEAR(prestep.at(id)[1](d), field[1](d), bTolerance) << id << " " << d;
             }
         }
     }

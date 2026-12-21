@@ -637,10 +637,16 @@ namespace opalx::spacecharge {
         TEST_F(WitnessFieldsTest, SourceThatDoesNotReceiveLeavesWitnessFieldsAlone) {
             const TaggedFields receives = smallWitnessRun(true);
             const TaggedFields skips    = smallWitnessRun(false);
+            // Two solves agree up to the rounding of the deposition (atomic sums in any order on a
+            // GPU).
             for (std::size_t k = 0; k < receives.electric.size(); ++k) {
+                const double eTolerance =
+                        1e-12 * std::sqrt(receives.electric[k].dot(receives.electric[k]));
+                const double bTolerance =
+                        1e-12 * std::sqrt(receives.magnetic[k].dot(receives.magnetic[k]));
                 for (unsigned d = 0; d < 3; ++d) {
-                    EXPECT_EQ(receives.electric[k][d], skips.electric[k][d]);
-                    EXPECT_EQ(receives.magnetic[k][d], skips.magnetic[k][d]);
+                    EXPECT_NEAR(receives.electric[k][d], skips.electric[k][d], eTolerance);
+                    EXPECT_NEAR(receives.magnetic[k][d], skips.magnetic[k][d], bTolerance);
                 }
                 EXPECT_GT(receives.electric[k].dot(receives.electric[k]), 0.0);
             }
