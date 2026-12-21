@@ -15,9 +15,14 @@ target_compile_features(TestParseOnlyCLI PRIVATE cxx_std_20)
 add_dependencies(TestParseOnlyCLI opalx_exe)
 
 if(BUILD_TESTING)
-  # Each isolated OPALX invocation uses MPI's single-process mode; avoid
-  # starting mpiexec separately for every parser input case.
+  # Launch every isolated OPALX process through MPI so site-specific runtime
+  # environments (for example MPI library paths) are set up by the launcher.
+  set(_parse_only_launcher)
+  if(MPIEXEC_EXECUTABLE)
+    set(_parse_only_launcher ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1
+                             ${MPIEXEC_PREFLAGS})
+  endif()
   add_test(NAME ParseOnlyCLI
-    COMMAND TestParseOnlyCLI "$<TARGET_FILE:opalx_exe>")
+    COMMAND TestParseOnlyCLI "$<TARGET_FILE:opalx_exe>" --launcher ${_parse_only_launcher})
   set_tests_properties(ParseOnlyCLI PROPERTIES TIMEOUT 180 LABELS "integration;parser")
 endif()
