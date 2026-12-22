@@ -5,6 +5,7 @@
 
 #include "AbsBeamline/BeamBeamDefinitions.h"
 #include "AbstractObjects/OpalData.h"
+#include "Algorithms/BeamBeamInteraction.h"
 #include "Algorithms/ElementInteractionManager.h"
 #include "Algorithms/ParallelTracker.h"
 #include "Attributes/Attributes.h"
@@ -390,15 +391,52 @@ namespace {
         EXPECT_TRUE(BEAMBEAM::sourceFullyExitedFieldWindow(0.181, ip));
     }
 
-    TEST_F(BeamBeamPartBunchTest, WitnessLongitudinalOffsetMapsIpToSourceFrame) {
-        const double sourceS  = 30.0e-3;
-        const double witnessS = 0.0;
-        const double witnessZ = 35.0e-3;
+    TEST_F(BeamBeamPartBunchTest, AlignedWitnessMapsIpToPrimaryMesh) {
+        auto bunch   = makeTwoContainerBunch();
+        auto source  = bunch->getParticleContainer(0);
+        auto witness = bunch->getParticleContainer(1);
+        source->setToLabTrafo(
+                CoordinateSystemTrafo(Vector3d(0, 0, 0.030), Quaternion()).inverted());
+        witness->setToLabTrafo(
+                CoordinateSystemTrafo(Vector3d(2e-6, 0, 0.035), Quaternion()).inverted());
+        const auto frame = BEAMBEAM::detail::witnessToBeamFrame({}, *source, *witness);
+        expectVectorNear(frame.transformTo(Vector3d(0.0)), Vector3d(2e-6, 0, 0.005), 1e-15);
+    }
 
-        const double sourceFrameZ =
-                witnessZ + BEAMBEAM::longitudinalOffsetToSourceFrame(sourceS, witnessS);
+    TEST_F(BeamBeamPartBunchTest, BackwardWitnessUsesCartesianPositionNotDistanceTravelled) {
+        auto bunch   = makeTwoContainerBunch();
+        auto source  = bunch->getParticleContainer(0);
+        auto witness = bunch->getParticleContainer(1);
+        // The witness travels along -z; increasing local z decreases lab z.
+        witness->setToLabTrafo(
+                CoordinateSystemTrafo(Vector3d(0, 0, 0.008), Quaternion(0, 0, 1, 0)).inverted());
+        witness->set_sPos(0.25);
+        const auto frame = BEAMBEAM::detail::witnessToBeamFrame({}, *source, *witness);
+        expectVectorNear(
+                frame.transformTo(Vector3d(1e-6, 2e-6, 0.003)), Vector3d(-1e-6, 2e-6, 0.005),
+                1e-15);
+    }
 
-        EXPECT_NEAR(sourceFrameZ, 5.0e-3, 1.0e-15);
+    TEST_F(BeamBeamPartBunchTest, IndependentReferenceAndMeshRotationsComposeInOrder) {
+        auto bunch     = makeTwoContainerBunch();
+        auto source    = bunch->getParticleContainer(0);
+        auto witness   = bunch->getParticleContainer(1);
+        const double q = std::sqrt(0.5);
+        // Witness -> lab: +90 about y. Lab -> primary: +90 about z.
+        // Primary -> mesh: +90 about x. The axes deliberately do not commute.
+        source->setToLabTrafo(
+                CoordinateSystemTrafo(Vector3d(0.001, 0.002, 0.16), Quaternion(q, 0, 0, q))
+                        .inverted());
+        witness->setToLabTrafo(
+                CoordinateSystemTrafo(Vector3d(0.004, 0.005, 0.17), Quaternion(q, 0, -q, 0))
+                        .inverted());
+        const CoordinateSystemTrafo solve(Vector3d(0.0), Quaternion(q, q, 0, 0));
+        const auto frame = BEAMBEAM::detail::witnessToBeamFrame(solve, *source, *witness);
+        const Vector3d local(0.002, -0.001, 0.003);
+        // Lab (7,4,168) mm -> primary (-2,6,8) mm -> mesh (-2,-8,6) mm.
+        const Vector3d mesh(-0.002, -0.008, 0.006);
+        expectVectorNear(frame.transformTo(local), mesh, 1e-15);
+        expectVectorNear(frame.transformFrom(mesh), local, 1e-15);
     }
 
     TEST_F(BeamBeamPartBunchTest, CopyTimeUsesConfiguredThreshold) {

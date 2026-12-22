@@ -23,6 +23,19 @@ namespace opalx::spacecharge {
     class BeamBeamFieldServices;
 }
 
+namespace BEAMBEAM::detail {
+    /// Map witness-local positions [m] to the primary's Cartesian field mesh.
+    CoordinateSystemTrafo witnessToBeamFrame(
+            const CoordinateSystemTrafo& referenceToBeam,
+            const ParticleContainer<double, 3>& source,
+            const ParticleContainer<double, 3>& witness);
+
+    /// Collective gather; return positions and fields in the witness frame after migration.
+    void gatherWitnessFields(
+            const CoordinateSystemTrafo& witnessToBeam, ParticleContainer<double, 3>& witness,
+            opalx::spacecharge::BeamBeamFieldServices& fields);
+}  // namespace BEAMBEAM::detail
+
 /**
  * @brief Stateful, element-scoped execution of the BeamBeam collective interaction.
  *

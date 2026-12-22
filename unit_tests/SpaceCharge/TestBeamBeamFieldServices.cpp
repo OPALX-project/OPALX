@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "AbstractObjects/OpalData.h"
+#include "Algorithms/BeamBeamInteraction.h"
 #include "PartBunch/BunchStateHandler.h"
 #include "Physics/Physics.h"
 #include "SpaceCharge/CartesianPIC3D/CartesianPIC3DAlgorithm.h"
@@ -199,6 +200,53 @@ namespace opalx::spacecharge {
             EXPECT_THROW(solver.solve(context), OpalException);
         }
 
+        // Use the cutoff fixture's constant mesh fields to test the complete
+        // witness -> mesh -> witness round trip, including migration on MPI2.
+        void checkRotatedGather(
+                BeamBeamFieldServices& services, const ::ParticleContainer<double, 3>& primary,
+                const std::shared_ptr<BunchStateHandler>& state, double centre) {
+            using Vector = Vector_t<double, 3>;
+            auto& domain = services.domain();
+            ::ParticleContainer<double, 3> tilted(domain.mesh(), domain.layout());
+            tilted.setBunchStateHandler(state);
+            tilted.setupBCs(ippl::BC::NO);
+            const double q = std::sqrt(0.5);
+            // +90 degrees around y: mesh position = (z+0.005, y, centre-x).
+            tilted.setToLabTrafo(
+                    CoordinateSystemTrafo(Vector(0.005, 0, centre), Quaternion(q, 0, -q, 0))
+                            .inverted());
+            tilted.createParticles(ippl::Comm->rank() == 0 ? 2 : 0);
+            auto r = tilted.R.getHostMirror();
+            auto p = tilted.P.getHostMirror();
+            for (size_t i = 0; i < tilted.getLocalNum(); ++i) {
+                r(i) = Vector(i == 0 ? -0.006 : 0.006, 0.001, -0.004);
+                p(i) = Vector(i == 0 ? -1 : 1, 2, 3);
+            }
+            Kokkos::deep_copy(tilted.R.getView(), r);
+            Kokkos::deep_copy(tilted.P.getView(), p);
+            const auto frame = BEAMBEAM::detail::witnessToBeamFrame({}, primary, tilted);
+            BEAMBEAM::detail::gatherWitnessFields(frame, tilted, services);
+            EXPECT_EQ(tilted.getTotalNum(), 2u);
+            if (ippl::Comm->size() == 2) EXPECT_EQ(tilted.getLocalNum(), 1u);
+
+            const auto positions = snapshot(tilted.R.getView());
+            const auto momenta   = snapshot(tilted.P.getView());
+            const auto electric  = snapshot(tilted.E.getView());
+            const auto magnetic  = snapshot(tilted.B.getView());
+            for (size_t i = 0; i < tilted.getLocalNum(); ++i) {
+                EXPECT_EQ(std::abs(momenta(i)[0]), 1.0);
+                EXPECT_EQ(momenta(i)[1], 2.0);
+                EXPECT_EQ(momenta(i)[2], 3.0);
+                const Vector expectedR(0.006 * momenta(i)[0], 0.001, -0.004);
+                const Vector expectedE(-3, 2, 1), expectedB(-6, 5, 4);
+                for (unsigned d = 0; d < 3; ++d) {
+                    EXPECT_NEAR(positions(i)[d], expectedR[d], 1.0e-15);
+                    EXPECT_NEAR(electric(i)[d], expectedE[d], 1.0e-14);
+                    EXPECT_NEAR(magnetic(i)[d], expectedB[d], 1.0e-14);
+                }
+            }
+        }
+
         TEST_F(BeamBeamFieldServicesTest, LongitudinalCutoffRetainsParticlesAndAllowsReentry) {
             using Container = ::ParticleContainer<double, 3>;
             using Vector    = Vector_t<double, 3>;
@@ -257,6 +305,7 @@ namespace opalx::spacecharge {
             // Fill owned cells AND physical ghosts, including exact endpoint stencils.
             Kokkos::deep_copy(cached->accumulatedElectricField().getView(), Vector(1.0, 2.0, 3.0));
             Kokkos::deep_copy(cached->accumulatedMagneticField().getView(), Vector(4.0, 5.0, 6.0));
+            checkRotatedGather(services, primary, state, centre);
             const std::array<double, 9> z{
                     centre,
                     lower,

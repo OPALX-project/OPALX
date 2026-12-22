@@ -107,24 +107,6 @@ namespace BEAMBEAM {
     }
 
     /**
-     * @brief Longitudinal shift from a target container frame into the source frame.
-     *
-     * Particle coordinates are stored relative to each container reference path. For a target
-     * container at path length @f$s_t@f$ and the BeamBeam source at @f$s_s@f$, the source-frame
-     * longitudinal coordinate is
-     * @f[
-     *   z_s = z_t + (s_t - s_s).
-     * @f]
-     *
-     * @param sourceS Path length of the source BeamBeam container.
-     * @param targetS Path length of the target/witness container.
-     * @returns Additive longitudinal offset applied before the source-frame rotation.
-     */
-    inline double longitudinalOffsetToSourceFrame(double sourceS, double targetS) {
-        return targetS - sourceS;
-    }
-
-    /**
      * @brief Actual lab-frame/path-length geometry of the currently active placed
      * BeamBeam element.
      *

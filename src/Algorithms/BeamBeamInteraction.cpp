@@ -406,6 +406,15 @@ void BeamBeamInteraction::leaveWindow(PartBunch_t& bunch, Inform& message, Field
     message << level5 << "finished BeamBeam-window mode" << endl;
 }
 
+CoordinateSystemTrafo BEAMBEAM::detail::witnessToBeamFrame(
+        const CoordinateSystemTrafo& referenceToBeam, const ParticleContainer<double, 3>& source,
+        const ParticleContainer<double, 3>& witness) {
+    // Apply right to left: witness -> lab -> primary reference -> solve axes.
+    // The two references can travel in different directions. Their accumulated
+    // path lengths are not Cartesian coordinates, even along the mesh z axis.
+    return referenceToBeam * source.getToLabTrafo().inverted() * witness.getToLabTrafo();
+}
+
 void BeamBeamInteraction::transformWitnessPositionsToSourceFrame(
         const CoordinateSystemTrafo& referenceToBeamCSTrafo, PartBunch_t& bunch,
         bool toSourceFrame) const {
@@ -413,7 +422,6 @@ void BeamBeamInteraction::transformWitnessPositionsToSourceFrame(
     const auto source = bunch.getParticleContainer(0);
     PAssert(source != nullptr);
 
-    const double sourceS = source->get_sPos();
     for (const size_t containerIndex : state_m.geometry->config.witnessContainers) {
         if (containerIndex == 0 || containerIndex >= bunch.getNumParticleContainers()) {
             continue;
@@ -423,11 +431,8 @@ void BeamBeamInteraction::transformWitnessPositionsToSourceFrame(
             continue;
         }
 
-        Vector_t<double, 3> offsetToSourceFrame = container->getRefPartR() - source->getRefPartR();
-        offsetToSourceFrame[2] =
-                BEAMBEAM::longitudinalOffsetToSourceFrame(sourceS, container->get_sPos());
-        CoordinateSystemTrafo witnessToBeamCSTrafo(
-                -1.0 * offsetToSourceFrame, referenceToBeamCSTrafo.getRotation());
+        const auto witnessToBeamCSTrafo =
+                BEAMBEAM::detail::witnessToBeamFrame(referenceToBeamCSTrafo, *source, *container);
         if (toSourceFrame) {
             witnessToBeamCSTrafo.transformBunchTo(container->R.getView(), container->getLocalNum());
         } else {
@@ -614,7 +619,6 @@ void BeamBeamInteraction::gatherFieldsToWitnessContainers(
     auto& fields             = context.spaceChargeSolver->beamBeamFields();
     const size_t nContainers = bunch.getNumParticleContainers();
     const auto source        = bunch.getParticleContainer();
-    const double sourceS     = source->get_sPos();
     // The ordinary solve precedes emission. New births (including their fractional
     // half drift) were not in that envelope. Check all witnesses before any gather;
     // changing geometry alone would reinterpret the cached fields incorrectly.
@@ -669,45 +673,39 @@ void BeamBeamInteraction::gatherFieldsToWitnessContainers(
             continue;
         }
 
-        // R is stored relative to each container's independent reference particle.
-        // Translate the witness-local coordinates into the source-local frame before
-        // applying the source beam rotation. The longitudinal component continues to
-        // use path length, which is the authoritative curvilinear coordinate; x and y
-        // come from the lab-frame reference-particle displacement. Omitting these
-        // transverse components gathers every offset witness container as if its
-        // reference particle were on the source axis (for example, track12 has
-        // RefPartR.x = sigma_x and particle-local x approximately zero).
-        Vector_t<double, 3> offsetToSourceFrame = container->getRefPartR() - source->getRefPartR();
-        offsetToSourceFrame[2] =
-                BEAMBEAM::longitudinalOffsetToSourceFrame(sourceS, container->get_sPos());
-        CoordinateSystemTrafo witnessToBeamCSTrafo(
-                -1.0 * offsetToSourceFrame, referenceToBeamCSTrafo_m->getRotation());
-
-        const size_t nLocalBeforeRedistribution = container->getLocalNum();
-        witnessToBeamCSTrafo.transformBunchTo(container->R.getView(), nLocalBeforeRedistribution);
-        Kokkos::fence();
-
-        // Timed witnesses can be emitted after the fixed BeamBeam field layout has been
-        // initialized. Emission distributes file records by rank capacity, which does not
-        // establish the spatial ownership required by IPPL gather. Redistribute only after R
-        // has been transformed into the source-field frame; every rank participates because
-        // the globally-empty case was rejected above. ParticleContainer::update migrates all
-        // registered witness attributes together and leaves the solved source mesh unchanged.
-        container->updateLayout(fields.domain().layout(), fields.domain().mesh());
-        container->update();
-
-        fields.gatherFields(*container);
-        Kokkos::fence();
-        const size_t nLocalAfterRedistribution = container->getLocalNum();
-        witnessToBeamCSTrafo.transformBunchFrom(container->R.getView(), nLocalAfterRedistribution);
-        witnessToBeamCSTrafo.rotateBunchFrom(container->E.getView(), nLocalAfterRedistribution);
-        witnessToBeamCSTrafo.rotateBunchFrom(container->B.getView(), nLocalAfterRedistribution);
-        Kokkos::fence();
+        const auto witnessToBeam = BEAMBEAM::detail::witnessToBeamFrame(
+                *referenceToBeamCSTrafo_m, *source, *container);
+        BEAMBEAM::detail::gatherWitnessFields(witnessToBeam, *container, fields);
 
         message << level4 << "Gathered BeamBeam source fields to witness container["
                 << containerIndex << "] (" << container->getTotalNum() << " particles)." << endl;
     }
     IpplTimings::stopTimer(witnessGatherTimer_m);
+}
+
+void BEAMBEAM::detail::gatherWitnessFields(
+        const CoordinateSystemTrafo& witnessToBeam, ParticleContainer<double, 3>& witness,
+        opalx::spacecharge::BeamBeamFieldServices& fields) {
+    // Newborns are assigned by rank capacity. Establish mesh ownership only
+    // after transforming R; P stays in witness axes throughout migration.
+    witnessToBeam.transformBunchTo(witness.R.getView(), witness.getLocalNum());
+    Kokkos::fence();
+    witness.updateLayout(fields.domain().layout(), fields.domain().mesh());
+    witness.update();
+
+    const auto localCount = witness.getLocalNum();
+    try {
+        fields.gatherFields(witness);
+    } catch (...) {
+        witnessToBeam.transformBunchFrom(witness.R.getView(), localCount);
+        Kokkos::fence();
+        throw;
+    }
+    Kokkos::fence();
+    witnessToBeam.transformBunchFrom(witness.R.getView(), localCount);
+    witnessToBeam.rotateBunchFrom(witness.E.getView(), localCount);
+    witnessToBeam.rotateBunchFrom(witness.B.getView(), localCount);
+    Kokkos::fence();
 }
 
 void BeamBeamInteraction::logDiagnostics(PartBunch_t& bunch, bool force) {
