@@ -212,6 +212,15 @@ namespace closed_orbit {
         Matrix6 matrix;     ///< The transfer matrix from the launch plane.
     };
 
+    /// The matched beam of a BEAM MATCH: its sizes repeat after every turn.
+    struct Match {
+        std::array<double, 2> emittances{};  ///< Normalised rms emittances (m rad).
+        double current     = 0;              ///< Current of the self field (A).
+        double deltaSpread = 0;              ///< rms of delta = dp/p0 of the particles.
+        /// One per row: the covariance of (x, a, y, b), dispersion included.
+        std::vector<Matrix4> covariances;
+    };
+
     /// The closed orbit of one beam.
     struct Result {
         NewtonResult newton;
@@ -222,6 +231,7 @@ namespace closed_orbit {
         double momentumChange = 0;
         std::vector<PlaneRow> rows;  ///< The launch plane, the entrance planes, the launch plane.
         Optics optics;               ///< One PlaneOptics per row.
+        std::optional<Match> match;  ///< Set if the beam has a MATCH.
     };
 }  // namespace closed_orbit
 

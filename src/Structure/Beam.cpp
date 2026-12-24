@@ -54,6 +54,7 @@ namespace {
         ZSTOP,            // Path length at which this beam stops being tracked
         UNTILMAXSTEPS,    // Keep the run going for this beam until MAXSTEPS
         REFDIRECTION,     // Direction of the reference momentum for file distributions
+        MATCH,            // Name of the MATCH that sets the transverse sizes on a RING
         SIZE
     };
 }  // namespace
@@ -136,6 +137,12 @@ Beam::Beam()
             "Direction {dx, dy, dz} of the reference momentum in the beamline frame; OPALX "
             "normalises it. Only for FROMFILE and EMITTEDFROMFILE distributions, together with "
             "PC, ENERGY or GAMMA, which give its length. Default {0, 0, 1}.");
+
+    itsAttr[MATCH] = Attributes::makeString(
+            "MATCH",
+            "Name of a MATCH definition. Before tracking, the particles get the x, px, y and py "
+            "sizes that repeat after each turn of the RING; the sizes of the distribution are "
+            "replaced, z and pz stay. Needs TRACK, CLOSEDORBIT = TRUE.");
 
     registerOwnership(AttributeHandler::STATEMENT);
 }
@@ -316,6 +323,8 @@ std::vector<std::string> Beam::getGlobalProcessNames() const {
 std::string Beam::getDaughterBeamName() const {
     return Attributes::getString(itsAttr[DAUGHTERBEAM]);
 }
+
+std::string Beam::getMatchName() const { return Attributes::getString(itsAttr[MATCH]); }
 
 std::vector<double> Beam::getPolarization() const {
     std::vector<double> pol = Attributes::getRealArray(itsAttr[POLARIZATION]);

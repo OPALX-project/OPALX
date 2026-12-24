@@ -8,6 +8,7 @@
 #include "AbsBeamline/RFCavity.h"
 #include "Algorithms/CavityAutophaser.h"
 #include "Algorithms/GeneralElementMapping.h"
+#include "Algorithms/MatchedBeam.h"
 #include "Algorithms/PartData.h"
 #include "Algorithms/StepSizeConfig.h"
 #include "Distribution/EmittingSamplers.h"
@@ -18,6 +19,7 @@
 #include "Physics/Units.h"
 #include "Steppers/BorisPusher.h"
 #include "Steppers/NumericalIntegrator.h"
+#include "Steppers/PhaseSpaceRate.h"
 #include "Structure/BoundingBox.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Util.h"
@@ -202,6 +204,34 @@ namespace {
             << (optics.coupled ? "coupled" : "uncoupled") << ". Slip factor " << optics.slipFactor
             << ", momentum compaction " << optics.momentumCompaction << ".";
         *gmsg << level1 << out.str() << endl;
+    }
+
+    /// Log the matched beam of container @p container on its launch plane.
+    void logMatch(const size_t container, const closed_orbit::Match& match, const bool hardEdges) {
+        const closed_orbit::Matrix4& sigma = match.covariances.front();
+        std::ostringstream out;
+        out.precision(10);
+        out << "* MATCH of beam " << container << ": normalised emittances " << match.emittances[0]
+            << " and " << match.emittances[1] << " m rad, current " << match.current
+            << " A, rms of dp/p0 " << match.deltaSpread << ".\n"
+            << "* The particles get these rms sizes on the launch plane, in place of those of "
+               "their distribution: x "
+            << std::sqrt(sigma[0][0]) << " m, px/p0 " << std::sqrt(sigma[1][1]) << ", y "
+            << std::sqrt(sigma[2][2]) << " m, py/p0 " << std::sqrt(sigma[3][3]) << "; <x px/p0> "
+            << sigma[0][1] << " m, <y py/p0> " << sigma[2][3] << " m.";
+        if (hardEdges) {
+            out << "\n* Fields of this ring end abruptly. Tracking does not end its steps there, "
+                   "so the tracked sizes repeat only as well as DT resolves the edges.";
+        }
+        *gmsg << level1 << out.str() << endl;
+    }
+
+    /// Whether a field of an element of @p beamline ends abruptly.
+    bool hasHardEdges(const OpalBeamline& beamline) {
+        const auto elements = beamline.getElements();
+        return std::any_of(elements.begin(), elements.end(), [](const auto& element) {
+            return element->hasHardEdges();
+        });
     }
 
     /// Speed (m/s) of a particle with momentum @p p (beta gamma).
@@ -639,7 +669,8 @@ void BunchReference::setLaunchPlanes() {
 }
 
 std::vector<std::optional<closed_orbit::Result>> BunchReference::findClosedOrbits(
-        const StepSizeConfig& stepSizes) {
+        const StepSizeConfig& stepSizes,
+        const std::vector<std::optional<matched_beam::Request>>& matches) {
     if (!closedLine_m) {
         throw OpalException(
                 "BunchReference::findClosedOrbits", "The closed orbit search needs a RING.");
@@ -656,7 +687,8 @@ std::vector<std::optional<closed_orbit::Result>> BunchReference::findClosedOrbit
             continue;
         }
         results[ci] = findClosedOrbit(
-                ci, *launchPlanes_m[ci], dt, stepSizes.getNumStepsFinestResolution());
+                ci, *launchPlanes_m[ci], dt, stepSizes.getNumStepsFinestResolution(),
+                ci < matches.size() ? matches[ci] : std::nullopt);
         // The same plane through the closed orbit point, so the reference starts on it exactly
         // and its first step does not count as a turn.
         const Vector_t<double, 3> normal = launchPlanes_m[ci]->normal;
@@ -667,7 +699,7 @@ std::vector<std::optional<closed_orbit::Result>> BunchReference::findClosedOrbit
 
 closed_orbit::Result BunchReference::findClosedOrbit(
         const size_t container, const track_reference::LaunchPlane& plane, const double dt,
-        const unsigned long long stepLimit) {
+        const unsigned long long stepLimit, const std::optional<matched_beam::Request>& request) {
     const std::string where = "BunchReference::findClosedOrbits";
     const std::string beam  = "beam " + std::to_string(container);
 
@@ -748,7 +780,78 @@ closed_orbit::Result BunchReference::findClosedOrbit(
     // 8. Move the beam with its reference onto the closed orbit, and log the result.
     moveOntoClosedOrbit(pc, plane, *frame.state(result.newton.orbit, 0.0));
     logClosedOrbit(container, result);
+
+    // 9. BEAM MATCH: give the particles the sizes that repeat after each turn.
+    if (request) {
+        result.match = matchBeam(pc, frame.xAxis, frame.yAxis, *request, result);
+        logMatch(container, *result.match, hasHardEdges(beamline_m));
+    }
     return result;
+}
+
+closed_orbit::Match BunchReference::matchBeam(
+        ParticleContainer_t& pc, const Vector_t<double, 3>& xAxis, const Vector_t<double, 3>& yAxis,
+        const matched_beam::Request& request, const closed_orbit::Result& orbit) const {
+    const PartData& particle            = pc.requireReference("BunchReference::matchBeam");
+    const double p0                     = orbit.momentum;
+    const Vector_t<double, 3> position  = pc.getRefPartR();
+    const Vector_t<double, 3> momentum  = pc.getRefPartP();
+    const Vector_t<double, 3> direction = momentum / euclidean_norm(momentum);
+
+    // 1. The fields on the closed orbit 1 nm behind and 1 nm ahead of the launch plane, which may
+    //    be the edge of a magnet: the change of the momentum per path length there, and the
+    //    field along the orbit.
+    double alongField       = 0.0;
+    const auto forceAtOrbit = [&](const double ahead) {
+        Vector_t<double, 3> electric(0.0), magnetic(0.0);
+        beamline_m.applyOnHost(position + ahead * direction, bunch_m.getT(), electric, magnetic);
+        alongField = dot(magnetic, direction);
+        const PhaseSpaceRate rate =
+                phaseSpaceRate(momentum, electric, magnetic, particle.getQ(), particle.getM());
+        return Vector_t<double, 3>(rate.dP / speed(momentum));
+    };
+    const Vector_t<double, 3> behind = forceAtOrbit(-1e-9), ahead = forceAtOrbit(1e-9);
+
+    // 2. The sizes at every plane, with the momentum spread of the particles.
+    closed_orbit::Match match;
+    match.emittances  = request.emittances;
+    match.current     = request.current;
+    const auto spread = opalx::moments::compute(pc, Moment::Spread).covariance(5, 5);
+    match.deltaSpread = std::sqrt(std::max(0.0, spread)) / p0;
+    const closed_orbit::Matrix4 periodic = matched_beam::periodicCovariance(
+            orbit.rows.back().matrix, orbit.optics,
+            {request.emittances[0] / p0, request.emittances[1] / p0},
+            particle.getQ() * Physics::c * alongField / (p0 * particle.getM()));
+    for (size_t k = 0; k < orbit.rows.size(); ++k) {
+        match.covariances.push_back(
+                matched_beam::covarianceAt(
+                        orbit.rows[k].matrix, periodic, orbit.optics.planes[k].dispersion,
+                        match.deltaSpread));
+    }
+
+    // 3. From the axes of the launch plane to those of the reference frame, which may be turned
+    //    about the orbit: x' = c x + s y, y' = -s x + c y, and the same for a and b.
+    const Vector_t<double, 3> pcAxis =
+            pc.getToLabTrafo().rotateTo(Vector_t<double, 3>({1.0, 0.0, 0.0}));
+    const double norm = std::hypot(dot(pcAxis, xAxis), dot(pcAxis, yAxis));
+    const double c = dot(pcAxis, xAxis) / norm, s = dot(pcAxis, yAxis) / norm;
+    closed_orbit::Matrix6 turn{};
+    for (size_t i = 0; i < 2; ++i) {
+        turn[i][i] = turn[i + 2][i + 2] = c;
+        turn[i][i + 2]                  = s;
+        turn[i + 2][i]                  = -s;
+    }
+    const Vector4& d = orbit.optics.planes.front().dispersion;
+    const Vector4 dispersion{
+            c * d[0] + s * d[2], c * d[1] + s * d[3], -s * d[0] + c * d[2], -s * d[1] + c * d[3]};
+
+    // 4. The particles.
+    const Vector_t<double, 3> behindInFrame = pc.getToLabTrafo().rotateFrom(behind);
+    const Vector_t<double, 3> aheadInFrame  = pc.getToLabTrafo().rotateFrom(ahead);
+    matched_beam::matchParticles(
+            pc, matched_beam::covarianceAt(turn, periodic, dispersion, 0.0), dispersion, p0,
+            {{behindInFrame(0), behindInFrame(1)}, {aheadInFrame(0), aheadInFrame(1)}});
+    return match;
 }
 
 closed_orbit::ParticleTurn BunchReference::trackOneTurn(
@@ -778,10 +881,7 @@ closed_orbit::ParticleTurn BunchReference::trackOneTurn(
     };
     // The step is divided at the hard field edges. Otherwise the one-turn map would jump where
     // one more step falls into a magnet, and the search would find no closed orbit.
-    const auto elements  = beamline_m.getElements();
-    const bool hardEdges = std::any_of(elements.begin(), elements.end(), [](const auto& element) {
-        return element->hasHardEdges();
-    });
+    const bool hardEdges = hasHardEdges(beamline_m);
     const auto step      = [&](const track_reference::State& from, const double h) {
         return hardEdges
                             ? stepOverHardEdges(beamline_m, from, h, wholeStep, drift, landingTolerance)

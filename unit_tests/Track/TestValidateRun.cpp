@@ -298,3 +298,40 @@ TEST(ValidateRun, ClosedOrbitOnARingWithoutEmission) {
     run.track.closedOrbit = false;
     EXPECT_TRUE(validate(run).empty());
 }
+
+// BEAM MATCH needs its definition, the closed orbit search and particles from sources.
+TEST(ValidateRun, MatchNeedsTheClosedOrbitSearch) {
+    RunDescription run     = validRun();
+    run.track.closedOrbit  = true;
+    run.line.closed        = true;
+    run.beams[0].matchName = "M1";
+    run.beams[0].match     = ObjectDescription{"MATCH", "M1", {}};
+    EXPECT_TRUE(validate(run).empty()) << joinErrors(validate(run));
+
+    run.beams[0].match.reset();
+    auto errors = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(errors[0], "MATCH \"M1\" of beam \"B1\" not found.");
+
+    run.beams[0].match    = ObjectDescription{"MATCH", "M1", {}};
+    run.track.closedOrbit = false;
+    errors                = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(errors[0], "\"MATCH\" on beam \"B1\" needs TRACK, CLOSEDORBIT = TRUE on a RING.");
+
+    // A beam that receives particles only from decays.
+    run.track.closedOrbit = true;
+    BeamDescription mu    = run.beams[0];
+    mu.object.name        = "MU";
+    mu.hasExplicitEnergy  = false;
+    mu.sources.clear();
+    mu.emissionSourceList.clear();
+    mu.hasEmissionSources = false;
+    run.beams[0].matchName.clear();
+    run.beams[0].globalProcesses = {"DECAY"};
+    run.beams[0].daughterBeam    = "MU";
+    run.beams.push_back(mu);
+    run.track.beamNames.push_back("MU");
+    EXPECT_TRUE(contains(validate(run), "\"MATCH\" is not allowed on beam \"MU\""))
+            << joinErrors(validate(run));
+}

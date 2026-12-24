@@ -41,6 +41,7 @@
 #include "Structure/FieldSolverCmd.h"
 #include "Structure/H5PartWrapper.h"
 #include "Structure/H5PartWrapperForPT.h"
+#include "Structure/MatchCmd.h"
 
 #include "SpaceCharge/SpaceChargeConfig.h"
 #include "SpaceCharge/SpaceChargeConfigBuilder.h"
@@ -737,6 +738,11 @@ namespace opalx::run {
         setup.closedLine           = description.line.closed;
         setup.closedOrbit          = track.closedOrbit;
         setup.inputBasename        = context.inputBasename;
+        for (const BeamDescription& beam : description.beams) {
+            setup.matches.push_back(
+                    beam.match ? std::optional(MatchCmd::getRequest(ObjectValues(*beam.match)))
+                               : std::nullopt);
+        }
 
         // 10. The beamline: initialise, place and check the elements and build the element
         //     grid. The tracker steps with a positive time step, and elements read it in

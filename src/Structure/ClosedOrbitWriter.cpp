@@ -6,6 +6,8 @@
 
 #include "Utility/IpplInfo.h"
 
+#include <cmath>
+
 ClosedOrbitWriter::ClosedOrbitWriter(const std::string& fileName) : SDDSWriter(fileName, false) {}
 
 void ClosedOrbitWriter::write(const closed_orbit::Result& result) {
@@ -35,6 +37,13 @@ void ClosedOrbitWriter::write(const closed_orbit::Result& result) {
     addParameter(
             "converged", "long", "1 if the residual is below 1e-10, 0 if the search stalled",
             result.newton.converged ? 1 : 0);
+    if (result.match) {
+        real("emittance_n_x", "Normalised rms emittance in x (m rad)", result.match->emittances[0]);
+        real("emittance_n_y", "Normalised rms emittance in y (m rad)", result.match->emittances[1]);
+        real("current", "Current of the self field in the matched sizes (A)",
+             result.match->current);
+        real("sigma_delta", "rms of dp/p0 in the matched sizes", result.match->deltaSpread);
+    }
     addInfo("ascii", 1);
 
     columns_m.addColumn("element", "string", "", "Element whose entrance plane it is, or LAUNCH");
@@ -54,6 +63,10 @@ void ClosedOrbitWriter::write(const closed_orbit::Result& result) {
     columns_m.addColumn("D_px", "double", "1", "Dispersion of px/p0");
     columns_m.addColumn("D_y", "double", "m", "Dispersion of y");
     columns_m.addColumn("D_py", "double", "1", "Dispersion of py/p0");
+    if (result.match) {
+        columns_m.addColumn("sigma_x", "double", "m", "rms size of the matched beam in x");
+        columns_m.addColumn("sigma_y", "double", "m", "rms size of the matched beam in y");
+    }
     for (int i = 1; i <= 6; ++i)
         for (int j = 1; j <= 6; ++j)
             columns_m.addColumn(
@@ -82,6 +95,11 @@ void ClosedOrbitWriter::write(const closed_orbit::Result& result) {
         columns_m.addColumnValue("D_px", planeOp.dispersion[1]);
         columns_m.addColumnValue("D_y", planeOp.dispersion[2]);
         columns_m.addColumnValue("D_py", planeOp.dispersion[3]);
+        if (result.match) {
+            const closed_orbit::Matrix4& sigma = result.match->covariances[k];
+            columns_m.addColumnValue("sigma_x", std::sqrt(sigma[0][0]));
+            columns_m.addColumnValue("sigma_y", std::sqrt(sigma[2][2]));
+        }
         for (int i = 0; i < 6; ++i)
             for (int j = 0; j < 6; ++j)
                 columns_m.addColumnValue(

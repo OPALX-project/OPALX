@@ -222,6 +222,32 @@ TEST_F(RunDescriptionTest, ClosedOrbitOfTheTrack) {
     EXPECT_NE(second.find("closedOrbit = true\n"), std::string::npos) << second;
 }
 
+// BEAM MATCH: the MATCH definition is written after its beam.
+TEST_F(RunDescriptionTest, MatchOfTheBeam) {
+    run(common + trackAndRun + R"(
+        RG: RING = (D1);
+        M1: MATCH, EMITTANCES_N = {2e-6, 7e-6}, CURRENT = 100;
+        B2: B1, MATCH = M1;
+        TRACK, LINE = RG, BEAM = B2, MAXSTEPS = 5, DT = 1e-12, ZSTOP = 1, CLOSEDORBIT = TRUE;
+        RUN, METHOD = "PARALLEL", FIELDSOLVER = FS1;
+        ENDTRACK;
+    )");
+    EXPECT_EQ(dump(1).find("[match"), std::string::npos);
+    const std::string match = section(dump(2), "match M1");
+    EXPECT_NE(match.find("attr CURRENT (real, set) = 100\n"), std::string::npos) << dump(2);
+    EXPECT_NE(match.find("attr EMITTANCES_N (real array, set) = ["), std::string::npos) << match;
+}
+
+// MATCH needs two positive emittances and a current that is not negative.
+TEST_F(RunDescriptionTest, MatchChecksItsNumbers) {
+    for (const std::string wrong :
+         {"", ", EMITTANCES_N = {1e-6}", ", EMITTANCES_N = {1e-6, 0}",
+          ", EMITTANCES_N = {1e-6, 1e-6}, CURRENT = -1"}) {
+        EXPECT_THROW(parseOne("M: MATCH" + wrong), OpalException) << wrong;
+    }
+    EXPECT_NO_THROW(parseOne("M: MATCH, EMITTANCES_N = {1e-6, 1e-6}"));
+}
+
 TEST_F(RunDescriptionTest, FieldDumpsExecutedBeforeTheRun) {
     const std::string fieldDump = R"(
         DUMPEMFIELDS, FILE_NAME = "fields.dat", X_START = 0, DX = 0.1, X_STEPS = 2, Y_START = 0,

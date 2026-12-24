@@ -54,6 +54,7 @@
 #include "Structure/BinningCmd.h"
 #include "Structure/EmissionSource.h"
 #include "Structure/FieldSolverCmd.h"
+#include "Structure/MatchCmd.h"
 // #include "Tables/List.h"
 
 // Value definitions commands.
@@ -146,6 +147,7 @@ namespace {
         opal->addKeyword<Distribution>();
         opal->addKeyword<EmissionSourceList>();
         opal->addKeyword<BinningCmd>();
+        opal->addKeyword<MatchCmd>();
     }
 
     void makeElements() {

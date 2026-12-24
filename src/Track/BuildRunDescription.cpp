@@ -27,6 +27,7 @@
 #include "Structure/BinningCmd.h"
 #include "Structure/EmissionSource.h"
 #include "Structure/FieldSolverCmd.h"
+#include "Structure/MatchCmd.h"
 #include "Track/BuildElements.h"
 #include "Track/ObjectValues.h"
 #include "Utilities/OpalException.h"
@@ -236,6 +237,12 @@ namespace opalx::run {
             tryRead([&] {
                 d.untilMaxSteps = beam.getUntilMaxSteps();
             });
+            tryRead([&] {
+                d.matchName = beam.getMatchName();
+            });
+            if (const auto* match = findAs<MatchCmd>(d.matchName)) {
+                d.match = describeObject(*match);
+            }
 
             if (const auto* list = findAs<EmissionSourceList>(d.emissionSourceList)) {
                 d.emissionSourceListFound = true;

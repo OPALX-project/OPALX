@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Algorithms/BeamStop.h"
+#include "Algorithms/MatchedBeam.h"
 #include "Distribution/EmittingSamplers.h"
 #include "Elements/OpalBeamline.h"
 #include "OPALTypes.h"
@@ -64,6 +65,8 @@ struct TrackingSetup {
     /// TRACK CLOSEDORBIT: before tracking, move each beam onto the closed orbit of its
     /// reference and write its optics (BunchReference::findClosedOrbits()).
     bool closedOrbit = false;
+    /// Per container, what its BEAM MATCH asks for; empty without one.
+    std::vector<std::optional<matched_beam::Request>> matches;
     /// Base name of the output files, for <inputBasename>_closedorbit.sdds.
     std::string inputBasename;
 

@@ -299,6 +299,28 @@ namespace opalx::run {
             }
         }
 
+        // BEAM MATCH: a MATCH definition, the closed orbit search, and particles of its own.
+        for (std::size_t i = 0; roots && i < beams.size(); ++i) {
+            const BeamDescription& beam = *beams[i];
+            if (beam.matchName.empty()) continue;
+            if (!beam.match) {
+                errors.push_back(
+                        "MATCH \"" + beam.matchName + "\" of beam \"" + names[i]
+                        + "\" not found.");
+            }
+            if (!track.closedOrbit) {
+                errors.push_back(
+                        "\"MATCH\" on beam \"" + names[i]
+                        + "\" needs TRACK, CLOSEDORBIT = TRUE on a RING.");
+            }
+            if ((*roots)[i] != i) {
+                errors.push_back(
+                        "\"MATCH\" is not allowed on beam \"" + names[i]
+                        + "\": it receives particles only from decays (DAUGHTERBEAM of another "
+                          "beam).");
+            }
+        }
+
         // Beam stops (TRACK ZSTOP, RUN TURNS and TRACK EKINSTOP for the first beam, BEAM ZSTOP /
         // UNTILMAXSTEPS for others).
         const auto quoted = [&](std::size_t i) {

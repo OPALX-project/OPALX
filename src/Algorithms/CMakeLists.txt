@@ -5,6 +5,7 @@ set (_SRCS
     CavityAutophaser.cpp
     ClosedOrbitFinder.cpp
     GeneralElementMapping.cpp
+    MatchedBeam.cpp
     ParallelTracker.cpp
     PartData.cpp
     PolynomialTimeDependence.cpp
@@ -22,6 +23,7 @@ set (HDRS
     CavityAutophaser.h
     ClosedOrbitFinder.h
     GeneralElementMapping.h
+    MatchedBeam.h
     ParallelTracker.h
     PartData.h
     PolynomialTimeDependence.h

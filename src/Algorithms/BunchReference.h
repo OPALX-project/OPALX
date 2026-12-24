@@ -8,6 +8,7 @@
 
 #include "AbsBeamline/ElementBase.h"
 #include "Algorithms/ClosedOrbitFinder.h"
+#include "Algorithms/MatchedBeam.h"
 #include "OPALTypes.h"
 #include "Steppers/TrackReferenceStep.h"
 #include "Utility/IpplTimings.h"
@@ -167,16 +168,22 @@ public:
      *  5. The launch plane keeps its normal and moves within itself to the closed orbit point,
      *     so the reference starts exactly on it.
      *  6. The closed orbit is logged.
+     *  7. With an entry in @p matches (BEAM MATCH), the particles get the sizes that repeat after
+     *     each turn (matched_beam::matchParticles()).
      * @param stepSizes A particle that does not return in
      *        StepSizeConfig::getNumStepsFinestResolution() steps fails.
+     * @param matches Per container, what its BEAM MATCH asks for; may be shorter.
      * @return Per container, its closed orbit, rows and optics; empty for a decay daughter.
      * @throws OpalException On an open line, if the bunch time step is not positive, if a
      *         particle hits an element, does not return, or changes its momentum by more than
      *         1e-6 relative in one turn, if closed_orbit::findFixedPoint() fails, or if a particle
-     *         1e-6 off the closed orbit passes the entrance planes differently from it.
+     *         1e-6 off the closed orbit passes the entrance planes differently from it. With a
+     *         match also if no beam is matched to the ring (matched_beam::periodicCovariance())
+     *         or if the particles have no spread in x, px, y or py.
      */
     std::vector<std::optional<closed_orbit::Result>> findClosedOrbits(
-            const StepSizeConfig& stepSizes);
+            const StepSizeConfig& stepSizes,
+            const std::vector<std::optional<matched_beam::Request>>& matches = {});
 
     /**
      * @brief Advance the reference particles of the tracked containers over the bunch time step
@@ -246,7 +253,18 @@ private:
     /// findClosedOrbits() for container @p container, whose launch plane is @p plane.
     closed_orbit::Result findClosedOrbit(
             size_t container, const track_reference::LaunchPlane& plane, double dt,
-            unsigned long long stepLimit);
+            unsigned long long stepLimit, const std::optional<matched_beam::Request>& request);
+
+    /**
+     * @brief The matched beam on the closed orbit @p orbit, and the particles of @p pc with its
+     *        sizes.
+     * @param pc The container, already moved onto the closed orbit.
+     * @param xAxis, yAxis The axes of the launch plane, in which @p orbit is given.
+     */
+    closed_orbit::Match matchBeam(
+            ParticleContainer_t& pc, const Vector_t<double, 3>& xAxis,
+            const Vector_t<double, 3>& yAxis, const matched_beam::Request& request,
+            const closed_orbit::Result& orbit) const;
 
     /**
      * @brief One turn of a particle of @p particle from @p start on @p plane, in steps of @p dt

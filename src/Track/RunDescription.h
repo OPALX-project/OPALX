@@ -73,6 +73,7 @@ namespace opalx::run {
         bool hasPolarization    = false;
         std::optional<double> zStop;             ///< BEAM ZSTOP.
         bool untilMaxSteps = false;              ///< BEAM UNTILMAXSTEPS.
+        std::string matchName;                   ///< BEAM MATCH, empty if not set.
         std::string emissionSourceListError;     ///< Why the SOURCES name could not be read.
         bool emissionSourceListFound = false;    ///< An EMISSIONSOURCELIST of that name exists.
         std::vector<SourceDescription> sources;  ///< The sources of that list, in order.
@@ -85,6 +86,9 @@ namespace opalx::run {
         bool hasReferenceDirection = false;      ///< REFDIRECTION given.
         std::vector<double> referenceDirection;  ///< REFDIRECTION as a unit vector.
         std::string banner;  ///< The text Beam::print() writes, for the RUN log.
+
+        /// The MATCH definition the beam names, if there is one of that name.
+        std::optional<ObjectDescription> match;
     };
 
     /**

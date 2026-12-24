@@ -155,6 +155,10 @@ namespace opalx::run {
                << "massPerParticle = " << number(beam.massPerParticle) << "\n"
                << "emissionSourceList = " << beam.emissionSourceList << "\n";
             writeObject(beam.object, os);
+            if (beam.match) {
+                os << "\n[match " << beam.match->name << "]\n";
+                writeObject(*beam.match, os);
+            }
         }
         for (const ObjectDescription& source : d.emissionSources) {
             os << "\n[emissionsource " << source.name << "]\n";

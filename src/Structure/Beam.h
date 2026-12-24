@@ -101,6 +101,9 @@ public:
     /// Return the name of the daughter beam (for decay products), or empty if not set.
     std::string getDaughterBeamName() const;
 
+    /// Return the name of the MATCH definition of this beam, or empty if not set.
+    std::string getMatchName() const;
+
     /// Return the initial polarization vector P (rest-frame, lab-frame axes). Default {0,0,0}.
     /// Caller must check |Pol| in [0, 1]; validation is performed in execute().
     std::vector<double> getPolarization() const;

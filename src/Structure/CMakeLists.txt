@@ -1,9 +1,10 @@
-# Input side: the BEAM, EMISSIONSOURCE, FIELDSOLVER and BINNING commands.
+# Input side: the BEAM, EMISSIONSOURCE, FIELDSOLVER, BINNING and MATCH commands.
 set (_INPUT_SRCS
   Beam.cpp
   EmissionSource.cpp
   FieldSolverCmd.cpp
   BinningCmd.cpp
+  MatchCmd.cpp
 )
 
 # Run side: output writers, bounding box and mesh generator.
@@ -41,6 +42,7 @@ set (HDRS
     H5PartWrapperForPT.h
     H5PartWrapper.h
     H5Writer.h
+    MatchCmd.h
     MeshGenerator.h
     ReferenceField.h
     LossDataSink.h

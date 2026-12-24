@@ -27,7 +27,8 @@ endif()
 set(BUILD_BRIDGE
     # build() and registerModel() of every element and time-dependence keyword class.
     "Track/BuildElements.cpp"
-    # EmissionSource and FieldSolverCmd value readers for the samplers and the solver banner.
+    # EmissionSource, FieldSolverCmd and MatchCmd value readers for the samplers, the solver
+    # banner and the closed orbit search.
     "Track/BuildTracking.cpp"
     # BinningCmd, EmissionSource and FieldSolverCmd value readers for the space-charge setup.
     "SpaceCharge/SpaceChargeConfigBuilder.cpp")
@@ -42,7 +43,7 @@ function(is_input_layer path result)
     set(_input TRUE)
   elseif(path MATCHES "^Elements/" AND NOT path MATCHES "^Elements/(OpalBeamline|PlacementResolver)\\.")
     set(_input TRUE)
-  elseif(path MATCHES "^Structure/(Beam|BinningCmd|FieldSolverCmd|EmissionSource)\\.[a-z]+$"
+  elseif(path MATCHES "^Structure/(Beam|BinningCmd|FieldSolverCmd|EmissionSource|MatchCmd)\\.[a-z]+$"
          OR path MATCHES "^Distribution/Distribution\\.[a-z]+$"
          OR path MATCHES "^Track/(TrackCmd|TrackRun|TrackEnd|BuildRunDescription)\\.[a-z]+$"
          OR path MATCHES "^Utilities/(Options|ParseError)\\.[a-z]+$")

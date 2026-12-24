@@ -14,7 +14,8 @@
  * @brief The closed orbit of one beam (BunchReference::findClosedOrbits()) as an SDDS file: one
  *        row per plane the closed orbit passes, from the launch plane to the launch plane after
  *        one turn, with the closed orbit there, the optics and the transfer matrix from the
- *        launch plane; the tunes and the turn as parameters. Only rank 0 writes.
+ *        launch plane; the tunes and the turn as parameters. With BEAM MATCH also the matched
+ *        rms sizes. Only rank 0 writes.
  */
 class ClosedOrbitWriter : public SDDSWriter {
 public:

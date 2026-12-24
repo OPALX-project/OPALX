@@ -52,6 +52,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -371,12 +372,124 @@ namespace {
             Kokkos::deep_copy(pc->R.getView(), R);
         }
 
+        /**
+         * Give the first beam @p count particles more, normally distributed in all six
+         * coordinates with correlations, 1 cm long and with a momentum spread of 1e-3.
+         */
+        void addParticles(const size_t count) {
+            auto pc          = bunch_m->getParticleContainer(0);
+            const double p0  = pc->getReference()->getP() / pc->getReference()->getM();
+            const size_t old = pc->getLocalNum();
+            pc->createParticles(count);
+            auto R = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+            auto P = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
+            std::mt19937_64 engine(7 + ippl::Comm->rank());
+            std::normal_distribution<double> normal;
+            for (size_t i = 0; i < old + count; ++i) {
+                std::array<double, 6> g;
+                for (double& value : g)
+                    value = normal(engine);
+                R(i) = Vector({1e-3 * g[0], 2e-3 * g[1] + 1e-3 * g[0], 1e-2 * g[2]});
+                P(i) = p0
+                       * Vector(
+                               {1e-3 * g[3] + 5e-4 * g[1], 2e-3 * g[4] - 1e-3 * g[2],
+                                1.0 + 1e-3 * g[5] + 3e-4 * g[0]});
+            }
+            Kokkos::deep_copy(pc->R.getView(), R);
+            Kokkos::deep_copy(pc->P.getView(), P);
+            bunch_m->resetPcActive();
+        }
+
+        /**
+         * The covariance of (x, a, y, b, delta) of the particles of the first beam over all
+         * ranks, a = px/p0 minus @p behind z for z < 0 and minus @p ahead z for z > 0.
+         */
+        closed_orbit::Matrix<5> covarianceOfParticles(const double behind, const double ahead) {
+            auto pc         = bunch_m->getParticleContainer(0);
+            const double p0 = euclidean_norm(pc->getRefPartP());
+            auto R = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+            auto P = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
+            // Number of particles, sums of u and of u u^T.
+            std::array<double, 31> sums{};
+            for (size_t i = 0; i < pc->getLocalNum(); ++i) {
+                const double z = R(i)(2);
+                const std::array<double, 5> u{
+                        R(i)(0), P(i)(0) / p0 - (z < 0.0 ? behind : ahead) * z, R(i)(1),
+                        P(i)(1) / p0, P(i)(2) / p0 - 1.0};
+                sums[30] += 1.0;
+                for (size_t k = 0; k < 5; ++k) {
+                    sums[k] += u[k];
+                    for (size_t l = 0; l < 5; ++l)
+                        sums[5 + 5 * k + l] += u[k] * u[l];
+                }
+            }
+            ippl::Comm->allreduce(sums.data(), sums.size(), std::plus<double>());
+            closed_orbit::Matrix<5> covariance;
+            for (size_t k = 0; k < 5; ++k)
+                for (size_t l = 0; l < 5; ++l)
+                    covariance[k][l] = sums[5 + 5 * k + l] / sums[30]
+                                       - sums[k] * sums[l] / (sums[30] * sums[30]);
+            return covariance;
+        }
+
+        /**
+         * Expect that the particles of the first beam have the matched sizes of @p result on the
+         * launch plane, apart from the change of px by @p behind z and @p ahead z.
+         */
+        void expectMatchedParticles(
+                const closed_orbit::Result& result, const double behind, const double ahead) {
+            const closed_orbit::Matrix<5> particles = covarianceOfParticles(behind, ahead);
+            const closed_orbit::Matrix4& sizes      = result.match->covariances.front();
+            for (size_t i = 0; i < 4; ++i)
+                for (size_t j = 0; j < 4; ++j)
+                    EXPECT_NEAR(
+                            particles[i][j], sizes[i][j],
+                            1e-5 * std::sqrt(sizes[i][i] * sizes[j][j]))
+                            << i << j;
+            EXPECT_NEAR(result.match->deltaSpread, std::sqrt(particles[4][4]), 1e-9);
+            for (size_t i = 0; i < 4; ++i)
+                EXPECT_NEAR(
+                        particles[i][4], result.optics.planes[0].dispersion[i] * particles[4][4],
+                        1e-5 * std::sqrt(sizes[i][i] * particles[4][4]))
+                        << i;
+        }
+
         /// Place @p elements in the beamline and build its element grid.
         void placeInBeamline(const std::vector<std::shared_ptr<ElementBase>>& elements) {
             for (const auto& element : elements)
                 beamline_m.addElement(element, *bunch_m);
             beamline_m.placeElements();
             beamline_m.buildElementMapping(defaultElementMappingGrid, defaultElementReach);
+        }
+
+        /**
+         * Place a weak focusing ring of 1 T and field index @p index whose closed orbit passes
+         * @p offset outside the origin, with the entrance planes of four markers on the closed
+         * orbit, one on the launch plane. @return The radius of the closed orbit (m).
+         */
+        double placeWeakFocusingRing(const double index, const double offset) {
+            const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+            const double field        = 1.0;
+            const double rho          = reference.getP() / (Physics::c * reference.getQ() * field);
+            const Vector centre({-rho + offset, 0.0, 0.0});
+            std::vector<std::shared_ptr<ElementBase>> elements{
+                    std::make_shared<WeakFocusingField>(centre, field, rho, index)};
+            for (const int degrees : {0, 90, 180, 270}) {
+                const double theta = degrees * Physics::pi / 180;
+                const Vector tangent({-std::sin(theta), 0.0, std::cos(theta)});
+                elements.push_back(
+                        std::make_shared<PlaneMarker>(
+                                "P" + std::to_string(degrees),
+                                CoordinateSystemTrafo(
+                                        centre
+                                                + rho
+                                                          * Vector(
+                                                                  {std::cos(theta), 0.0,
+                                                                   std::sin(theta)}),
+                                        getQuaternion(tangent, Vector({0.0, 0.0, 1.0})))));
+            }
+            placeInBeamline(elements);
+            return rho;
         }
 
         static std::shared_ptr<Multipole> makeQuadrupole(
@@ -1622,23 +1735,8 @@ namespace {
     // the reference, with the entrance planes of four markers on it, one on the launch plane.
     TEST_F(BunchReferenceTest, ClosedOrbitOfAWeakFocusingRing) {
         const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
-        const double field = 1.0, index = 0.3, offset = 2e-3;
-        const double rho = reference.getP() / (Physics::c * reference.getQ() * field);
-        const Vector centre({-rho + offset, 0.0, 0.0});
-        std::vector<std::shared_ptr<ElementBase>> elements{
-                std::make_shared<WeakFocusingField>(centre, field, rho, index)};
-        for (const int degrees : {0, 90, 180, 270}) {
-            const double theta = degrees * Physics::pi / 180;
-            const Vector tangent({-std::sin(theta), 0.0, std::cos(theta)});
-            elements.push_back(
-                    std::make_shared<PlaneMarker>(
-                            "P" + std::to_string(degrees),
-                            CoordinateSystemTrafo(
-                                    centre + rho * Vector({std::cos(theta), 0.0, std::sin(theta)}),
-                                    getQuaternion(tangent, Vector({0.0, 0.0, 1.0})))));
-        }
-        placeInBeamline(elements);
-
+        const double index = 0.3, offset = 2e-3;
+        const double rho = placeWeakFocusingRing(index, offset);
         const double nuX = std::sqrt(1 - index), nuY = std::sqrt(index);
         const double beta   = reference.getBeta();
         const double period = Physics::two_pi * rho / (beta * Physics::c);
@@ -1730,9 +1828,84 @@ namespace {
         }
     }
 
-    // A ring of 6 equal cells: 30 degree sector bend, 1 m drift, 0.2 m quadrupole, 1 m drift,
-    // 30 degree sector bend. All fields end abruptly, and the launch plane is the edge of the
-    // first bend. The matrices must be those of the hard-edged magnets at every time step.
+    // BEAM MATCH on the weak focusing ring. Its beam sizes are the same all around the ring:
+    // sigma_x^2 = eps rho/nu + (D sigma_delta)^2, sigma_a^2 = eps nu/rho, D = rho/(1 - n). The
+    // launch plane is inside the field, where px falls by p0/rho per path length.
+    TEST_F(BunchReferenceTest, MatchedBeamOfAWeakFocusingRing) {
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double index        = 0.3;
+        const double rho          = placeWeakFocusingRing(index, 2e-3);
+        const double p0           = reference.getP() / reference.getM();
+        const double dt = Physics::two_pi * rho / (reference.getBeta() * Physics::c) / 1000;
+        addParticles(100);
+        startAtOrigin(Vector({0.0, 0.0, p0}));
+        bunch_m->setTimeStep(dt);
+        const auto boris = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0, true);
+        references.setLaunchPlanes();
+        const auto zBefore = Kokkos::create_mirror_view_and_copy(
+                Kokkos::HostSpace(), bunch_m->getParticleContainer(0)->R.getView());
+        const std::vector<double> zs = [&] {
+            std::vector<double> z;
+            for (size_t i = 0; i < bunch_m->getParticleContainer(0)->getLocalNum(); ++i)
+                z.push_back(zBefore(i)(2));
+            return z;
+        }();
+
+        const std::array<double, 2> emittances{2e-6, 7e-6};
+        std::vector<std::optional<closed_orbit::Result>> results;
+        const std::string log = logOf([&] {
+            results = references.findClosedOrbits(
+                    schedule(dt, 1.0e6, 2000), {matched_beam::Request{emittances, 0.0}});
+        });
+        ASSERT_TRUE(results[0] && results[0]->match) << log;
+        EXPECT_NE(log.find("* MATCH of beam 0"), std::string::npos) << log;
+        const closed_orbit::Result& result = *results[0];
+        const double spread                = result.match->deltaSpread;
+        EXPECT_NEAR(spread, 1e-3, 2e-4);
+
+        const std::array<double, 2> nu{std::sqrt(1 - index), std::sqrt(index)};
+        const double dispersion = rho / (1 - index);
+        ASSERT_EQ(result.match->covariances.size(), result.rows.size());
+        for (const closed_orbit::Matrix4& sizes : result.match->covariances) {
+            for (size_t p = 0; p < 2; ++p) {
+                const double eps = emittances[p] / p0;
+                const double x2 =
+                        eps * rho / nu[p] + (p == 0 ? std::pow(dispersion * spread, 2) : 0.0);
+                const double a2 = eps * nu[p] / rho;
+                EXPECT_NEAR(sizes[2 * p][2 * p], x2, 1e-3 * x2);
+                EXPECT_NEAR(sizes[2 * p + 1][2 * p + 1], a2, 1e-3 * a2);
+                EXPECT_NEAR(sizes[2 * p][2 * p + 1], 0.0, 1e-3 * std::sqrt(x2 * a2));
+            }
+        }
+        expectMatchedParticles(result, -1.0 / rho, -1.0 / rho);
+
+        // z stays.
+        const auto R = Kokkos::create_mirror_view_and_copy(
+                Kokkos::HostSpace(), bunch_m->getParticleContainer(0)->R.getView());
+        for (size_t i = 0; i < zs.size(); ++i)
+            EXPECT_EQ(R(i)(2), zs[i]);
+    }
+
+    // The three particles of the fixture do not fix the sizes of a beam.
+    TEST_F(BunchReferenceTest, MatchNeedsSixParticles) {
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double rho          = placeWeakFocusingRing(0.3, 0.0);
+        const double dt = Physics::two_pi * rho / (reference.getBeta() * Physics::c) / 500;
+        startAtOrigin(Vector({0.0, 0.0, reference.getP() / reference.getM()}));
+        bunch_m->setTimeStep(dt);
+        const auto boris = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0, true);
+        references.setLaunchPlanes();
+        EXPECT_THROW(
+                references.findClosedOrbits(
+                        schedule(dt, 1.0e6, 2000), {matched_beam::Request{{1e-6, 1e-6}, 0.0}}),
+                OpalException);
+    }
+
+    // A ring of 6 equal cells: two 30 degree sector bends, 1 m drift, 0.2 m quadrupole, 1 m
+    // drift. All fields end abruptly, and the launch plane is the edge of the first bend. The
+    // matrices must be those of the hard-edged magnets at every time step.
     TEST_F(BunchReferenceTest, ClosedOrbitOfARingWithHardEdges) {
         const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
         const double rho = 2.0, angle = Physics::pi / 6, quadLength = 0.2, k = 2.84;
@@ -1805,6 +1978,7 @@ namespace {
         };
         for (int cell = 0; cell < 6; ++cell) {
             bend("B" + std::to_string(2 * cell));
+            bend("B" + std::to_string(2 * cell + 1));
             drift(1.0);
             auto quadrupole = std::make_shared<Multipole>("Q" + std::to_string(cell));
             quadrupole->getGeometry().setElementLength(quadLength);
@@ -1814,7 +1988,6 @@ namespace {
             mx = product(quadX, mx);
             my = product(quadY, my);
             drift(1.0);
-            bend("B" + std::to_string(2 * cell + 1));
         }
         ASSERT_NEAR(euclidean_norm(position), 0.0, 1e-12);
         placeInBeamline(elements);
@@ -1831,14 +2004,16 @@ namespace {
                 const auto integrator = scheme(name);
                 BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0, true);
                 references.setLaunchPlanes();
-                const auto results = references.findClosedOrbits(schedule(dt, 1.0e6, 5000));
+                addParticles(20);
+                const auto results = references.findClosedOrbits(
+                        schedule(dt, 1.0e6, 5000), {matched_beam::Request{{2e-6, 7e-6}, 0.0}});
                 ASSERT_TRUE(results[0]);
                 const closed_orbit::Result& result = *results[0];
 
-                // The error of the Boris step falls with the square of its length: 0.01 at 1500
-                // steps per turn in the largest entry (dispersion, 8.2 m). RK4 has less than 1e-4.
+                // The error of the Boris step falls with the square of its length: 0.011 at 1500
+                // steps per turn in the largest entry (dispersion, 12 m). RK4 has less than 1e-4.
                 const double perStep    = std::pow(1500.0 / steps, 2);
-                const double tolerance  = name == "RK4" ? 1e-4 : 0.011 * perStep;
+                const double tolerance  = name == "RK4" ? 1e-4 : 0.012 * perStep;
                 const double cosineNear = name == "RK4" ? 1e-5 : 1e-3 * perStep;
 
                 EXPECT_TRUE(result.newton.converged);
@@ -1870,6 +2045,35 @@ namespace {
                 EXPECT_NEAR(
                         std::cos(Physics::two_pi * result.optics.fullTunes[1]),
                         0.5 * (my[0][0] + my[1][1]), cosineNear);
+                // The matched beam, whose start values follow from the matrices of one turn:
+                // beta = M12 / sin mu, alpha = (M11 - M22) / (2 sin mu), D = (1 - M)^-1 d.
+                ASSERT_TRUE(result.match);
+                const double p0     = reference.getP() / reference.getM();
+                const double spread = result.match->deltaSpread;
+                const double det    = (1 - mx[0][0]) * (1 - mx[1][1]) - mx[0][1] * mx[1][0];
+                const std::array<double, 2> d0{
+                        ((1 - mx[1][1]) * mx[0][2] + mx[0][1] * mx[1][2]) / det,
+                        (mx[1][0] * mx[0][2] + (1 - mx[0][0]) * mx[1][2]) / det};
+                const auto sizeAt = [&](const Matrix<3>& turn, const Matrix<3>& r, double epsN) {
+                    const double cosine = 0.5 * (turn[0][0] + turn[1][1]);
+                    const double sine   = std::copysign(std::sqrt(1 - cosine * cosine), turn[0][1]);
+                    const double beta   = turn[0][1] / sine;
+                    const double alpha  = (turn[0][0] - turn[1][1]) / (2 * sine);
+                    return epsN / p0
+                           * (r[0][0] * r[0][0] * beta - 2 * r[0][0] * r[0][1] * alpha
+                              + r[0][1] * r[0][1] * (1 + alpha * alpha) / beta);
+                };
+                for (size_t row = 0; row < elements.size(); ++row) {
+                    const Matrix<3>&x = toEntranceX[row], &y = toEntranceY[row];
+                    const double dRow = x[0][0] * d0[0] + x[0][1] * d0[1] + x[0][2];
+                    const double x2   = sizeAt(mx, x, 2e-6) + std::pow(dRow * spread, 2);
+                    const double y2   = sizeAt(my, y, 7e-6);
+                    const auto& sizes = result.match->covariances[row];
+                    EXPECT_NEAR(sizes[0][0], x2, tolerance * x2) << row;
+                    EXPECT_NEAR(sizes[2][2], y2, tolerance * y2) << row;
+                }
+                // The launch plane is the edge of a bend: no field behind it.
+                expectMatchedParticles(result, 0.0, -1.0 / rho);
                 // The full tunes of this ring in TestDbaKvSpaceCharge.cpp of the master branch.
                 EXPECT_NEAR(result.optics.fullTunes[0], 0.77011, cosineNear);
                 EXPECT_NEAR(result.optics.fullTunes[1], 1.68954, cosineNear);

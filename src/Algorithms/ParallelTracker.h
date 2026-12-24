@@ -144,6 +144,8 @@ private:
     double sStart_m;             ///< Path-length start position for the track (m).
     double globalPhaseShift_m;   ///< The run starts this long before t = 0 (s).
     bool closedOrbit_m;          ///< TRACK CLOSEDORBIT.
+    /// Per container, what its BEAM MATCH asks for.
+    std::vector<std::optional<matched_beam::Request>> matches_m;
     std::string inputBasename_m;  ///< Base name of the closed orbit files.
     std::vector<opalx::run::EMFieldDumpDescription> emFieldDumps_m;  ///< DUMPEMFIELDS requests.
 

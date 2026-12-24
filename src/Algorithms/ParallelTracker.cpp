@@ -51,6 +51,7 @@ ParallelTracker::ParallelTracker(TrackingSetup setup)
       sStart_m(setup.sStart),
       globalPhaseShift_m(setup.globalPhaseShift),
       closedOrbit_m(setup.closedOrbit),
+      matches_m(std::move(setup.matches)),
       inputBasename_m(std::move(setup.inputBasename)),
       emFieldDumps_m(std::move(setup.emFieldDumps)),
       trackStartTimer_m(IpplTimings::getTimer("Track: start")),
@@ -132,7 +133,7 @@ void ParallelTracker::placeReferences() {
     references_m.setLaunchPlanes();
 
     if (closedOrbit_m) {
-        const auto orbits     = references_m.findClosedOrbits(stepSizes_m);
+        const auto orbits     = references_m.findClosedOrbits(stepSizes_m, matches_m);
         const size_t numBeams = orbits.size();
         for (size_t i = 0; i < numBeams; ++i) {
             if (!orbits[i]) continue;
