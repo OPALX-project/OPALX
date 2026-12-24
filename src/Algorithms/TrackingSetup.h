@@ -61,6 +61,12 @@ struct TrackingSetup {
     /// launch planes (BunchReference::setLaunchPlanes()).
     bool closedLine = false;
 
+    /// TRACK CLOSEDORBIT: before tracking, move each beam onto the closed orbit of its
+    /// reference and write its optics (BunchReference::findClosedOrbits()).
+    bool closedOrbit = false;
+    /// Base name of the output files, for <inputBasename>_closedorbit.sdds.
+    std::string inputBasename;
+
     /// Name of the integration scheme of the particle part of a step (makeNumericalIntegrator()).
     std::string timeIntegrator = "BORIS";
 

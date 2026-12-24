@@ -3,6 +3,7 @@ set (_SRCS
     BeamStop.cpp
     BunchReference.cpp
     CavityAutophaser.cpp
+    ClosedOrbitFinder.cpp
     GeneralElementMapping.cpp
     ParallelTracker.cpp
     PartData.cpp
@@ -19,6 +20,7 @@ set (HDRS
     BeamStop.h
     BunchReference.h
     CavityAutophaser.h
+    ClosedOrbitFinder.h
     GeneralElementMapping.h
     ParallelTracker.h
     PartData.h

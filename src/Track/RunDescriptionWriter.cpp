@@ -140,6 +140,7 @@ namespace opalx::run {
            << "t0 = " << number(t.t0) << "\n"
            << "timeIntegrator = " << t.timeIntegrator << "\n";
         if (t.ekinStop) os << "ekinStop = " << number(*t.ekinStop) << "\n";
+        if (t.closedOrbit) os << "closedOrbit = true\n";
 
         os << "\n[run]\n";
         writeObject(t.run, os);

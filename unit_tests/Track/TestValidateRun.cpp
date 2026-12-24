@@ -274,3 +274,27 @@ TEST(ValidateRun, EkinStopIsAnEnergyAboveZero) {
             errors[0],
             "Beam \"B1\" has both EKINSTOP (from TRACK) and UNTILMAXSTEPS; give only one of them.");
 }
+
+// TRACK CLOSEDORBIT needs a RING and refuses a beam that emits during tracking.
+TEST(ValidateRun, ClosedOrbitOnARingWithoutEmission) {
+    RunDescription run    = validRun();
+    run.track.closedOrbit = true;
+    run.line.closed       = true;
+    EXPECT_TRUE(validate(run).empty());
+
+    run.line.closed = false;
+    auto errors     = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(errors[0], "CLOSEDORBIT needs a RING; LINE \"L1\" is open.");
+
+    run.line.closed                 = true;
+    run.beams[0].sources[0].emitted = true;
+    errors                          = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(
+            errors[0],
+            "Beam \"B1\" emits particles during tracking (distribution \"DI\" has EMITTED = "
+            "TRUE); CLOSEDORBIT cannot move them onto the closed orbit.");
+    run.track.closedOrbit = false;
+    EXPECT_TRUE(validate(run).empty());
+}

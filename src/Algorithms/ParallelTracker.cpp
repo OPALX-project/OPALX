@@ -27,6 +27,7 @@
 
 #include "SpaceCharge/SpaceChargeSolver.h"
 
+#include "Structure/ClosedOrbitWriter.h"
 #include "Structure/DataSink.h"
 #include "Utilities/Timer.h"
 #include "Utilities/Util.h"
@@ -49,6 +50,8 @@ ParallelTracker::ParallelTracker(TrackingSetup setup)
       dtCurrentTrack_m(0.0),
       sStart_m(setup.sStart),
       globalPhaseShift_m(setup.globalPhaseShift),
+      closedOrbit_m(setup.closedOrbit),
+      inputBasename_m(std::move(setup.inputBasename)),
       emFieldDumps_m(std::move(setup.emFieldDumps)),
       trackStartTimer_m(IpplTimings::getTimer("Track: start")),
       stepTimeStepTimer_m(IpplTimings::getTimer("Step: time step")),
@@ -125,12 +128,24 @@ void ParallelTracker::placeReferences() {
     if (references_m.findStartPositions(sStart_m, stepSizes_m, selectTimeStep)) changeDT();
     stepSizes_m.advanceToPos(sStart_m);
 
-    // Decay daughter containers use their root's reference particle, frame and path length.
-    // Copy them after the start search.
-    references_m.copyFollowers();
-
     // On a RING each reference counts its turns through the plane it starts on.
     references_m.setLaunchPlanes();
+
+    if (closedOrbit_m) {
+        const auto orbits     = references_m.findClosedOrbits(stepSizes_m);
+        const size_t numBeams = orbits.size();
+        for (size_t i = 0; i < numBeams; ++i) {
+            if (!orbits[i]) continue;
+            ClosedOrbitWriter(
+                    DataSink::diagnosticStemForContainer(inputBasename_m, numBeams, i)
+                    + "_closedorbit.sdds")
+                    .write(*orbits[i]);
+        }
+    }
+
+    // Decay daughter containers use their root's reference particle, frame and path length.
+    // Copy them after the start search and the closed orbit search.
+    references_m.copyFollowers();
 }
 
 void ParallelTracker::printTrackStart(double time) {

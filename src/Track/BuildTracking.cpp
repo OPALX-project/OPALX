@@ -735,6 +735,8 @@ namespace opalx::run {
         setup.timeIntegrator       = track.timeIntegrator;
         setup.beamStops            = makeBeamStops(description.beams, track);
         setup.closedLine           = description.line.closed;
+        setup.closedOrbit          = track.closedOrbit;
+        setup.inputBasename        = context.inputBasename;
 
         // 10. The beamline: initialise, place and check the elements and build the element
         //     grid. The tracker steps with a positive time step, and elements read it in

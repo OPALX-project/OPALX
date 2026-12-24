@@ -178,6 +178,63 @@ namespace {
         std::vector<std::string>* order = nullptr;
     };
 
+    /**
+     * A weak focusing field around the vertical line through lab point centre: B_y = B0 (r/rho)^-n,
+     * with r the distance from that line, and the radial field y dB_y/dr, which makes the field
+     * free of curl to first order in y. Its tunes are sqrt(1 - n) in x and sqrt(n) in y.
+     */
+    class WeakFocusingField final : public FramelessElement {
+    public:
+        WeakFocusingField(const Vector& centre, double field, double radius, double index)
+            : FramelessElement("WEAKFOCUSING"),
+              centre_m(centre),
+              field_m(field),
+              radius_m(radius),
+              index_m(index) {
+            getGeometry().setElementLength(2.0);
+            setReach(1.0);
+            setCSTrafoGlobal2Local(CoordinateSystemTrafo(Vector({0.0, 0.0, -1.0}), Quaternion()));
+            fixPosition();
+        }
+        void initialise(PartBunch_t*) override {}
+        void getFieldExtent(double& zBegin, double& zEnd) const override {
+            zBegin = 0.0;
+            zEnd   = 2.0;
+        }
+        void applyOnHost(const Vector& local, double, Vector&, Vector& magnetic) override {
+            const Vector r      = local + Vector({0.0, 0.0, -1.0}) - centre_m;
+            const double radial = std::hypot(r(0), r(2));
+            const double by     = field_m * std::pow(radial / radius_m, -index_m);
+            const double br     = -index_m * by * r(1) / radial;
+            magnetic(0) += br * r(0) / radial;
+            magnetic(1) += by;
+            magnetic(2) += br * r(2) / radial;
+        }
+        ElementType getType() const override { return ElementType::ANY; }
+
+    private:
+        Vector centre_m;
+        double field_m, radius_m, index_m;
+    };
+
+    /// An element without field, 1 cm long, whose entrance plane is the plane z = 0 of
+    /// @p placement.
+    class PlaneMarker final : public FramelessElement {
+    public:
+        PlaneMarker(const std::string& name, const CoordinateSystemTrafo& placement)
+            : FramelessElement(name) {
+            getGeometry().setElementLength(0.01);
+            setCSTrafoGlobal2Local(placement);
+            fixPosition();
+        }
+        void initialise(PartBunch_t*) override {}
+        void getFieldExtent(double& zBegin, double& zEnd) const override {
+            zBegin = 0.0;
+            zEnd   = 0.01;
+        }
+        ElementType getType() const override { return ElementType::ANY; }
+    };
+
     /// A space-charge algorithm without self field; the references see none anyway.
     class NoSelfField final : public opalx::spacecharge::SpaceChargeAlgorithm {
     public:
@@ -1558,5 +1615,144 @@ namespace {
         EXPECT_GT(bunch_m->getParticleContainer(0)->getRefPartR()(2), 0.4);
         EXPECT_EQ(cavity->getPhasem(), phase + 0.5);
         ippl::Comm->barrier();
+    }
+
+    // A weak focusing ring of field index 0.3 whose closed orbit is 2 mm outside the start of
+    // the reference, with the entrance planes of four markers on it, one on the launch plane.
+    TEST_F(BunchReferenceTest, ClosedOrbitOfAWeakFocusingRing) {
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double field = 1.0, index = 0.3, offset = 2e-3;
+        const double rho = reference.getP() / (Physics::c * reference.getQ() * field);
+        const Vector centre({-rho + offset, 0.0, 0.0});
+        std::vector<std::shared_ptr<ElementBase>> elements{
+                std::make_shared<WeakFocusingField>(centre, field, rho, index)};
+        for (const int degrees : {0, 90, 180, 270}) {
+            const double theta = degrees * Physics::pi / 180;
+            const Vector tangent({-std::sin(theta), 0.0, std::cos(theta)});
+            elements.push_back(
+                    std::make_shared<PlaneMarker>(
+                            "P" + std::to_string(degrees),
+                            CoordinateSystemTrafo(
+                                    centre + rho * Vector({std::cos(theta), 0.0, std::sin(theta)}),
+                                    getQuaternion(tangent, Vector({0.0, 0.0, 1.0})))));
+        }
+        placeInBeamline(elements);
+
+        const double nuX = std::sqrt(1 - index), nuY = std::sqrt(index);
+        const double beta   = reference.getBeta();
+        const double period = Physics::two_pi * rho / (beta * Physics::c);
+        const double dt     = period / 1000;
+        for (const std::string name : {"BORIS", "RK4"}) {
+            SCOPED_TRACE(name);
+            SetUp();
+            auto pc = bunch_m->getParticleContainer(0);
+            startAtOrigin(Vector({0.0, 0.0, reference.getP() / reference.getM()}));
+            bunch_m->setTimeStep(dt);
+            const auto integrator = scheme(name);
+            BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0, true);
+            references.setLaunchPlanes();
+            const Vector particleBefore =
+                    pc->getToLabTrafo().transformTo(Vector({1e-3, -2e-3, 0.01}));
+
+            std::vector<std::optional<closed_orbit::Result>> results;
+            const std::string log = logOf([&] {
+                results = references.findClosedOrbits(schedule(dt, 1.0e6, 2000));
+            });
+            ASSERT_EQ(results.size(), 3u);
+            ASSERT_TRUE(results[0]) << log;
+            const closed_orbit::Result& result = *results[0];
+            EXPECT_NE(log.find("* Closed orbit of beam 0"), std::string::npos) << log;
+
+            // The closed orbit and the moved beam.
+            EXPECT_NEAR(result.newton.orbit[0], offset, 1e-5);
+            EXPECT_NEAR(result.newton.orbit[1], 0.0, 1e-5);
+            EXPECT_NEAR(result.newton.orbit[2], 0.0, 1e-12);
+            EXPECT_NEAR(result.newton.orbit[3], 0.0, 1e-12);
+            EXPECT_LT(result.newton.residual, closed_orbit::tolerance);
+            expectNear(pc->getRefPartR(), Vector({result.newton.orbit[0], 0.0, 0.0}), 1e-15);
+            const Vector particleAfter =
+                    pc->getToLabTrafo().transformTo(Vector({1e-3, -2e-3, 0.01}));
+            EXPECT_NEAR(particleAfter(0) - particleBefore(0), result.newton.orbit[0], 1e-7);
+            EXPECT_NEAR(particleAfter(1), particleBefore(1), 1e-15);
+            // The reference starts on its launch plane: the first step counts no turn.
+            EXPECT_EQ(references.stepToLaunchPlane(dt, 1), dt);
+            bunch_m->setT(dt);
+            references.advance();
+            EXPECT_EQ(pc->getTurns(), 0u);
+            bunch_m->setT(0.0);
+            EXPECT_NEAR(result.circumference, Physics::two_pi * rho, 1e-4);
+            EXPECT_NEAR(result.turnTime, period, 1e-4 * period);
+
+            // Optics: beta = rho/nu, D = rho/(1 - n), alpha_p = 1/(1 - n).
+            const closed_orbit::Optics& optics = result.optics;
+            EXPECT_TRUE(optics.stable);
+            EXPECT_FALSE(optics.coupled);
+            EXPECT_NEAR(optics.tunes[0], nuX, 1e-4);
+            EXPECT_NEAR(optics.tunes[1], nuY, 1e-4);
+            EXPECT_NEAR(optics.fullTunes[0], nuX, 1e-4);
+            EXPECT_NEAR(optics.fullTunes[1], nuY, 1e-4);
+            EXPECT_NEAR(optics.planes[0].beta[0], rho / nuX, 1e-3);
+            EXPECT_NEAR(optics.planes[0].beta[1], rho / nuY, 1e-3);
+            EXPECT_NEAR(optics.planes[0].alpha[0], 0.0, 1e-3);
+            EXPECT_NEAR(optics.planes[0].dispersion[0], rho / (1 - index), 1e-3);
+            EXPECT_NEAR(optics.momentumCompaction, 1 / (1 - index), 1e-3);
+
+            // The launch plane, the markers at 90, 180 and 270 degrees, the launch plane; the
+            // marker on the launch plane has no row of its own.
+            ASSERT_EQ(result.rows.size(), 5u);
+            const std::vector<std::string> names{"LAUNCH", "P90", "P180", "P270", "LAUNCH"};
+            for (size_t k = 0; k < 5; ++k) {
+                SCOPED_TRACE(k);
+                const closed_orbit::PlaneRow& row = result.rows[k];
+                EXPECT_EQ(row.name, names[k]);
+                const double theta = k * Physics::pi / 2;
+                EXPECT_NEAR(row.pathLength, rho * theta, 1e-4);
+                EXPECT_NEAR(optics.planes[k].phase[0], nuX * theta, 1e-3);
+                EXPECT_NEAR(optics.planes[k].phase[1], nuY * theta, 1e-3);
+                if (k == 0 || k == 4) continue;
+                for (size_t i = 0; i < 4; ++i)
+                    EXPECT_NEAR(row.orbit[i], 0.0, 1e-5) << i;
+                // The matrix of a weak focusing sector of angle theta.
+                const double cx = std::cos(nuX * theta), sx = std::sin(nuX * theta);
+                const double cy = std::cos(nuY * theta), sy = std::sin(nuY * theta);
+                const closed_orbit::Matrix6& r = row.matrix;
+                EXPECT_NEAR(r[0][0], cx, 1e-3);
+                EXPECT_NEAR(r[0][1], rho / nuX * sx, 1e-3);
+                EXPECT_NEAR(r[1][0], -nuX / rho * sx, 1e-3);
+                EXPECT_NEAR(r[2][2], cy, 1e-3);
+                EXPECT_NEAR(r[2][3], rho / nuY * sy, 1e-3);
+                EXPECT_NEAR(r[0][5], rho / (nuX * nuX) * (1 - cx), 1e-3);
+                EXPECT_NEAR(r[1][5], sx / nuX, 1e-3);
+                EXPECT_NEAR(r[0][2], 0.0, 1e-9);
+                EXPECT_NEAR(r[5][5], 1.0, 1e-9);
+            }
+        }
+    }
+
+    TEST_F(BunchReferenceTest, ClosedOrbitSearchNeedsARing) {
+        const double dt = startCircularOrbits() / 500;
+        bunch_m->setTimeStep(dt);
+        const auto boris = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0, false);
+        references.setLaunchPlanes();
+        EXPECT_THROW(references.findClosedOrbits(schedule(dt, 1.0e6, 2000)), OpalException);
+    }
+
+    // A particle that does not come back within the step limit has no closed orbit.
+    TEST_F(BunchReferenceTest, ClosedOrbitSearchStopsIfTheReferenceDoesNotReturn) {
+        const double dt = startCircularOrbits() / 500;
+        bunch_m->setTimeStep(dt);
+        const auto boris = scheme("BORIS");
+        BunchReference references(*bunch_m, beamline_m, *boris, {}, 0, true);
+        references.setLaunchPlanes();
+        try {
+            references.findClosedOrbits(schedule(dt, 1.0e6, 400));
+            FAIL() << "no exception";
+        } catch (const OpalException& error) {
+            EXPECT_NE(
+                    error.what().find("does not return to its launch plane in 400 steps"),
+                    std::string::npos)
+                    << error.what();
+        }
     }
 }  // namespace

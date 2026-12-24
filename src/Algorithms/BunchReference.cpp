@@ -25,7 +25,10 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iomanip>
+#include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -75,6 +78,268 @@ struct BunchReference::ReferencePass {
     /// Names of the elements the reference has passed in forward steps.
     std::set<std::string> visited = {};
 };
+
+namespace closed_orbit {
+    /// Where a particle of the closed orbit search passed the entrance plane of an element.
+    struct EntrancePass {
+        /// The element.
+        std::shared_ptr<ElementBase> element;
+        /// How often the particle passed this element's plane in the turn so far, this pass
+        /// included.
+        unsigned pass;
+        /// Position (m) and momentum (beta gamma) on the plane, in the frame of the element.
+        track_reference::State state;
+        /// Time since the start of the turn (s).
+        double time;
+        /// Path length since the start of the turn (m).
+        double pathLength;
+    };
+
+    /// @brief One turn of a particle in the closed orbit search (BunchReference::trackOneTurn()).
+    struct ParticleTurn {
+        /// Why the particle did not complete the turn; empty if it did.
+        std::string failure;
+        /// Lab position and momentum on the launch plane at the end of the turn.
+        track_reference::State end;
+        /// Time of the turn (s).
+        double time = 0.0;
+        /// Path length of the turn (m).
+        double pathLength = 0.0;
+        /// The entrance planes the particle passed, in order; only if they were recorded.
+        std::vector<EntrancePass> passes;
+    };
+}  // namespace closed_orbit
+
+namespace {
+    using closed_orbit::Vector4;
+    using closed_orbit::Vector6;
+
+    /// A launch plane with its axes: x along the x axis of the LINE with its part along the
+    /// normal removed, y the normal crossed with x.
+    struct LaunchFrame {
+        Vector_t<double, 3> origin, xAxis, yAxis, normal;
+        /// The reference momentum p0 (beta gamma).
+        double momentum;
+
+        LaunchFrame(
+                const track_reference::LaunchPlane& plane, const Vector_t<double, 3>& lineX,
+                const double p0)
+            : origin(plane.origin), normal(plane.normal), momentum(p0) {
+            xAxis             = lineX - dot(lineX, normal) * normal;
+            const double norm = euclidean_norm(xAxis);
+            if (!(norm > 1e-6)) {
+                throw OpalException(
+                        "BunchReference::findClosedOrbits",
+                        "The reference moves along the x axis of the LINE, so its launch plane "
+                        "has no x axis.");
+            }
+            xAxis /= norm;
+            yAxis = cross(normal, xAxis);
+        }
+
+        /// The particle at @p u with delta = dp/p0 = @p delta; empty if a^2 + b^2 is not below
+        /// (1 + delta)^2.
+        std::optional<track_reference::State> state(const Vector4& u, const double delta) const {
+            const double along2 = (1.0 + delta) * (1.0 + delta) - u[1] * u[1] - u[3] * u[3];
+            if (!(along2 > 0.0)) return std::nullopt;
+            return track_reference::State{
+                    origin + u[0] * xAxis + u[2] * yAxis,
+                    momentum * (u[1] * xAxis + u[3] * yAxis + std::sqrt(along2) * normal)};
+        }
+
+        /// x, a, y, b, t, delta of @p state at time @p time (s).
+        Vector6 coordinates(const track_reference::State& state, const double time) const {
+            const Vector_t<double, 3> offset = state.position - origin;
+            return {dot(offset, xAxis),
+                    dot(state.momentum, xAxis) / momentum,
+                    dot(offset, yAxis),
+                    dot(state.momentum, yAxis) / momentum,
+                    time,
+                    euclidean_norm(state.momentum) / momentum - 1.0};
+        }
+    };
+
+    /// x, a, y, b, t, delta of @p state, given in the frame of an element, at time @p time (s);
+    /// @p momentum is p0 (beta gamma).
+    Vector6 elementCoordinates(
+            const track_reference::State& state, const double time, const double momentum) {
+        return {state.position(0),
+                state.momentum(0) / momentum,
+                state.position(1),
+                state.momentum(1) / momentum,
+                time,
+                euclidean_norm(state.momentum) / momentum - 1.0};
+    }
+
+    /// Log the closed orbit of container @p container.
+    void logClosedOrbit(const size_t container, const closed_orbit::Result& result) {
+        const closed_orbit::Vector4& u     = result.newton.orbit;
+        const closed_orbit::Optics& optics = result.optics;
+        std::ostringstream out;
+        out.precision(10);
+        out << "* Closed orbit of beam " << container << " on its launch plane: x = " << u[0]
+            << " m, px/p0 = " << u[1] << ", y = " << u[2] << " m, py/p0 = " << u[3] << "; "
+            << result.newton.iterations << " Newton iterations, T(u) - u at most "
+            << result.newton.residual
+            << (result.newton.converged
+                        ? ""
+                        : " (not 1e-10: no Newton step reduces it; the one-turn map jumps where "
+                          "a step crosses a hard element edge)")
+            << ".\n"
+            << "* One turn: " << result.turnTime << " s, " << result.circumference << " m, "
+            << result.rows.size() - 2 << " entrance planes, relative momentum change "
+            << result.momentumChange << ".\n"
+            << "* One-turn matrix (x, px/p0, y, py/p0, t, delta):\n";
+        for (const auto& row : result.rows.back().matrix) {
+            out << "*  ";
+            for (const double entry : row)
+                out << " " << std::setw(18) << entry;
+            out << "\n";
+        }
+        out << "* Tunes: x " << optics.tunes[0] << " (full " << optics.fullTunes[0] << "), y "
+            << optics.tunes[1] << " (full " << optics.fullTunes[1] << "); "
+            << (optics.stable ? "stable" : "unstable") << ", "
+            << (optics.coupled ? "coupled" : "uncoupled") << ". Slip factor " << optics.slipFactor
+            << ", momentum compaction " << optics.momentumCompaction << ".";
+        *gmsg << level1 << out.str() << endl;
+    }
+
+    /// Speed (m/s) of a particle with momentum @p p (beta gamma).
+    double speed(const Vector_t<double, 3>& p) {
+        return Physics::c * euclidean_norm(p) / Util::getGamma(p);
+    }
+
+    /**
+     * @brief The starts (u, delta) of the 11 particles whose turn gives the transfer matrices:
+     *        the closed orbit @p orbit (0), then +h and -h in x, a, y and b (1 + 2j and 2 + 2j),
+     *        then +h and -h in delta (9 and 10), with h = closed_orbit::differenceStep.
+     */
+    std::vector<std::pair<Vector4, double>> matrixStarts(const Vector4& orbit) {
+        const double h = closed_orbit::differenceStep;
+        std::vector<std::pair<Vector4, double>> starts{{orbit, 0.0}};
+        for (size_t j = 0; j < 4; ++j) {
+            for (const double sign : {1.0, -1.0}) {
+                Vector4 u = orbit;
+                u[j] += sign * h;
+                starts.emplace_back(u, 0.0);
+            }
+        }
+        starts.emplace_back(orbit, h);
+        starts.emplace_back(orbit, -h);
+        return starts;
+    }
+
+    /**
+     * @brief The transfer matrix to one plane from the coordinates @p z of the particles of
+     *        matrixStarts() there, by central differences. A later start only shifts the times,
+     *        because the fields are static, so the t column is the unit vector.
+     */
+    closed_orbit::Matrix6 transferMatrix(const std::vector<Vector6>& z) {
+        const double h = closed_orbit::differenceStep;
+        closed_orbit::Matrix6 r{};
+        for (size_t i = 0; i < 6; ++i) {
+            for (size_t j = 0; j < 4; ++j)
+                r[i][j] = (z[1 + 2 * j][i] - z[2 + 2 * j][i]) / (2.0 * h);
+            r[i][4] = i == 4 ? 1.0 : 0.0;
+            r[i][5] = (z[9][i] - z[10][i]) / (2.0 * h);
+        }
+        return r;
+    }
+
+    /**
+     * @brief One row per plane the closed orbit passes in @p turns: the launch plane with the
+     *        unit matrix, each entrance plane the closed orbit (turns[0]) passes, and the launch
+     *        plane after one turn.
+     *
+     * The passes of the other particles are matched to those of the closed orbit by element and
+     * pass number.
+     * @param turns The turns of the particles of matrixStarts(), with their passes recorded.
+     * @param orbit The closed orbit on the launch plane, for the first row.
+     * @param beam "beam <index>", for the error message.
+     * @throws OpalException If a particle passes an entrance plane that the closed orbit does
+     *         not pass, or the other way round.
+     */
+    std::vector<closed_orbit::PlaneRow> transferMatrixRows(
+            const std::vector<closed_orbit::ParticleTurn>& turns, const LaunchFrame& frame,
+            const Vector4& orbit, const std::string& beam) {
+        const auto mismatch = [&](const closed_orbit::EntrancePass& pass,
+                                  const bool byClosedOrbit) {
+            return OpalException(
+                    "BunchReference::findClosedOrbits",
+                    "Pass " + std::to_string(pass.pass) + " through the entrance of "
+                            + pass.element->getName() + " is made by "
+                            + (byClosedOrbit ? "the closed orbit of " + beam
+                                                       + " but not by a particle 1e-6 off it"
+                                             : "a particle 1e-6 off the closed orbit of " + beam
+                                                       + " but not by it")
+                            + ". An edge of the element is too close to the orbit.");
+        };
+
+        // The passes of each particle by element and pass number.
+        using PassKey = std::pair<const ElementBase*, unsigned>;
+        std::vector<std::map<PassKey, const closed_orbit::EntrancePass*>> passes(turns.size());
+        for (size_t k = 0; k < turns.size(); ++k) {
+            for (const closed_orbit::EntrancePass& pass : turns[k].passes) {
+                passes[k][{pass.element.get(), pass.pass}] = &pass;
+                if (k > 0 && !passes[0].contains({pass.element.get(), pass.pass})) {
+                    throw mismatch(pass, false);
+                }
+            }
+        }
+
+        // A row from the coordinates of the 11 particles on one plane.
+        const auto row = [](const std::string& name, const double pathLength, const double time,
+                            const std::vector<Vector6>& z) {
+            return closed_orbit::PlaneRow{
+                    name,
+                    pathLength,
+                    time,
+                    {z[0][0], z[0][1], z[0][2], z[0][3]},
+                    transferMatrix(z)};
+        };
+
+        std::vector<closed_orbit::PlaneRow> rows;
+        closed_orbit::PlaneRow launch{"LAUNCH", 0.0, 0.0, orbit, {}};
+        for (size_t i = 0; i < 6; ++i)
+            launch.matrix[i][i] = 1.0;
+        rows.push_back(launch);
+        for (const closed_orbit::EntrancePass& pass : turns[0].passes) {
+            std::vector<Vector6> z;
+            for (const auto& byKey : passes) {
+                const auto found = byKey.find({pass.element.get(), pass.pass});
+                if (found == byKey.end()) throw mismatch(pass, true);
+                z.push_back(elementCoordinates(
+                        found->second->state, found->second->time, frame.momentum));
+            }
+            rows.push_back(row(pass.element->getName(), pass.pathLength, pass.time, z));
+        }
+        std::vector<Vector6> z;
+        for (const closed_orbit::ParticleTurn& turn : turns)
+            z.push_back(frame.coordinates(turn.end, turn.time));
+        rows.push_back(row("LAUNCH", turns[0].pathLength, turns[0].time, z));
+        return rows;
+    }
+
+    /**
+     * @brief Move the particles of @p pc rigidly with its reference onto the closed orbit
+     *        @p closed on @p plane: r -> r* + Q (r - r0), with Q the smallest rotation from the
+     *        plane normal to the closed orbit momentum. Only the reference-to-lab transform of
+     *        @p pc changes, not the particle data; the reference takes the closed orbit position
+     *        and momentum.
+     */
+    void moveOntoClosedOrbit(
+            ParticleContainer_t& pc, const track_reference::LaunchPlane& plane,
+            const track_reference::State& closed) {
+        const CoordinateSystemTrafo move =
+                CoordinateSystemTrafo(Vector_t<double, 3>(0.0) - closed.position, Quaternion())
+                * CoordinateSystemTrafo(
+                        Vector_t<double, 3>(0.0), getQuaternion(plane.normal, closed.momentum))
+                * CoordinateSystemTrafo(plane.origin, Quaternion());
+        pc.setToLabTrafo(move * pc.getToLabTrafo());
+        pc.setRefPartR(closed.position);
+        pc.setRefPartP(closed.momentum);
+    }
+}  // namespace
 
 track_reference::FieldEvaluator track_reference::beamlineFields(OpalBeamline& beamline) {
     return [&beamline](
@@ -279,6 +544,248 @@ void BunchReference::setLaunchPlanes() {
     }
 }
 
+std::vector<std::optional<closed_orbit::Result>> BunchReference::findClosedOrbits(
+        const StepSizeConfig& stepSizes) {
+    if (!closedLine_m) {
+        throw OpalException(
+                "BunchReference::findClosedOrbits", "The closed orbit search needs a RING.");
+    }
+    const double dt = bunch_m.getdT();
+    if (!(std::isfinite(dt) && dt > 0.0)) {
+        throw OpalException(
+                "BunchReference::findClosedOrbits", "The closed orbit search needs a positive DT.");
+    }
+    std::vector<std::optional<closed_orbit::Result>> results(bunch_m.getNumParticleContainers());
+    for (size_t ci = 0; ci < results.size(); ++ci) {
+        if (!bunch_m.getParticleContainer(ci) || bunch_m.isFollower(ci)
+            || ci >= launchPlanes_m.size() || !launchPlanes_m[ci]) {
+            continue;
+        }
+        results[ci] = findClosedOrbit(
+                ci, *launchPlanes_m[ci], dt, stepSizes.getNumStepsFinestResolution());
+        // The same plane through the closed orbit point, so the reference starts on it exactly
+        // and its first step does not count as a turn.
+        const Vector_t<double, 3> normal = launchPlanes_m[ci]->normal;
+        launchPlanes_m[ci].emplace(bunch_m.getParticleContainer(ci)->getRefPartR(), normal);
+    }
+    return results;
+}
+
+closed_orbit::Result BunchReference::findClosedOrbit(
+        const size_t container, const track_reference::LaunchPlane& plane, const double dt,
+        const unsigned long long stepLimit) {
+    const std::string where = "BunchReference::findClosedOrbits";
+    const std::string beam  = "beam " + std::to_string(container);
+
+    // 1. The beam, its reference particle and the axes of its launch plane. The x axis of the
+    //    plane is the x axis of the LINE with its part along the plane normal removed.
+    ParticleContainer_t& pc         = *bunch_m.getParticleContainer(container);
+    const PartData& particle        = pc.requireReference(where);
+    const double startTime          = bunch_m.getT();
+    const double p0                 = euclidean_norm(pc.getRefPartP());
+    const Vector_t<double, 3> lineX = beamline_m.getCSTrafoLab2Local().inverted().rotateTo(
+            Vector_t<double, 3>({1.0, 0.0, 0.0}));
+    const LaunchFrame frame(plane, lineX, p0);
+
+    // 2. One turn of a particle that starts on the launch plane at u = (x, a, y, b) with
+    //    delta = dp/p0. With record set, it records the entrance planes it passes.
+    const auto turnOf = [&](const Vector4& u, const double delta, const bool record) {
+        const std::optional<track_reference::State> start = frame.state(u, delta);
+        if (!start) {
+            closed_orbit::ParticleTurn failed;
+            failed.failure = "has a transverse momentum above its momentum";
+            return failed;
+        }
+        return trackOneTurn(particle, plane, *start, startTime, dt, stepLimit, record);
+    };
+
+    // 3. The reference itself (u = 0) must complete one turn; Newton starts from it.
+    const closed_orbit::ParticleTurn reference = turnOf({0.0, 0.0, 0.0, 0.0}, 0.0, false);
+    if (!reference.failure.empty()) {
+        throw OpalException(
+                where, "The reference particle of " + beam + " " + reference.failure
+                               + ", so it has no closed orbit.");
+    }
+
+    // 4. The closed orbit u* with T(u*) = u*, by Newton's method on the one-turn map T, which
+    //    gives u -> the (x, a, y, b) of the particle after one turn.
+    closed_orbit::Result result;
+    result.momentum = p0;
+    try {
+        result.newton = closed_orbit::findFixedPoint(
+                [&](const Vector4& u) -> std::optional<Vector4> {
+                    const closed_orbit::ParticleTurn turn = turnOf(u, 0.0, false);
+                    if (!turn.failure.empty()) return std::nullopt;
+                    const Vector6 z = frame.coordinates(turn.end, turn.time);
+                    return Vector4{z[0], z[1], z[2], z[3]};
+                },
+                {0.0, 0.0, 0.0, 0.0});
+    } catch (const OpalException& error) {
+        throw OpalException(where, "Closed orbit of " + beam + ": " + error.what());
+    }
+
+    // 5. One more turn of the closed orbit and of 10 particles 1e-6 off it in x, a, y, b and
+    //    delta (matrixStarts()). Each records where it passes the entrance plane of an element.
+    std::vector<closed_orbit::ParticleTurn> turns;
+    for (const auto& [u, delta] : matrixStarts(result.newton.orbit)) {
+        turns.push_back(turnOf(u, delta, true));
+        if (!turns.back().failure.empty()) {
+            throw OpalException(
+                    where, "A particle 1e-6 off the closed orbit of " + beam + " "
+                                   + turns.back().failure + ".");
+        }
+    }
+
+    // 6. The transfer matrix from the launch plane to each plane, from the differences between
+    //    these 11 particles there; the turn of the closed orbit gives the turn time, path length
+    //    and momentum change.
+    result.rows           = transferMatrixRows(turns, frame, result.newton.orbit, beam);
+    result.turnTime       = turns[0].time;
+    result.circumference  = turns[0].pathLength;
+    result.momentumChange = frame.coordinates(turns[0].end, turns[0].time)[5];
+
+    // 7. Tunes, beta, alpha, phase advance, dispersion and slip factor from the matrices.
+    std::vector<closed_orbit::Matrix6> matrices;
+    for (const closed_orbit::PlaneRow& row : result.rows)
+        matrices.push_back(row.matrix);
+    result.optics =
+            closed_orbit::computeOptics(matrices, result.turnTime, std::sqrt(1.0 + p0 * p0));
+
+    // 8. Move the beam with its reference onto the closed orbit, and log the result.
+    moveOntoClosedOrbit(pc, plane, *frame.state(result.newton.orbit, 0.0));
+    logClosedOrbit(container, result);
+    return result;
+}
+
+closed_orbit::ParticleTurn BunchReference::trackOneTurn(
+        const PartData& particle, const track_reference::LaunchPlane& plane,
+        const track_reference::State& start, const double startTime, const double dt,
+        const unsigned long long stepLimit, const bool recordPasses) const {
+    // 1. The step of the turn: the reference step of the scheme with every field taken at the
+    //    start time. The elements with planes are not called. The end time handed to the step
+    //    only has to be finite: the fields do not read it.
+    const track_reference::FieldEvaluator frozen =
+            [this, startTime](
+                    const Vector_t<double, 3>& r, const Vector_t<double, 3>&, double,
+                    Vector_t<double, 3>& electric, Vector_t<double, 3>& magnetic) {
+                return beamline_m.applyOnHost(r, startTime, electric, magnetic);
+            };
+    const auto step = [&](const track_reference::State& from, const double h) {
+        return scheme_m.advanceReference(
+                from, h, startTime + h, particle.getM(), particle.getQ(), frozen);
+    };
+    // A plane within this distance (m) of the start or the end of the turn is the launch plane.
+    constexpr double launchPlaneMargin = 1e-9;
+
+    // 2. Step until the particle passes the launch plane forward again.
+    closed_orbit::ParticleTurn turn;
+    std::map<const ElementBase*, unsigned> passCounts;
+    track_reference::State state = start;
+    for (unsigned long long n = 0; n < stepLimit; ++n) {
+        // 2a. A full step of dt. The particle starts on the launch plane, so a pass in the
+        //     first step does not count.
+        track_reference::State next = step(state, dt);
+        double h                    = dt;
+        const bool returned =
+                n > 0 && plane.passedForward(state.position, next.position, next.momentum);
+
+        // 2b. Back at the launch plane: shorten the step so that it ends on the plane.
+        if (returned) {
+            h = closed_orbit::findPlaneCrossing(
+                    [&](const double trial) {
+                        return plane.distance(step(state, trial).position);
+                    },
+                    dt, plane.distance(state.position), plane.distance(next.position),
+                    landingTolerance);
+            next = step(state, h);
+        }
+
+        // 2c. A particle that hits an element does not complete the turn.
+        if (next.hitMaterial) {
+            std::ostringstream failure;
+            failure << "hits an element at " << next.position << " m";
+            turn.failure = failure.str();
+            return turn;
+        }
+
+        // 2d. Record the entrance planes the step passes.
+        if (recordPasses) {
+            // The elements whose box touches the step and whose entrance plane z = 0 the step
+            // passes forward: z < 0 before, z >= 0 after, momentum along +z after. A plane at
+            // the start or the end of the turn is the launch plane itself and is left out.
+            const auto [lower, upper] =
+                    BoundingBox::getBoundingBox({state.position, next.position}).getCorners();
+            std::vector<std::shared_ptr<ElementBase>> passed;
+            for (const auto& element :
+                 beamline_m.getElementMapping().query(lower, upper, CoordinateSystemTrafo())) {
+                const CoordinateSystemTrafo toElement =
+                        OpalBeamline::getCSTrafoLab2Element(element);
+                const double zBefore = toElement.transformTo(state.position)(2);
+                const double zAfter  = toElement.transformTo(next.position)(2);
+                if (!(zBefore < 0.0 && zAfter >= 0.0
+                      && toElement.rotateTo(next.momentum)(2) > 0.0)) {
+                    continue;
+                }
+                if ((n == 0 && -zBefore < launchPlaneMargin)
+                    || (returned && zAfter < launchPlaneMargin)) {
+                    continue;
+                }
+                passed.push_back(element);
+            }
+
+            // In the order the step passes them: land a trial step on each plane and record
+            // the state there in the frame of the element, with the time and path length.
+            OpalBeamline::sortByPassing(passed, state.position, next.position - state.position);
+            for (const auto& element : passed) {
+                const CoordinateSystemTrafo toElement =
+                        OpalBeamline::getCSTrafoLab2Element(element);
+                const auto z = [&](const Vector_t<double, 3>& r) {
+                    return toElement.transformTo(r)(2);
+                };
+                const double hPass = closed_orbit::findPlaneCrossing(
+                        [&](const double trial) {
+                            return z(step(state, trial).position);
+                        },
+                        h, z(state.position), z(next.position), landingTolerance);
+                const track_reference::State at = step(state, hPass);
+                turn.passes.push_back(
+                        {element,
+                         ++passCounts[element.get()],
+                         {toElement.transformTo(at.position), toElement.rotateTo(at.momentum)},
+                         turn.time + hPass,
+                         turn.pathLength
+                                 + 0.5 * hPass * (speed(state.momentum) + speed(at.momentum))});
+            }
+        }
+
+        // 2e. Take the step: path length from the speeds at both ends, and time.
+        turn.pathLength += 0.5 * h * (speed(state.momentum) + speed(next.momentum));
+        turn.time += h;
+        state = next;
+
+        // 2f. The turn ends on the launch plane. The momentum must not have changed by more
+        //     than 1e-6 relative, as it would in a cavity at its frozen phase.
+        if (returned) {
+            const double change =
+                    euclidean_norm(state.momentum) / euclidean_norm(start.momentum) - 1.0;
+            if (std::abs(change) > 1e-6) {
+                std::ostringstream failure;
+                failure << "changes its momentum by " << change
+                        << " (relative) in one turn; the search needs fields that do not change "
+                           "the energy over a turn";
+                turn.failure = failure.str();
+                return turn;
+            }
+            turn.end = state;
+            return turn;
+        }
+    }
+
+    // 3. No return to the launch plane within the step limit.
+    turn.failure = "does not return to its launch plane in " + std::to_string(stepLimit) + " steps";
+    return turn;
+}
+
 void BunchReference::referencePass(const StepSizeConfig& stepSizes, const double minTimeStep) {
     Inform m("BunchReference::referencePass");
 
@@ -468,9 +975,12 @@ void BunchReference::logReturn(
             before.position + fraction * (after.position - before.position);
     const Vector_t<double, 3> momentum =
             before.momentum + fraction * (after.momentum - before.momentum);
-    const Vector_t<double, 3> offset = crossing - plane.origin;
-    const double along               = dot(momentum, plane.normal);
-    const Vector_t<double, 3> across = momentum - along * plane.normal;
+    // From where the reference started on the plane, and in the direction it started; without a
+    // closed orbit search that is the plane origin and normal.
+    const Vector_t<double, 3> offset    = crossing - start.position;
+    const Vector_t<double, 3> direction = start.momentum / euclidean_norm(start.momentum);
+    const double along                  = dot(momentum, direction);
+    const Vector_t<double, 3> across    = momentum - along * direction;
     const double pathLength = before.pathLength + fraction * (after.pathLength - before.pathLength)
                               - start.pathLength;
     const double time = before.time + fraction * (after.time - before.time) - start.time;

@@ -195,6 +195,20 @@ public:
             track_reference::State& end, bool record) const;
 
     /**
+     * @brief Sort @p elements by the order in which the straight line from lab point @p point
+     *        along lab vector @p direction passes their planes z = 0.
+     *
+     * With point and direction in the frame of the element (getCSTrafoLab2Element()), the line
+     * passes the plane z = 0 at lambda = -z(point) / z(direction); smaller lambda comes first.
+     * An element whose z(direction) is 0 comes last. Equal lambda keeps the order of the line
+     * (ElementBase::getLineIndex()), then the given order. Fewer than two elements stay as
+     * they are.
+     */
+    static void sortByPassing(
+            std::vector<std::shared_ptr<ElementBase>>& elements, const Vector_t<double, 3>& point,
+            const Vector_t<double, 3>& direction);
+
+    /**
      * @brief The external field at the reference particle of each container of @p bunch, at the
      *        end of the last time step; zero for an empty container.
      */
@@ -252,20 +266,6 @@ private:
      */
     std::vector<std::shared_ptr<ElementBase>> candidateElements(
             const PartBunch_t& bunch, size_t ci, double margin = 0.0) const;
-
-    /**
-     * @brief Sort @p elements by the order in which the straight line from lab point @p point
-     *        along lab vector @p direction passes their planes (ElementBase::hasPlanes()).
-     *
-     * With point and direction in the frame of the element (getCSTrafoLab2Element()), the line
-     * passes the plane z = 0 at lambda = -z(point) / z(direction); smaller lambda comes first.
-     * An element whose z(direction) is 0 comes last. Equal lambda keeps the order of the line
-     * (ElementBase::getLineIndex()), then the given order. Fewer than two elements stay as
-     * they are.
-     */
-    static void sortByPassing(
-            std::vector<std::shared_ptr<ElementBase>>& elements, const Vector_t<double, 3>& point,
-            const Vector_t<double, 3>& direction);
 
     /// @brief The frame of @p element, misalignment included, for the particles of @p pc.
     ParticleFrame elementFrame(

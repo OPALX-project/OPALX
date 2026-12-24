@@ -128,6 +128,8 @@ namespace opalx::run {
         /// TRACK EKINSTOP in eV: the first beam stops when the kinetic energy of its reference is
         /// at or above it.
         std::optional<double> ekinStop;
+        /// TRACK CLOSEDORBIT: move each beam onto its closed orbit before tracking (RING only).
+        bool closedOrbit = false;
         std::string fieldSolverType;  ///< TYPE of the RUN FIELDSOLVER, if found. Not written.
     };
 

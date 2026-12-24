@@ -52,6 +52,7 @@ namespace {
                    // particles passes
         TIMEINTEGRATOR,  // The particle integration scheme (BORIS, BORIS-PRESTEP, RK4).
         EKINSTOP,        // Kinetic energy [GeV] of the reference that ends the first beam.
+        CLOSEDORBIT,     // On a RING, move each beam onto its closed orbit before tracking.
         SIZE
     };
 
@@ -108,6 +109,13 @@ TrackCmd::TrackCmd() : Action(SIZE, "TRACK", "The \"TRACK\" command initiates tr
             "EKINSTOP",
             "The first beam stops when the kinetic energy of its reference particle is at or "
             "above this value [GeV].");
+
+    itsAttr[CLOSEDORBIT] = Attributes::makeBool(
+            "CLOSEDORBIT",
+            "On a RING: before tracking, find the closed orbit of each beam at the momentum of "
+            "its reference, move the beam onto it and write the transfer matrices, tunes and "
+            "optics along it to <input>_closedorbit.sdds.",
+            false);
 
     registerOwnership(AttributeHandler::COMMAND);
     AttributeHandler::addAttributeOwner("TRACK", AttributeHandler::COMMAND, "RUN");
@@ -228,6 +236,7 @@ void TrackCmd::execute() {
     track.zStart      = getZStart();
     track.t0             = getT0();
     track.timeIntegrator = Attributes::getString(itsAttr[TIMEINTEGRATOR]);
+    track.closedOrbit    = Attributes::getBool(itsAttr[CLOSEDORBIT]);
     if (itsAttr[EKINSTOP]) {
         track.ekinStop = Attributes::getReal(itsAttr[EKINSTOP]) * Units::GeV2eV;
     }

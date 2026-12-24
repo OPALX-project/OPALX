@@ -73,8 +73,10 @@ private:
      */
     void startTracking();
 
-    /// @brief Put the reference particles at the start: set their poses and move them to
-    ///        sStart_m; then the schedule position.
+    /// @brief Put the reference particles at the start: set their poses, move them to sStart_m,
+    ///        set the schedule position and the launch planes, with CLOSEDORBIT move each beam
+    ///        onto its closed orbit and write it, then copy the references to the decay
+    ///        daughter containers.
     void placeReferences();
 
     /// @brief The track-start banner at bunch time @p time [s], the beam stops and the schedule.
@@ -141,6 +143,8 @@ private:
     double dtCurrentTrack_m;     ///< DT of the current segment (s).
     double sStart_m;             ///< Path-length start position for the track (m).
     double globalPhaseShift_m;   ///< The run starts this long before t = 0 (s).
+    bool closedOrbit_m;          ///< TRACK CLOSEDORBIT.
+    std::string inputBasename_m;  ///< Base name of the closed orbit files.
     std::vector<opalx::run::EMFieldDumpDescription> emFieldDumps_m;  ///< DUMPEMFIELDS requests.
 
     /// Timers of execute() and its parts. They do not overlap and, with the timers of main() and

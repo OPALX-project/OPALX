@@ -10,6 +10,7 @@ set (_INPUT_SRCS
 set (_RUN_SRCS
   BoundingBox.cpp
   BinConfigWriter.cpp
+  ClosedOrbitWriter.cpp
   DirichletPlaneWriter.cpp
   DataSink.cpp
   EMFieldDumpWriter.cpp
@@ -30,6 +31,7 @@ set (HDRS
     EmissionSource.h
     BoundingBox.h
     BinConfigWriter.h
+    ClosedOrbitWriter.h
     DirichletPlaneWriter.h
     DataSink.h
     DataSinkOptions.h

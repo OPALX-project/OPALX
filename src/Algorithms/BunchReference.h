@@ -7,6 +7,7 @@
 #define OPALX_BUNCH_REFERENCE_H
 
 #include "AbsBeamline/ElementBase.h"
+#include "Algorithms/ClosedOrbitFinder.h"
 #include "OPALTypes.h"
 #include "Steppers/TrackReferenceStep.h"
 #include "Utility/IpplTimings.h"
@@ -39,6 +40,11 @@ namespace track_reference {
      */
     PlaneEvaluator beamlinePlanes(OpalBeamline& beamline, const PartData& particle, bool record);
 }  // namespace track_reference
+
+namespace closed_orbit {
+    /// One turn of a particle in the closed orbit search; defined in BunchReference.cpp.
+    struct ParticleTurn;
+}  // namespace closed_orbit
 
 /**
  * @brief The reference particles of the containers of a bunch.
@@ -122,7 +128,7 @@ public:
      * outside every element and either has left the lab box of all elements and moves away
      * from it, or is twice the bunch tail past the last ZSTOP. On a closed line it also ends at
      * the first return of the reference through its launch plane (setLaunchPlanes()) and logs
-     * how far from the launch point it came back.
+     * how far from its start it came back.
      *
      * The stored reference position, momentum, path length and turn count and hitElement() do
      * not change.
@@ -132,6 +138,43 @@ public:
      *         resolve an element or if an element would delete the reference.
      */
     void referencePass(const StepSizeConfig& stepSizes, double minTimeStep);
+
+    /**
+     * @brief On a RING, move each beam with its reference particle onto the closed orbit
+     *        through its launch plane (setLaunchPlanes()), at the momentum of the reference, and
+     *        find the transfer matrices and optics along it. Every rank computes the same.
+     *
+     * One turn: the particle takes the reference step of the scheme with the bunch time step,
+     * all fields at the bunch time, elements with planes not called. It ends where the particle
+     * passes the launch plane forward again; the last step is shortened to end within 1e-12 m of
+     * the plane (closed_orbit::findPlaneCrossing()). Coordinates on the plane: x along the x
+     * axis of the LINE made normal to the plane, y along the normal crossed with x, and a, b the
+     * momenta along x, y over the reference momentum.
+     *
+     * Steps, for each container except decay daughters (copyFollowers() copies those):
+     *  1. closed_orbit::findFixedPoint() finds the closed orbit, starting at the reference.
+     *  2. The closed orbit and 10 particles 1e-6 off it in x, a, y, b and delta = dp/p take one
+     *     more turn. Each records where it passes an element entrance plane forward, in the
+     *     frame of the element with misalignment.
+     *  3. Central differences give the matrix to each plane, closed_orbit::computeOptics() the
+     *     optics.
+     *  4. The whole beam moves rigidly, in one change of its reference-to-lab transform: onto
+     *     the closed orbit, turned by the smallest rotation from the reference momentum to the
+     *     closed orbit momentum. The reference takes the closed orbit position and momentum;
+     *     path length, time and turn count stay.
+     *  5. The launch plane keeps its normal and moves within itself to the closed orbit point,
+     *     so the reference starts exactly on it.
+     *  6. The closed orbit is logged.
+     * @param stepSizes A particle that does not return in
+     *        StepSizeConfig::getNumStepsFinestResolution() steps fails.
+     * @return Per container, its closed orbit, rows and optics; empty for a decay daughter.
+     * @throws OpalException On an open line, if the bunch time step is not positive, if a
+     *         particle hits an element, does not return, or changes its momentum by more than
+     *         1e-6 relative in one turn, if closed_orbit::findFixedPoint() fails, or if a particle
+     *         1e-6 off the closed orbit passes the entrance planes differently from it.
+     */
+    std::vector<std::optional<closed_orbit::Result>> findClosedOrbits(
+            const StepSizeConfig& stepSizes);
 
     /**
      * @brief Advance the reference particles of the tracked containers over the bunch time step
@@ -198,6 +241,25 @@ private:
     struct ReferenceParticle;
     /// What the reference pass keeps from step to step; defined in BunchReference.cpp.
     struct ReferencePass;
+    /// findClosedOrbits() for container @p container, whose launch plane is @p plane.
+    closed_orbit::Result findClosedOrbit(
+            size_t container, const track_reference::LaunchPlane& plane, double dt,
+            unsigned long long stepLimit);
+
+    /**
+     * @brief One turn of a particle of @p particle from @p start on @p plane, in steps of @p dt
+     *        with the fields at @p startTime and without the elements with planes, until it
+     *        passes @p plane forward again, landed within 1e-12 m of it.
+     * @param recordPasses Record each forward pass through the entrance plane z = 0 of an
+     *        element, except one within 1e-9 m of the start or the end of the turn, which is
+     *        the launch plane itself.
+     * @return The failure, if the particle hit an element, took @p stepLimit steps or changed
+     *         its momentum by more than 1e-6 relative; else the end and the passes.
+     */
+    closed_orbit::ParticleTurn trackOneTurn(
+            const PartData& particle, const track_reference::LaunchPlane& plane,
+            const track_reference::State& start, double startTime, double dt,
+            unsigned long long stepLimit, bool recordPasses) const;
 
     /// Advance reference positions and momenta through the beamline for one step and count the
     /// forward passes through the launch planes. @p record goes to referenceStep(): true in the
@@ -279,8 +341,8 @@ private:
     /**
      * @brief Log where the reference came back to @p plane in the step from @p before to
      *        @p after: the path length and time since @p start, the distance of the crossing
-     *        point from the plane origin, and the angle between the momentum there and the plane
-     *        normal. The crossing is interpolated linearly between the two step ends.
+     *        point from the start position, and the angle between the momentum there and the
+     *        start momentum. The crossing is interpolated linearly between the two step ends.
      */
     static void logReturn(
             const track_reference::LaunchPlane& plane, const ReferenceParticle& start,

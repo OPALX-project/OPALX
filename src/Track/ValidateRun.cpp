@@ -120,6 +120,11 @@ namespace opalx::run {
             }
         }
 
+        // TRACK CLOSEDORBIT: on a RING only.
+        if (track.closedOrbit && !run.line.closed) {
+            errors.push_back("CLOSEDORBIT needs a RING; LINE \"" + run.line.name + "\" is open.");
+        }
+
         // TRACK EKINSTOP: a kinetic energy above 0.
         if (track.ekinStop && !(std::isfinite(*track.ekinStop) && *track.ekinStop > 0)) {
             std::ostringstream value;
@@ -277,6 +282,20 @@ namespace opalx::run {
                 errors.push_back(
                         "\"REFDIRECTION\" on beam \"" + names[i]
                         + "\" needs a FROMFILE or EMITTEDFROMFILE distribution.");
+            }
+        }
+
+        // TRACK CLOSEDORBIT moves the particles that exist before tracking; emitted particles
+        // would start off the closed orbit.
+        for (std::size_t i = 0; track.closedOrbit && i < beams.size(); ++i) {
+            for (const SourceDescription& source : beams[i]->sources) {
+                if (!source.emitted) continue;
+                errors.push_back(
+                        "Beam \"" + names[i] + "\" emits particles during tracking (distribution \""
+                        + source.distribution
+                        + "\" has EMITTED = TRUE); CLOSEDORBIT cannot move them onto the closed "
+                          "orbit.");
+                break;
             }
         }
 

@@ -209,6 +209,19 @@ TEST_F(RunDescriptionTest, EkinStopOfTheTrack) {
     EXPECT_NE(second.find("ekinStop = 250000000\n"), std::string::npos) << second;
 }
 
+// TRACK CLOSEDORBIT is off by default and written only when it is on.
+TEST_F(RunDescriptionTest, ClosedOrbitOfTheTrack) {
+    run(common + trackAndRun + R"(
+        RG: RING = (D1);
+        TRACK, LINE = RG, BEAM = B1, MAXSTEPS = 5, DT = 1e-12, ZSTOP = 1, CLOSEDORBIT = TRUE;
+        RUN, METHOD = "PARALLEL", FIELDSOLVER = FS1;
+        ENDTRACK;
+    )");
+    const std::string first = section(dump(1), "track"), second = section(dump(2), "track");
+    EXPECT_EQ(first.find("closedOrbit"), std::string::npos) << first;
+    EXPECT_NE(second.find("closedOrbit = true\n"), std::string::npos) << second;
+}
+
 TEST_F(RunDescriptionTest, FieldDumpsExecutedBeforeTheRun) {
     const std::string fieldDump = R"(
         DUMPEMFIELDS, FILE_NAME = "fields.dat", X_START = 0, DX = 0.1, X_STEPS = 2, Y_START = 0,
