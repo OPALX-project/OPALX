@@ -144,8 +144,8 @@ namespace closed_orbit {
                 scale *= 0.5;
             }
             if (!reduced) {
-                // The one-turn map jumps where a step crosses a hard element edge, so T(u) - u
-                // may stop above the tolerance.
+                // The one-turn map jumps where a step crosses the end of a cut field map, so
+                // T(u) - u may stop above the tolerance.
                 if (largest(*error) < stalledTolerance) {
                     return {u, iteration + 1, largest(*error), false};
                 }

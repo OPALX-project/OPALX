@@ -145,11 +145,13 @@ public:
      *        find the transfer matrices and optics along it. Every rank computes the same.
      *
      * One turn: the particle takes the reference step of the scheme with the bunch time step,
-     * all fields at the bunch time, elements with planes not called. It ends where the particle
-     * passes the launch plane forward again; the last step is shortened to end within 1e-12 m of
-     * the plane (closed_orbit::findPlaneCrossing()). Coordinates on the plane: x along the x
-     * axis of the LINE made normal to the plane, y along the normal crossed with x, and a, b the
-     * momenta along x, y over the reference momentum.
+     * all fields at the bunch time, elements with planes not called. A step over a hard field
+     * edge (ElementBase::hasHardEdges()) is divided at the edge; tracking does not do that, so
+     * with hard edges its orbit and tunes agree with the search only as DT gets small. The turn
+     * ends where the particle passes the launch plane forward again; the last step is shortened
+     * to end within 1e-12 m of the plane (closed_orbit::findPlaneCrossing()). Coordinates on the
+     * plane: x along the x axis of the LINE made normal to the plane, y along the normal crossed
+     * with x, and a, b the momenta along x, y over the reference momentum.
      *
      * Steps, for each container except decay daughters (copyFollowers() copies those):
      *  1. closed_orbit::findFixedPoint() finds the closed orbit, starting at the reference.

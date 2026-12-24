@@ -86,6 +86,9 @@ public:
 
     virtual void getFieldExtent(double& zBegin, double& zEnd) const override;
 
+    /// @brief The field has no fringe.
+    bool hasHardEdges() const override { return true; }
+
     /* ========================================================================== */
     // @brief Set number of slices for map tracking
     void setNSlices(const std::size_t& nSlices);

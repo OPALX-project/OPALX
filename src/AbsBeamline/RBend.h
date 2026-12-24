@@ -53,6 +53,9 @@ public:
     /// @param zEnd Where the field ends (larger than element length for fringe fields)
     void getFieldExtent(double& zBegin, double& zEnd) const override;
 
+    /// @brief True without a gap and without a field profile: the field then has no fringe.
+    bool hasHardEdges() const override { return !(gap_m > 0.0) && !hasFieldMap(); }
+
     /// @brief Set the full vertical pole gap (GAP), scaling the Enge fringe profile.
     /// @param gap The full vertical pole gap.
     void setFullGap(double gap);

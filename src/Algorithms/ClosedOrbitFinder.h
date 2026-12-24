@@ -111,7 +111,7 @@ namespace closed_orbit {
      * (M - I) du = u - T(u). The step du is halved, at most 20 times, until the largest component
      * of T(u) - u gets smaller. At most 20 iterations. The search ends when every component of
      * T(u) - u is below 1e-10, or when no halved step reduces it and it is below 1e-6: the
-     * one-turn map of the tracking jumps where a step crosses a hard element edge.
+     * one-turn map jumps where a step crosses the end of a field map that is not zero there.
      * @param start The first guess.
      * @throws OpalException If the particle at @p start or one of the difference particles does
      *         not complete the turn, if M - I is singular (near a closed orbit: a tune at an
@@ -162,7 +162,7 @@ namespace closed_orbit {
         /// alpha_p = (dC/C) / delta = eta + 1/gamma^2: relative change of the closed orbit length
         /// per delta. The Lorentz factor at transition is 1/sqrt(alpha_p).
         double momentumCompaction = 0;
-        
+
         /// One per matrix: the launch plane, each element entrance plane, the launch plane after
         /// one turn.
         std::vector<PlaneOptics> planes;

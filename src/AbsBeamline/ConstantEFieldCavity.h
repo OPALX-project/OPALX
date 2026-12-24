@@ -21,6 +21,9 @@ public:
     virtual ElementType getType() const override;
     virtual void getFieldExtent(double& zBegin, double& zEnd) const override;
 
+    /// @brief The field has no fringe.
+    bool hasHardEdges() const override { return true; }
+
     virtual void apply(
             const std::shared_ptr<ParticleContainer_t>& pc, const StepTime& time) override;
 

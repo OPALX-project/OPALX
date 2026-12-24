@@ -183,8 +183,8 @@ namespace {
             << result.newton.residual
             << (result.newton.converged
                         ? ""
-                        : " (not 1e-10: no Newton step reduces it; the one-turn map jumps where "
-                          "a step crosses a hard element edge)")
+                        : " (not 1e-10: no Newton step reduces it; the one-turn map is not "
+                          "smooth, as with a field map that ends abruptly)")
             << ".\n"
             << "* One turn: " << result.turnTime << " s, " << result.circumference << " m, "
             << result.rows.size() - 2 << " entrance planes, relative momentum change "
@@ -207,6 +207,100 @@ namespace {
     /// Speed (m/s) of a particle with momentum @p p (beta gamma).
     double speed(const Vector_t<double, 3>& p) {
         return Physics::c * euclidean_norm(p) / Util::getGamma(p);
+    }
+
+    /// A step of length h (s) from a state, h > 0.
+    using Step = std::function<track_reference::State(const track_reference::State&, double)>;
+
+    /// A step ends this far (m) before a hard field edge, and the next one starts this far
+    /// behind it.
+    constexpr double edgeGap = 1e-10;
+
+    /**
+     * @brief A step of length @p h (s) from @p start that is divided at every hard field edge it
+     *        passes (ElementBase::hasHardEdges()), so that no part of it lies on both sides.
+     *
+     * Up to edgeGap before the edge the particle takes @p step, from there to edgeGap behind it
+     * @p drift, then @p step again for the rest of @p h. The parts add up to @p h, so particles
+     * that start together stay at a common time. Without an edge this is step(start, h).
+     * @param step The step with the fields of the beamline.
+     * @param drift The step without fields. The field missing over 2e-10 m changes neighbouring
+     *        particles by the same amount, so it cancels in the transfer matrices.
+     * @param tolerance Tolerance of closed_orbit::findPlaneCrossing() (m).
+     */
+    track_reference::State stepOverHardEdges(
+            const OpalBeamline& beamline, const track_reference::State& start, const double h,
+            const Step& step, const Step& drift, const double tolerance) {
+        track_reference::State state = start;
+        double rest                  = h;
+        bool hit                     = false;
+        // The edges passed in this step, by element and end (false: fieldBegin, true: fieldEnd).
+        std::set<std::pair<const ElementBase*, bool>> passed;
+        while (true) {
+            // 1. The rest of the step without a division, and the first edge on it. The distance
+            //    from an edge is counted along the motion: below 0 before it.
+            track_reference::State next = step(state, rest);
+            std::pair<const ElementBase*, bool> firstEdge{nullptr, false};
+            double toEdge = rest, overEdge = 0.0;
+            const auto [lower, upper] =
+                    BoundingBox::getBoundingBox({state.position, next.position}).getCorners();
+            for (const auto& element :
+                 beamline.getElementMapping().query(lower, upper, CoordinateSystemTrafo())) {
+                if (!element->hasHardEdges()) continue;
+                const ElementRegions regions = element->getRegions();
+                const CoordinateSystemTrafo toElement =
+                        OpalBeamline::getCSTrafoLab2Element(element);
+                const auto z = [&](const track_reference::State& at) {
+                    return regions.toArcCoords(toElement.transformTo(at.position))(2);
+                };
+                const double zBefore = z(state), zAfter = z(next);
+                const double sign = zAfter > zBefore ? 1.0 : -1.0;
+                for (const bool end : {false, true}) {
+                    const double edge   = end ? regions.fieldEnd : regions.fieldBegin;
+                    const double before = sign * (zBefore - edge);
+                    const double after  = sign * (zAfter - edge);
+                    if (!(before < edgeGap && after > std::max(before, -edgeGap))
+                        || passed.contains({element.get(), end})) {
+                        continue;
+                    }
+                    // A particle already within edgeGap of the edge only takes the drift.
+                    const double hEdge =
+                            before < -edgeGap
+                                    ? closed_orbit::findPlaneCrossing(
+                                              [&](const double trial) {
+                                                  return sign * (z(step(state, trial)) - edge)
+                                                         + edgeGap;
+                                              },
+                                              rest, before + edgeGap, after + edgeGap, tolerance)
+                                    : 0.0;
+                    if (firstEdge.first && hEdge >= toEdge) continue;
+                    firstEdge = {element.get(), end};
+                    toEdge    = hEdge;
+                    overEdge  = (edgeGap - std::max(before, -edgeGap)) * rest / (after - before);
+                }
+            }
+            if (!firstEdge.first) {
+                next.hitMaterial = next.hitMaterial || hit;
+                return next;
+            }
+
+            // 2. To the edge and over it, then the rest from there.
+            passed.insert(firstEdge);
+            if (toEdge > 0.0) {
+                state = step(state, toEdge);
+                hit   = hit || state.hitMaterial;
+                rest -= toEdge;
+            }
+            overEdge = std::min(overEdge, rest);
+            if (overEdge > 0.0) {
+                state = drift(state, overEdge);
+                rest -= overEdge;
+            }
+            if (!(rest > 0.0)) {
+                state.hitMaterial = hit;
+                return state;
+            }
+        }
     }
 
     /**
@@ -670,9 +764,28 @@ closed_orbit::ParticleTurn BunchReference::trackOneTurn(
                     Vector_t<double, 3>& electric, Vector_t<double, 3>& magnetic) {
                 return beamline_m.applyOnHost(r, startTime, electric, magnetic);
             };
-    const auto step = [&](const track_reference::State& from, const double h) {
+    const Step wholeStep = [&](const track_reference::State& from, const double h) {
         return scheme_m.advanceReference(
                 from, h, startTime + h, particle.getM(), particle.getQ(), frozen);
+    };
+    const Step drift = [&](const track_reference::State& from, const double h) {
+        return scheme_m.advanceReference(
+                from, h, startTime + h, particle.getM(), particle.getQ(),
+                [](const Vector_t<double, 3>&, const Vector_t<double, 3>&, double,
+                   Vector_t<double, 3>&, Vector_t<double, 3>&) {
+                    return false;
+                });
+    };
+    // The step is divided at the hard field edges. Otherwise the one-turn map would jump where
+    // one more step falls into a magnet, and the search would find no closed orbit.
+    const auto elements  = beamline_m.getElements();
+    const bool hardEdges = std::any_of(elements.begin(), elements.end(), [](const auto& element) {
+        return element->hasHardEdges();
+    });
+    const auto step      = [&](const track_reference::State& from, const double h) {
+        return hardEdges
+                            ? stepOverHardEdges(beamline_m, from, h, wholeStep, drift, landingTolerance)
+                            : wholeStep(from, h);
     };
     // A plane within this distance (m) of the start or the end of the turn is the launch plane.
     constexpr double launchPlaneMargin = 1e-9;

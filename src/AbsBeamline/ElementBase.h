@@ -430,6 +430,13 @@ public:
     virtual bool hasPlanes() const { return false; }
 
     /**
+     * @brief Whether the field jumps from zero to its full value at the ends of its window
+     *        (ElementRegions::fieldBegin and fieldEnd). The closed orbit search ends its steps
+     *        there (BunchReference::findClosedOrbits()).
+     */
+    virtual bool hasHardEdges() const { return false; }
+
+    /**
      * @brief Act on the particles of @p pc that passed a plane of this element on @p path.
      *
      * Called by OpalBeamline::applyPlanes() only if hasPlanes(). The element may record these

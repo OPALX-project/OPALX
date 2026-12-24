@@ -21,6 +21,7 @@
 #include "AbsBeamline/Drift.h"
 #include "AbsBeamline/Multipole.h"
 #include "AbsBeamline/RFCavity.h"
+#include "AbsBeamline/SBend.h"
 #include "AbsBeamline/SingleGap.h"
 #include "Algorithms/BunchReference.h"
 #include "Algorithms/StepSizeConfig.h"
@@ -1725,6 +1726,153 @@ namespace {
                 EXPECT_NEAR(r[1][5], sx / nuX, 1e-3);
                 EXPECT_NEAR(r[0][2], 0.0, 1e-9);
                 EXPECT_NEAR(r[5][5], 1.0, 1e-9);
+            }
+        }
+    }
+
+    // A ring of 6 equal cells: 30 degree sector bend, 1 m drift, 0.2 m quadrupole, 1 m drift,
+    // 30 degree sector bend. All fields end abruptly, and the launch plane is the edge of the
+    // first bend. The matrices must be those of the hard-edged magnets at every time step.
+    TEST_F(BunchReferenceTest, ClosedOrbitOfARingWithHardEdges) {
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double rho = 2.0, angle = Physics::pi / 6, quadLength = 0.2, k = 2.84;
+        const double rigidity = reference.getP() / (Physics::c * reference.getQ());  // T m
+
+        // The matrices of (x, a, delta) and (y, b, 1): drift, bend, quadrupole (k > 0 focuses
+        // in y).
+        using closed_orbit::Matrix;
+        const auto product = [](const Matrix<3>& a, const Matrix<3>& b) {
+            Matrix<3> c{};
+            for (size_t i = 0; i < 3; ++i)
+                for (size_t j = 0; j < 3; ++j)
+                    for (size_t l = 0; l < 3; ++l)
+                        c[i][j] += a[i][l] * b[l][j];
+            return c;
+        };
+        const auto driftOf = [](double length) {
+            return Matrix<3>{{{1, length, 0}, {0, 1, 0}, {0, 0, 1}}};
+        };
+        const double c = std::cos(angle), s = std::sin(angle);
+        const Matrix<3> bendX{{{c, rho * s, rho * (1 - c)}, {-s / rho, c, s}, {0, 0, 1}}};
+        const double kappa = std::sqrt(k), f = kappa * quadLength;
+        const Matrix<3> quadX{
+                {{std::cosh(f), std::sinh(f) / kappa, 0},
+                 {kappa * std::sinh(f), std::cosh(f), 0},
+                 {0, 0, 1}}};
+        const Matrix<3> quadY{
+                {{std::cos(f), std::sin(f) / kappa, 0},
+                 {-kappa * std::sin(f), std::cos(f), 0},
+                 {0, 0, 1}}};
+
+        // The elements along the design orbit, with the matrices from the launch plane to the
+        // entrance plane of each.
+        std::vector<std::shared_ptr<ElementBase>> elements;
+        std::vector<Matrix<3>> toEntranceX, toEntranceY;
+        Matrix<3> mx = driftOf(0.0), my = driftOf(0.0);
+        Vector position(0.0);
+        double theta     = 0.0;
+        const auto xAxis = [&] {
+            return Vector({std::cos(theta), 0.0, std::sin(theta)});
+        };
+        const auto zAxis = [&] {
+            return Vector({-std::sin(theta), 0.0, std::cos(theta)});
+        };
+        const auto places = [&](const std::shared_ptr<ElementBase>& element) {
+            element->setCSTrafoGlobal2Local(CoordinateSystemTrafo(
+                    position, getQuaternion(zAxis(), Vector({0.0, 0.0, 1.0}))));
+            element->fixPosition();
+            elements.push_back(element);
+            toEntranceX.push_back(mx);
+            toEntranceY.push_back(my);
+        };
+        const auto drift = [&](double length) {
+            position += length * zAxis();
+            mx = product(driftOf(length), mx);
+            my = product(driftOf(length), my);
+        };
+        const auto bend = [&](const std::string& name) {
+            auto element           = std::make_shared<SBend>(name);
+            element->getGeometry() = Geometry::makeSBend(rho * angle, 1 / rho);
+            element->getGeometry().setElementLength(rho * angle);
+            element->getGeometry().setBendAngle(angle);
+            element->setB(rigidity / rho);
+            places(element);
+            const Vector centre = position - rho * xAxis();
+            theta += angle;
+            position = centre + rho * xAxis();
+            mx       = product(bendX, mx);
+            my       = product(driftOf(rho * angle), my);
+        };
+        for (int cell = 0; cell < 6; ++cell) {
+            bend("B" + std::to_string(2 * cell));
+            drift(1.0);
+            auto quadrupole = std::make_shared<Multipole>("Q" + std::to_string(cell));
+            quadrupole->getGeometry().setElementLength(quadLength);
+            quadrupole->setNormalComponent(1, -k * rigidity);
+            places(quadrupole);
+            position += quadLength * zAxis();
+            mx = product(quadX, mx);
+            my = product(quadY, my);
+            drift(1.0);
+            bend("B" + std::to_string(2 * cell + 1));
+        }
+        ASSERT_NEAR(euclidean_norm(position), 0.0, 1e-12);
+        placeInBeamline(elements);
+
+        const double circumference = 6 * (2 * rho * angle + 2.0 + quadLength);
+        const double period        = circumference / (reference.getBeta() * Physics::c);
+        for (const std::string name : {"BORIS", "RK4"}) {
+            for (const double steps : {1500.0, 2107.3, 4000.0}) {
+                SCOPED_TRACE(name + ", " + std::to_string(steps) + " steps per turn");
+                SetUp();
+                startAtOrigin(Vector({0.0, 0.0, reference.getP() / reference.getM()}));
+                const double dt = period / steps;
+                bunch_m->setTimeStep(dt);
+                const auto integrator = scheme(name);
+                BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0, true);
+                references.setLaunchPlanes();
+                const auto results = references.findClosedOrbits(schedule(dt, 1.0e6, 5000));
+                ASSERT_TRUE(results[0]);
+                const closed_orbit::Result& result = *results[0];
+
+                // The error of the Boris step falls with the square of its length: 0.01 at 1500
+                // steps per turn in the largest entry (dispersion, 8.2 m). RK4 has less than 1e-4.
+                const double perStep    = std::pow(1500.0 / steps, 2);
+                const double tolerance  = name == "RK4" ? 1e-4 : 0.011 * perStep;
+                const double cosineNear = name == "RK4" ? 1e-5 : 1e-3 * perStep;
+
+                EXPECT_TRUE(result.newton.converged);
+                for (size_t i = 0; i < 4; ++i)
+                    EXPECT_NEAR(result.newton.orbit[i], 0.0, 2e-5) << i;
+                EXPECT_NEAR(result.circumference, circumference, 1e-4);
+
+                // The launch plane, the entrance planes after the first, the launch plane.
+                ASSERT_EQ(result.rows.size(), elements.size() + 1);
+                for (size_t row = 1; row <= elements.size(); ++row) {
+                    SCOPED_TRACE(result.rows[row].name);
+                    const bool last                 = row == elements.size();
+                    const Matrix<3>& x              = last ? mx : toEntranceX[row];
+                    const Matrix<3>& y              = last ? my : toEntranceY[row];
+                    const closed_orbit::Matrix6& r  = result.rows[row].matrix;
+                    const std::array<size_t, 3> inX = {0, 1, 5};
+                    for (size_t i = 0; i < 2; ++i) {
+                        for (size_t j = 0; j < 3; ++j)
+                            EXPECT_NEAR(r[i][inX[j]], x[i][j], tolerance) << i << j;
+                        for (size_t j = 0; j < 2; ++j)
+                            EXPECT_NEAR(r[2 + i][2 + j], y[i][j], tolerance) << i << j;
+                    }
+                    EXPECT_NEAR(r[0][0] * r[1][1] - r[0][1] * r[1][0], 1.0, 1e-5);
+                    EXPECT_NEAR(r[2][2] * r[3][3] - r[2][3] * r[3][2], 1.0, 1e-5);
+                }
+                EXPECT_NEAR(
+                        std::cos(Physics::two_pi * result.optics.fullTunes[0]),
+                        0.5 * (mx[0][0] + mx[1][1]), cosineNear);
+                EXPECT_NEAR(
+                        std::cos(Physics::two_pi * result.optics.fullTunes[1]),
+                        0.5 * (my[0][0] + my[1][1]), cosineNear);
+                // The full tunes of this ring in TestDbaKvSpaceCharge.cpp of the master branch.
+                EXPECT_NEAR(result.optics.fullTunes[0], 0.77011, cosineNear);
+                EXPECT_NEAR(result.optics.fullTunes[1], 1.68954, cosineNear);
             }
         }
     }

@@ -56,6 +56,9 @@ public:
     /// @param zEnd Where the field ends (larger than element length for fringe fields)
     void getFieldExtent(double& zBegin, double& zEnd) const override;
 
+    /// @brief True without a gap: the field then has no fringe.
+    bool hasHardEdges() const override { return !(gap_m > 0.0); }
+
     /// The arc band of getLocalSupportBox() in chord-aligned segments.
     std::vector<SupportBox> getLocalSupportBoxes(double reach) const override;
 
