@@ -68,6 +68,10 @@ public:
             double charge, const track_reference::FieldEvaluator& field,
             const track_reference::PlaneEvaluator& planes = {}) const;
 
+    /// @brief Where a step takes the self field, as the fraction of dt the particles drift from
+    ///        the start of the step to solveSelfFields().
+    virtual double selfFieldFraction() const { return 0.0; }
+
 protected:
     explicit NumericalIntegrator(Context context);
 

@@ -30,6 +30,13 @@ namespace matched_beam {
     /// change, by this much.
     constexpr double areaLimit = 1e-2;
 
+    /// With a current, the search ends when the covariance on the launch plane changes by less
+    /// than this from one round to the next, relative to the rms sizes.
+    constexpr double sizeTolerance = 1e-6;
+
+    /// Largest number of rounds with a current.
+    constexpr unsigned maxRounds = 128;
+
     /**
      * @brief The covariance of (x, a, y, b) on the launch plane that one turn leaves unchanged,
      *        for particles at the momentum of the closed orbit.

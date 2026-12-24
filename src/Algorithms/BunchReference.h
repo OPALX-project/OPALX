@@ -45,6 +45,8 @@ namespace track_reference {
 namespace closed_orbit {
     /// One turn of a particle in the closed orbit search; defined in BunchReference.cpp.
     struct ParticleTurn;
+    /// The self field of the matched beam in every step of a turn; defined in BunchReference.cpp.
+    struct SelfField;
 }  // namespace closed_orbit
 
 /**
@@ -169,7 +171,11 @@ public:
      *     so the reference starts exactly on it.
      *  6. The closed orbit is logged.
      *  7. With an entry in @p matches (BEAM MATCH), the particles get the sizes that repeat after
-     *     each turn (matched_beam::matchParticles()).
+     *     each turn (matched_beam::matchParticles()). With a current, steps 2 and 3 are repeated
+     *     with the self field of a KV beam of these sizes (opalx::spacecharge::kvGradient()),
+     *     until the sizes that repeat and the sizes the field is from agree to
+     *     matched_beam::sizeTolerance. The returned matrices and optics are then those with the
+     *     self field. It is 0 on the closed orbit, which does not change.
      * @param stepSizes A particle that does not return in
      *        StepSizeConfig::getNumStepsFinestResolution() steps fails.
      * @param matches Per container, what its BEAM MATCH asks for; may be shorter.
@@ -179,7 +185,9 @@ public:
      *         1e-6 relative in one turn, if closed_orbit::findFixedPoint() fails, or if a particle
      *         1e-6 off the closed orbit passes the entrance planes differently from it. With a
      *         match also if no beam is matched to the ring (matched_beam::periodicCovariance())
-     *         or if the particles have no spread in x, px, y or py.
+     *         or if the particles have no spread in x, px, y or py; with a current also if the
+     *         ring couples x and y, if the self field moves a tune onto an integer or half
+     *         integer, or if the sizes do not agree after matched_beam::maxRounds rounds.
      */
     std::vector<std::optional<closed_orbit::Result>> findClosedOrbits(
             const StepSizeConfig& stepSizes,
@@ -256,15 +264,15 @@ private:
             unsigned long long stepLimit, const std::optional<matched_beam::Request>& request);
 
     /**
-     * @brief The matched beam on the closed orbit @p orbit, and the particles of @p pc with its
-     *        sizes.
-     * @param pc The container, already moved onto the closed orbit.
-     * @param xAxis, yAxis The axes of the launch plane, in which @p orbit is given.
+     * @brief Give the particles of @p pc, already moved onto the closed orbit, the matched sizes.
+     * @param xAxis, yAxis The axes of the launch plane.
+     * @param periodic matched_beam::periodicCovariance() along these axes.
+     * @param d The dispersion of (x, a, y, b) along these axes.
      */
-    closed_orbit::Match matchBeam(
+    void setMatchedSizes(
             ParticleContainer_t& pc, const Vector_t<double, 3>& xAxis,
-            const Vector_t<double, 3>& yAxis, const matched_beam::Request& request,
-            const closed_orbit::Result& orbit) const;
+            const Vector_t<double, 3>& yAxis, const closed_orbit::Matrix4& periodic,
+            const closed_orbit::Vector4& d) const;
 
     /**
      * @brief One turn of a particle of @p particle from @p start on @p plane, in steps of @p dt
@@ -273,13 +281,15 @@ private:
      * @param recordPasses Record each forward pass through the entrance plane z = 0 of an
      *        element, except one within 1e-9 m of the start or the end of the turn, which is
      *        the launch plane itself.
+     * @param selfField Self field to add in each step; the turn then also has its starts.
      * @return The failure, if the particle hit an element, took @p stepLimit steps or changed
      *         its momentum by more than 1e-6 relative; else the end and the passes.
      */
     closed_orbit::ParticleTurn trackOneTurn(
             const PartData& particle, const track_reference::LaunchPlane& plane,
             const track_reference::State& start, double startTime, double dt,
-            unsigned long long stepLimit, bool recordPasses) const;
+            unsigned long long stepLimit, bool recordPasses,
+            const closed_orbit::SelfField* selfField = nullptr) const;
 
     /// Advance reference positions and momenta through the beamline for one step and count the
     /// forward passes through the launch planes. @p record goes to referenceStep(): true in the

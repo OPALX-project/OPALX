@@ -217,6 +217,10 @@ namespace closed_orbit {
         std::array<double, 2> emittances{};  ///< Normalised rms emittances (m rad).
         double current     = 0;              ///< Current of the self field (A).
         double deltaSpread = 0;              ///< rms of delta = dp/p0 of the particles.
+        /// With a current: Optics::fullTunes without the self field, and how often the beam sizes
+        /// and the self field were worked out from each other.
+        std::array<double, 2> bareTunes{};
+        unsigned rounds = 0;
         /// One per row: the covariance of (x, a, y, b), dispersion included.
         std::vector<Matrix4> covariances;
     };
@@ -231,7 +235,9 @@ namespace closed_orbit {
         double momentumChange = 0;
         std::vector<PlaneRow> rows;  ///< The launch plane, the entrance planes, the launch plane.
         Optics optics;               ///< One PlaneOptics per row.
-        std::optional<Match> match;  ///< Set if the beam has a MATCH.
+        /// Set if the beam has a MATCH. With a current, the matrices and the optics are those
+        /// with the self field.
+        std::optional<Match> match;
     };
 }  // namespace closed_orbit
 

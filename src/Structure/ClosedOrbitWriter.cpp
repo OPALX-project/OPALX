@@ -43,6 +43,8 @@ void ClosedOrbitWriter::write(const closed_orbit::Result& result) {
         real("current", "Current of the self field in the matched sizes (A)",
              result.match->current);
         real("sigma_delta", "rms of dp/p0 in the matched sizes", result.match->deltaSpread);
+        real("bare_tune_x", "Full tune in x without the self field", result.match->bareTunes[0]);
+        real("bare_tune_y", "Full tune in y without the self field", result.match->bareTunes[1]);
     }
     addInfo("ascii", 1);
 

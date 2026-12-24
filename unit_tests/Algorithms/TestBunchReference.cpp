@@ -374,9 +374,9 @@ namespace {
 
         /**
          * Give the first beam @p count particles more, normally distributed in all six
-         * coordinates with correlations, 1 cm long and with a momentum spread of 1e-3.
+         * coordinates with correlations, 1 cm long and with a momentum spread of @p spread.
          */
-        void addParticles(const size_t count) {
+        void addParticles(const size_t count, const double spread = 1e-3) {
             auto pc          = bunch_m->getParticleContainer(0);
             const double p0  = pc->getReference()->getP() / pc->getReference()->getM();
             const size_t old = pc->getLocalNum();
@@ -393,7 +393,7 @@ namespace {
                 P(i) = p0
                        * Vector(
                                {1e-3 * g[3] + 5e-4 * g[1], 2e-3 * g[4] - 1e-3 * g[2],
-                                1.0 + 1e-3 * g[5] + 3e-4 * g[0]});
+                                1.0 + spread * (g[5] + 0.3 * g[0])});
             }
             Kokkos::deep_copy(pc->R.getView(), R);
             Kokkos::deep_copy(pc->P.getView(), P);
@@ -490,6 +490,112 @@ namespace {
             }
             placeInBeamline(elements);
             return rho;
+        }
+
+        /**
+         * A ring of 6 equal cells: two 30 degree sector bends, 1 m drift, 0.2 m quadrupole, 1 m
+         * drift. All fields end abruptly. The design orbit starts at the origin along z.
+         */
+        struct HardEdgeRing {
+            static constexpr double rho = 2.0, angle = Physics::pi / 6;
+            /// k > 0 focuses in y.
+            static constexpr double quadLength = 0.2, k = 2.84;
+            static constexpr double circumference = 6 * (2 * rho * angle + 2.0 + quadLength);
+
+            /// Along the design orbit, from the first bend.
+            std::vector<std::shared_ptr<ElementBase>> elements;
+            /// The matrices of (x, a, delta) and (y, b, 1) from the origin to the entrance plane
+            /// of each element.
+            std::vector<closed_orbit::Matrix<3>> toEntranceX, toEntranceY;
+            /// The same for one turn.
+            closed_orbit::Matrix<3> turnX, turnY;
+        };
+
+        /// Place a HardEdgeRing for the reference particle of the first beam.
+        HardEdgeRing placeHardEdgeRing() {
+            const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+            const double rho = HardEdgeRing::rho, angle = HardEdgeRing::angle;
+            const double quadLength = HardEdgeRing::quadLength, k = HardEdgeRing::k;
+            const double rigidity = reference.getP() / (Physics::c * reference.getQ());  // T m
+
+            // The matrices: drift, bend, quadrupole.
+            using closed_orbit::Matrix;
+            const auto product = [](const Matrix<3>& a, const Matrix<3>& b) {
+                Matrix<3> c{};
+                for (size_t i = 0; i < 3; ++i)
+                    for (size_t j = 0; j < 3; ++j)
+                        for (size_t l = 0; l < 3; ++l)
+                            c[i][j] += a[i][l] * b[l][j];
+                return c;
+            };
+            const auto driftOf = [](double length) {
+                return Matrix<3>{{{1, length, 0}, {0, 1, 0}, {0, 0, 1}}};
+            };
+            const double c = std::cos(angle), s = std::sin(angle);
+            const Matrix<3> bendX{{{c, rho * s, rho * (1 - c)}, {-s / rho, c, s}, {0, 0, 1}}};
+            const double kappa = std::sqrt(k), f = kappa * quadLength;
+            const Matrix<3> quadX{
+                    {{std::cosh(f), std::sinh(f) / kappa, 0},
+                     {kappa * std::sinh(f), std::cosh(f), 0},
+                     {0, 0, 1}}};
+            const Matrix<3> quadY{
+                    {{std::cos(f), std::sin(f) / kappa, 0},
+                     {-kappa * std::sin(f), std::cos(f), 0},
+                     {0, 0, 1}}};
+
+            HardEdgeRing ring;
+            auto& [elements, toEntranceX, toEntranceY, mx, my] = ring;
+            mx = my = driftOf(0.0);
+            Vector position(0.0);
+            double theta     = 0.0;
+            const auto xAxis = [&] {
+                return Vector({std::cos(theta), 0.0, std::sin(theta)});
+            };
+            const auto zAxis = [&] {
+                return Vector({-std::sin(theta), 0.0, std::cos(theta)});
+            };
+            const auto places = [&](const std::shared_ptr<ElementBase>& element) {
+                element->setCSTrafoGlobal2Local(CoordinateSystemTrafo(
+                        position, getQuaternion(zAxis(), Vector({0.0, 0.0, 1.0}))));
+                element->fixPosition();
+                elements.push_back(element);
+                toEntranceX.push_back(mx);
+                toEntranceY.push_back(my);
+            };
+            const auto drift = [&](double length) {
+                position += length * zAxis();
+                mx = product(driftOf(length), mx);
+                my = product(driftOf(length), my);
+            };
+            const auto bend = [&](const std::string& name) {
+                auto element           = std::make_shared<SBend>(name);
+                element->getGeometry() = Geometry::makeSBend(rho * angle, 1 / rho);
+                element->getGeometry().setElementLength(rho * angle);
+                element->getGeometry().setBendAngle(angle);
+                element->setB(rigidity / rho);
+                places(element);
+                const Vector centre = position - rho * xAxis();
+                theta += angle;
+                position = centre + rho * xAxis();
+                mx       = product(bendX, mx);
+                my       = product(driftOf(rho * angle), my);
+            };
+            for (int cell = 0; cell < 6; ++cell) {
+                bend("B" + std::to_string(2 * cell));
+                bend("B" + std::to_string(2 * cell + 1));
+                drift(1.0);
+                auto quadrupole = std::make_shared<Multipole>("Q" + std::to_string(cell));
+                quadrupole->getGeometry().setElementLength(quadLength);
+                quadrupole->setNormalComponent(1, -k * rigidity);
+                places(quadrupole);
+                position += quadLength * zAxis();
+                mx = product(quadX, mx);
+                my = product(quadY, my);
+                drift(1.0);
+            }
+            EXPECT_NEAR(euclidean_norm(position), 0.0, 1e-12);
+            placeInBeamline(elements);
+            return ring;
         }
 
         static std::shared_ptr<Multipole> makeQuadrupole(
@@ -1907,93 +2013,12 @@ namespace {
     // drift. All fields end abruptly, and the launch plane is the edge of the first bend. The
     // matrices must be those of the hard-edged magnets at every time step.
     TEST_F(BunchReferenceTest, ClosedOrbitOfARingWithHardEdges) {
-        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
-        const double rho = 2.0, angle = Physics::pi / 6, quadLength = 0.2, k = 2.84;
-        const double rigidity = reference.getP() / (Physics::c * reference.getQ());  // T m
-
-        // The matrices of (x, a, delta) and (y, b, 1): drift, bend, quadrupole (k > 0 focuses
-        // in y).
         using closed_orbit::Matrix;
-        const auto product = [](const Matrix<3>& a, const Matrix<3>& b) {
-            Matrix<3> c{};
-            for (size_t i = 0; i < 3; ++i)
-                for (size_t j = 0; j < 3; ++j)
-                    for (size_t l = 0; l < 3; ++l)
-                        c[i][j] += a[i][l] * b[l][j];
-            return c;
-        };
-        const auto driftOf = [](double length) {
-            return Matrix<3>{{{1, length, 0}, {0, 1, 0}, {0, 0, 1}}};
-        };
-        const double c = std::cos(angle), s = std::sin(angle);
-        const Matrix<3> bendX{{{c, rho * s, rho * (1 - c)}, {-s / rho, c, s}, {0, 0, 1}}};
-        const double kappa = std::sqrt(k), f = kappa * quadLength;
-        const Matrix<3> quadX{
-                {{std::cosh(f), std::sinh(f) / kappa, 0},
-                 {kappa * std::sinh(f), std::cosh(f), 0},
-                 {0, 0, 1}}};
-        const Matrix<3> quadY{
-                {{std::cos(f), std::sin(f) / kappa, 0},
-                 {-kappa * std::sin(f), std::cos(f), 0},
-                 {0, 0, 1}}};
-
-        // The elements along the design orbit, with the matrices from the launch plane to the
-        // entrance plane of each.
-        std::vector<std::shared_ptr<ElementBase>> elements;
-        std::vector<Matrix<3>> toEntranceX, toEntranceY;
-        Matrix<3> mx = driftOf(0.0), my = driftOf(0.0);
-        Vector position(0.0);
-        double theta     = 0.0;
-        const auto xAxis = [&] {
-            return Vector({std::cos(theta), 0.0, std::sin(theta)});
-        };
-        const auto zAxis = [&] {
-            return Vector({-std::sin(theta), 0.0, std::cos(theta)});
-        };
-        const auto places = [&](const std::shared_ptr<ElementBase>& element) {
-            element->setCSTrafoGlobal2Local(CoordinateSystemTrafo(
-                    position, getQuaternion(zAxis(), Vector({0.0, 0.0, 1.0}))));
-            element->fixPosition();
-            elements.push_back(element);
-            toEntranceX.push_back(mx);
-            toEntranceY.push_back(my);
-        };
-        const auto drift = [&](double length) {
-            position += length * zAxis();
-            mx = product(driftOf(length), mx);
-            my = product(driftOf(length), my);
-        };
-        const auto bend = [&](const std::string& name) {
-            auto element           = std::make_shared<SBend>(name);
-            element->getGeometry() = Geometry::makeSBend(rho * angle, 1 / rho);
-            element->getGeometry().setElementLength(rho * angle);
-            element->getGeometry().setBendAngle(angle);
-            element->setB(rigidity / rho);
-            places(element);
-            const Vector centre = position - rho * xAxis();
-            theta += angle;
-            position = centre + rho * xAxis();
-            mx       = product(bendX, mx);
-            my       = product(driftOf(rho * angle), my);
-        };
-        for (int cell = 0; cell < 6; ++cell) {
-            bend("B" + std::to_string(2 * cell));
-            bend("B" + std::to_string(2 * cell + 1));
-            drift(1.0);
-            auto quadrupole = std::make_shared<Multipole>("Q" + std::to_string(cell));
-            quadrupole->getGeometry().setElementLength(quadLength);
-            quadrupole->setNormalComponent(1, -k * rigidity);
-            places(quadrupole);
-            position += quadLength * zAxis();
-            mx = product(quadX, mx);
-            my = product(quadY, my);
-            drift(1.0);
-        }
-        ASSERT_NEAR(euclidean_norm(position), 0.0, 1e-12);
-        placeInBeamline(elements);
-
-        const double circumference = 6 * (2 * rho * angle + 2.0 + quadLength);
-        const double period        = circumference / (reference.getBeta() * Physics::c);
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const HardEdgeRing ring   = placeHardEdgeRing();
+        const auto& [elements, toEntranceX, toEntranceY, mx, my] = ring;
+        const double rho = HardEdgeRing::rho, circumference = HardEdgeRing::circumference;
+        const double period = circumference / (reference.getBeta() * Physics::c);
         for (const std::string name : {"BORIS", "RK4"}) {
             for (const double steps : {1500.0, 2107.3, 4000.0}) {
                 SCOPED_TRACE(name + ", " + std::to_string(steps) + " steps per turn");
@@ -2079,6 +2104,172 @@ namespace {
                 EXPECT_NEAR(result.optics.fullTunes[1], 1.68954, cosineNear);
             }
         }
+    }
+
+    // The beam that repeats with its own field, on the ring with hard edges. The sizes must be a
+    // solution of the envelope equations of a KV beam, integrated here around the ring, and
+    // without momentum spread the tunes and sizes must be those of TestDbaKvSpaceCharge.cpp of
+    // the master branch. That test has electrons of 250 MeV; protons with the same emittance and
+    // the same K = q I / (2 pi eps0 m c^3 (beta gamma)^3) have the same envelopes.
+    TEST_F(BunchReferenceTest, MatchedBeamWithSelfField) {
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double p0           = reference.getP() / reference.getM();
+        const auto perveance      = [](double current, double mass, double momentum) {
+            return current
+                   / (Physics::two_pi * Physics::epsilon_0 * mass * Physics::c
+                      * std::pow(momentum, 3));
+        };
+        const double electronMass     = Physics::m_e * 1e9;
+        const double electronMomentum = 250510478.1131461 / electronMass;
+        const std::array<double, 2> emittances{
+                2e-6 / electronMomentum, 7e-6 / electronMomentum};  // geometric
+
+        const HardEdgeRing ring = placeHardEdgeRing();
+        const double period     = HardEdgeRing::circumference / (reference.getBeta() * Physics::c);
+        struct Case {
+            std::string scheme;
+            double steps, electronCurrent, spread;
+            // The tunes and the sizes in the middle of a pair of bends, if known.
+            std::array<double, 2> tunes{}, sizes{};
+        };
+        const std::array<double, 2> tunes100{0.7590578186134008, 1.6855700324740055};
+        const std::array<double, 2> sizes100{0.00017890858496532897, 0.00015871655748729154};
+        const std::array<double, 2> tunes1000{0.6637920064424928, 1.651228326093787};
+        const std::array<double, 2> sizes1000{0.00019084142420679767, 0.00016073224414622726};
+        for (const Case& test : std::vector<Case>{
+                     {"BORIS", 4000, 100, 0.0, tunes100, sizes100},
+                     {"BORIS", 4000, 1000, 0.0, tunes1000, sizes1000},
+                     {"BORIS-PRESTEP", 4000, 1000, 0.0, tunes1000, sizes1000},
+                     {"RK4", 4000, 1000, 0.0, tunes1000, sizes1000},
+                     {"BORIS", 4000, 1000, 1e-4}}) {
+            SCOPED_TRACE(
+                    test.scheme + ", " + std::to_string(test.electronCurrent) + " A, spread "
+                    + std::to_string(test.spread));
+            SetUp();
+            startAtOrigin(Vector({0.0, 0.0, p0}));
+            const double dt = period / test.steps;
+            bunch_m->setTimeStep(dt);
+            const auto integrator = scheme(test.scheme);
+            BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0, true);
+            references.setLaunchPlanes();
+            addParticles(20, test.spread);
+            const double k       = perveance(test.electronCurrent, electronMass, electronMomentum);
+            const double current = k / perveance(1.0, reference.getM(), p0);
+            const auto results   = references.findClosedOrbits(
+                    schedule(dt, 1.0e6, 5000),
+                    {matched_beam::Request{{emittances[0] * p0, emittances[1] * p0}, current}});
+            ASSERT_TRUE(results[0] && results[0]->match);
+            const closed_orbit::Result& result = *results[0];
+            const closed_orbit::Match& match   = *result.match;
+            // What is left of the errors at this time step; the self field of the other schemes
+            // is taken at the start of the step.
+            const double sizeTolerance = test.scheme == "BORIS" ? 5e-4 : 1.5e-3;
+            constexpr double tolerance = 1.5e-4;
+            EXPECT_LT(match.rounds, 30u);
+            EXPECT_NEAR(match.bareTunes[0], 0.7701075691328535, tolerance);
+            EXPECT_NEAR(match.bareTunes[1], 1.6895363970202111, tolerance);
+            if (test.spread == 0.0) {
+                for (size_t p = 0; p < 2; ++p)
+                    EXPECT_NEAR(result.optics.fullTunes[p], test.tunes[p], tolerance) << p;
+                for (size_t row = 1; row < ring.elements.size(); row += 3) {
+                    const closed_orbit::Matrix4& sizes = match.covariances[row];
+                    for (size_t p = 0; p < 2; ++p)
+                        EXPECT_NEAR(
+                                std::sqrt(sizes[2 * p][2 * p]) / test.sizes[p], 1.0, sizeTolerance)
+                                << row << p;
+                }
+            }
+            // The launch plane is the edge of a bend: no field behind it.
+            expectMatchedParticles(result, 0.0, -1.0 / HardEdgeRing::rho);
+
+            // The envelopes (w, w') in x at fixed momentum, the dispersion (D, D') and the
+            // envelopes (v, v') in y, from the matched ones on the launch plane.
+            using State                      = std::array<double, 6>;
+            const closed_orbit::Vector4& d   = result.optics.planes[0].dispersion;
+            const closed_orbit::Matrix4& at0 = match.covariances[0];
+            const double s2                  = match.deltaSpread * match.deltaSpread;
+            const double w = std::sqrt(at0[0][0] - d[0] * d[0] * s2), v = std::sqrt(at0[2][2]);
+            const State start{w, (at0[0][1] - d[0] * d[1] * s2) / w, d[0], d[1], v, at0[2][3] / v};
+            State envelope       = start;
+            const auto integrate = [&](double length, double focusX, double focusY, double h0) {
+                const auto rate = [&](const State& u) {
+                    const double sizeX = std::sqrt(u[0] * u[0] + u[2] * u[2] * s2);
+                    const double selfX = k / (2 * sizeX * (sizeX + u[4]));
+                    const double selfY = k / (2 * u[4] * (sizeX + u[4]));
+                    return State{
+                            u[1],
+                            (selfX - focusX) * u[0] + std::pow(emittances[0], 2) / std::pow(u[0], 3),
+                            u[3],
+                            (selfX - focusX) * u[2] + h0,
+                            u[5],
+                            (selfY - focusY) * u[4] + std::pow(emittances[1], 2) / std::pow(u[4], 3)};
+                };
+                const int steps = 400;
+                const double h  = length / steps;
+                const auto add  = [](const State& a, const State& b, double f) {
+                    State sum;
+                    for (size_t i = 0; i < 6; ++i)
+                        sum[i] = a[i] + f * b[i];
+                    return sum;
+                };
+                for (int n = 0; n < steps; ++n) {
+                    const State k1 = rate(envelope), k2 = rate(add(envelope, k1, h / 2)),
+                                k3 = rate(add(envelope, k2, h / 2)),
+                                k4 = rate(add(envelope, k3, h));
+                    for (size_t i = 0; i < 6; ++i)
+                        envelope[i] += h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]);
+                }
+            };
+            for (size_t row = 0; row < ring.elements.size(); ++row) {
+                const closed_orbit::Matrix4& sizes = match.covariances[row];
+                const double sizeX =
+                        std::sqrt(envelope[0] * envelope[0] + envelope[2] * envelope[2] * s2);
+                EXPECT_NEAR(std::sqrt(sizes[0][0]) / sizeX, 1.0, sizeTolerance) << row;
+                EXPECT_NEAR(std::sqrt(sizes[2][2]) / envelope[4], 1.0, sizeTolerance) << row;
+                if (row % 3 == 2) {
+                    integrate(HardEdgeRing::quadLength, -HardEdgeRing::k, HardEdgeRing::k, 0.0);
+                    integrate(1.0, 0.0, 0.0, 0.0);
+                } else {
+                    const double h0 = 1.0 / HardEdgeRing::rho;
+                    integrate(HardEdgeRing::rho * HardEdgeRing::angle, h0 * h0, 0.0, h0);
+                    if (row % 3 == 1) integrate(1.0, 0.0, 0.0, 0.0);
+                }
+            }
+            for (size_t i = 0; i < 6; ++i)
+                EXPECT_NEAR(envelope[i] / start[i], 1.0, 3 * sizeTolerance) << i;
+        }
+    }
+
+    // MATCH with a current refuses a tune shift across a half integer, here from 0.77 to below 0.5,
+    // and a ring that couples x and y.
+    TEST_F(BunchReferenceTest, MatchWithSelfFieldRefusesHalfIntegerAndCoupling) {
+        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double p0           = reference.getP() / reference.getM();
+        const HardEdgeRing ring   = placeHardEdgeRing();
+        const double dt = HardEdgeRing::circumference / (reference.getBeta() * Physics::c) / 1500;
+        const auto messageOf = [&](const double current) {
+            SetUp();
+            startAtOrigin(Vector({0.0, 0.0, p0}));
+            bunch_m->setTimeStep(dt);
+            const auto integrator = scheme("BORIS");
+            BunchReference references(*bunch_m, beamline_m, *integrator, {}, 0, true);
+            references.setLaunchPlanes();
+            addParticles(20, 0.0);
+            try {
+                references.findClosedOrbits(
+                        schedule(dt, 1.0e6, 5000),
+                        {matched_beam::Request{{4.4e-10, 1.5e-9}, current}});
+            } catch (const OpalException& error) {
+                return error.what();
+            }
+            return std::string();
+        };
+        EXPECT_EQ(messageOf(2e-5), "");
+        EXPECT_NE(messageOf(6e-5).find("onto an integer or half integer"), std::string::npos);
+
+        std::dynamic_pointer_cast<Multipole>(ring.elements[2])->setSkewComponent(1, 0.02);
+        EXPECT_EQ(messageOf(0.0), "");
+        EXPECT_NE(messageOf(2e-5).find("does not couple x and y"), std::string::npos);
     }
 
     TEST_F(BunchReferenceTest, ClosedOrbitSearchNeedsARing) {

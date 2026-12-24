@@ -37,6 +37,8 @@ public:
         halfDrift();
         applyPlanes(1.0, 0.5);
     }
+
+    double selfFieldFraction() const override { return 0.5; }
 };
 
 /**

@@ -17,6 +17,7 @@
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
 #include "Physics/Units.h"
+#include "SpaceCharge/KV/KvGradient.h"
 #include "Steppers/BorisPusher.h"
 #include "Steppers/NumericalIntegrator.h"
 #include "Steppers/PhaseSpaceRate.h"
@@ -109,6 +110,44 @@ namespace closed_orbit {
         double pathLength = 0.0;
         /// The entrance planes the particle passed, in order; only if they were recorded.
         std::vector<EntrancePass> passes;
+        /// The state at the start of every step; only with a SelfField.
+        std::vector<track_reference::State> starts;
+    };
+
+    /**
+     * @brief The self field of the matched beam in every step of a turn: linear from the closed
+     *        orbit, on which it is 0, and constant during the step, as in tracking.
+     */
+    struct SelfField {
+        /// The field across the beam in one step.
+        struct Step {
+            Vector_t<double, 3> centre;        ///< The closed orbit where the field is taken (m).
+            Vector_t<double, 3> xAxis, yAxis;  ///< Two directions across the beam.
+            opalx::spacecharge::KvGradient gradient;
+        };
+
+        /// Time (s) from the start of a step to where the scheme takes the self field
+        /// (NumericalIntegrator::selfFieldFraction()).
+        double drift = 0.0;
+        /// One per step; empty: no field.
+        std::vector<Step> steps;
+
+        /// Position of a particle that starts a step at @p start where the field is taken.
+        Vector_t<double, 3> position(const track_reference::State& start) const {
+            return start.position
+                   + (drift * Physics::c / Util::getGamma(start.momentum)) * start.momentum;
+        }
+
+        /// The electric field (V/m) in step @p n on a particle that starts it at @p start.
+        Vector_t<double, 3> at(const size_t n, const track_reference::State& start) const {
+            if (steps.empty()) return Vector_t<double, 3>(0.0);
+            // A particle may need one more step than the closed orbit.
+            const Step& step                 = steps[std::min(n, steps.size() - 1)];
+            const Vector_t<double, 3> offset = position(start) - step.centre;
+            const double x = dot(offset, step.xAxis), y = dot(offset, step.yAxis);
+            return (step.gradient.xx * x + step.gradient.xy * y) * step.xAxis
+                   + (step.gradient.xy * x + step.gradient.yy * y) * step.yAxis;
+        }
     };
 }  // namespace closed_orbit
 
@@ -207,14 +246,22 @@ namespace {
     }
 
     /// Log the matched beam of container @p container on its launch plane.
-    void logMatch(const size_t container, const closed_orbit::Match& match, const bool hardEdges) {
+    /// @p tunes are the full tunes of the matched beam, with its self field.
+    void logMatch(
+            const size_t container, const closed_orbit::Match& match,
+            const std::array<double, 2>& tunes, const bool hardEdges) {
         const closed_orbit::Matrix4& sigma = match.covariances.front();
         std::ostringstream out;
         out.precision(10);
         out << "* MATCH of beam " << container << ": normalised emittances " << match.emittances[0]
             << " and " << match.emittances[1] << " m rad, current " << match.current
-            << " A, rms of dp/p0 " << match.deltaSpread << ".\n"
-            << "* The particles get these rms sizes on the launch plane, in place of those of "
+            << " A, rms of dp/p0 " << match.deltaSpread << ".\n";
+        if (match.current > 0.0) {
+            out << "* Full tunes with the self field: x " << tunes[0] << ", y " << tunes[1]
+                << "; without it: x " << match.bareTunes[0] << ", y " << match.bareTunes[1] << ". "
+                << match.rounds << " rounds.\n";
+        }
+        out << "* The particles get these rms sizes on the launch plane, in place of those of "
                "their distribution: x "
             << std::sqrt(sigma[0][0]) << " m, px/p0 " << std::sqrt(sigma[1][1]) << ", y "
             << std::sqrt(sigma[2][2]) << " m, py/p0 " << std::sqrt(sigma[3][3]) << "; <x px/p0> "
@@ -368,6 +415,78 @@ namespace {
             r[i][5] = (z[9][i] - z[10][i]) / (2.0 * h);
         }
         return r;
+    }
+
+    /// The covariance of (x, a, y, b, delta) on the launch plane: @p periodic at fixed momentum,
+    /// @p dispersion and the rms @p spread of delta.
+    closed_orbit::Matrix<5> beamCovariance(
+            const closed_orbit::Matrix4& periodic, const Vector4& dispersion, const double spread) {
+        closed_orbit::Matrix<5> beam{};
+        for (size_t i = 0; i < 4; ++i) {
+            for (size_t j = 0; j < 4; ++j)
+                beam[i][j] = periodic[i][j] + dispersion[i] * dispersion[j] * spread * spread;
+            beam[i][4] = beam[4][i] = dispersion[i] * spread * spread;
+        }
+        beam[4][4] = spread * spread;
+        return beam;
+    }
+
+    /**
+     * @brief The self field in every step of a turn of a beam with the covariance @p beam on the
+     *        launch plane.
+     *
+     * The positions of a particle at the start of step n are linear in its (x, a, y, b, delta) on
+     * the launch plane. The particles of matrixStarts() give the matrix, by central differences,
+     * and the matrix gives the covariance of the positions across the closed orbit in step n.
+     * @param turns The turns of the particles of matrixStarts(), with their starts recorded.
+     * @param drift SelfField::drift.
+     */
+    closed_orbit::SelfField selfFieldOf(
+            const std::vector<closed_orbit::ParticleTurn>& turns,
+            const closed_orbit::Matrix<5>& beam, const double current, const double charge,
+            const double drift) {
+        closed_orbit::SelfField field;
+        field.drift       = drift;
+        size_t stepsOfAll = turns.front().starts.size();
+        for (const closed_orbit::ParticleTurn& turn : turns)
+            stepsOfAll = std::min(stepsOfAll, turn.starts.size());
+        for (size_t n = 0; n < stepsOfAll; ++n) {
+            const Vector_t<double, 3>& momentum = turns[0].starts[n].momentum;
+            const double p                      = euclidean_norm(momentum);
+
+            // Two directions across the momentum, the first also across the lab axis that has
+            // the largest angle with it.
+            size_t axis = 0;
+            for (const size_t d : {1, 2})
+                if (std::abs(momentum(d)) < std::abs(momentum(axis))) axis = d;
+            Vector_t<double, 3> lab(0.0);
+            lab(axis) = 1.0;
+            closed_orbit::SelfField::Step step;
+            step.xAxis = cross(lab, momentum);
+            step.xAxis /= euclidean_norm(step.xAxis);
+            step.yAxis = cross(momentum, step.xAxis);
+            step.yAxis /= p;
+
+            step.centre = field.position(turns[0].starts[n]);
+            std::array<double, 5> x, y;
+            for (size_t j = 0; j < 5; ++j) {
+                const Vector_t<double, 3> change = (field.position(turns[1 + 2 * j].starts[n])
+                                                    - field.position(turns[2 + 2 * j].starts[n]))
+                                                   / (2.0 * closed_orbit::differenceStep);
+                x[j] = dot(change, step.xAxis);
+                y[j] = dot(change, step.yAxis);
+            }
+            double xx = 0.0, xy = 0.0, yy = 0.0;
+            for (size_t i = 0; i < 5; ++i)
+                for (size_t j = 0; j < 5; ++j) {
+                    xx += x[i] * beam[i][j] * x[j];
+                    xy += x[i] * beam[i][j] * y[j];
+                    yy += y[i] * beam[i][j] * y[j];
+                }
+            step.gradient = opalx::spacecharge::kvGradient(current, charge, p, xx, xy, yy);
+            field.steps.push_back(step);
+        }
+        return field;
     }
 
     /**
@@ -715,14 +834,15 @@ closed_orbit::Result BunchReference::findClosedOrbit(
 
     // 2. One turn of a particle that starts on the launch plane at u = (x, a, y, b) with
     //    delta = dp/p0. With record set, it records the entrance planes it passes.
-    const auto turnOf = [&](const Vector4& u, const double delta, const bool record) {
+    const auto turnOf = [&](const Vector4& u, const double delta, const bool record,
+                            const closed_orbit::SelfField* selfField = nullptr) {
         const std::optional<track_reference::State> start = frame.state(u, delta);
         if (!start) {
             closed_orbit::ParticleTurn failed;
             failed.failure = "has a transverse momentum above its momentum";
             return failed;
         }
-        return trackOneTurn(particle, plane, *start, startTime, dt, stepLimit, record);
+        return trackOneTurn(particle, plane, *start, startTime, dt, stepLimit, record, selfField);
     };
 
     // 3. The reference itself (u = 0) must complete one turn; Newton starts from it.
@@ -750,86 +870,154 @@ closed_orbit::Result BunchReference::findClosedOrbit(
         throw OpalException(where, "Closed orbit of " + beam + ": " + error.what());
     }
 
-    // 5. One more turn of the closed orbit and of 10 particles 1e-6 off it in x, a, y, b and
-    //    delta (matrixStarts()). Each records where it passes the entrance plane of an element.
-    std::vector<closed_orbit::ParticleTurn> turns;
-    for (const auto& [u, delta] : matrixStarts(result.newton.orbit)) {
-        turns.push_back(turnOf(u, delta, true));
-        if (!turns.back().failure.empty()) {
-            throw OpalException(
-                    where, "A particle 1e-6 off the closed orbit of " + beam + " "
-                                   + turns.back().failure + ".");
+    const auto trackOptics = [&](const closed_orbit::SelfField* selfField) {
+        // 5. One more turn of the closed orbit and of 10 particles 1e-6 off it in x, a, y, b and
+        //    delta (matrixStarts()). Each records where it passes the entrance plane of an
+        //    element. The self field is 0 on the closed orbit, so the orbit stays the same.
+        std::vector<closed_orbit::ParticleTurn> turns;
+        for (const auto& [u, delta] : matrixStarts(result.newton.orbit)) {
+            turns.push_back(turnOf(u, delta, true, selfField));
+            if (!turns.back().failure.empty()) {
+                throw OpalException(
+                        where, "A particle 1e-6 off the closed orbit of " + beam
+                                       + (selfField && !selfField->steps.empty()
+                                                  ? ", with the self field of MATCH, "
+                                                  : " ")
+                                       + turns.back().failure + ".");
+            }
         }
-    }
 
-    // 6. The transfer matrix from the launch plane to each plane, from the differences between
-    //    these 11 particles there; the turn of the closed orbit gives the turn time, path length
-    //    and momentum change.
-    result.rows           = transferMatrixRows(turns, frame, result.newton.orbit, beam);
-    result.turnTime       = turns[0].time;
-    result.circumference  = turns[0].pathLength;
-    result.momentumChange = frame.coordinates(turns[0].end, turns[0].time)[5];
+        // 6. The transfer matrix from the launch plane to each plane, from the differences
+        //    between these 11 particles there; the turn of the closed orbit gives the turn time,
+        //    path length and momentum change.
+        result.rows           = transferMatrixRows(turns, frame, result.newton.orbit, beam);
+        result.turnTime       = turns[0].time;
+        result.circumference  = turns[0].pathLength;
+        result.momentumChange = frame.coordinates(turns[0].end, turns[0].time)[5];
 
-    // 7. Tunes, beta, alpha, phase advance, dispersion and slip factor from the matrices.
-    std::vector<closed_orbit::Matrix6> matrices;
-    for (const closed_orbit::PlaneRow& row : result.rows)
-        matrices.push_back(row.matrix);
-    result.optics =
-            closed_orbit::computeOptics(matrices, result.turnTime, std::sqrt(1.0 + p0 * p0));
+        // 7. Tunes, beta, alpha, phase advance, dispersion and slip factor from the matrices.
+        std::vector<closed_orbit::Matrix6> matrices;
+        for (const closed_orbit::PlaneRow& row : result.rows)
+            matrices.push_back(row.matrix);
+        result.optics =
+                closed_orbit::computeOptics(matrices, result.turnTime, std::sqrt(1.0 + p0 * p0));
+        return turns;
+    };
+    // Without the self field. With a current, the particles also record their steps for it.
+    const bool withCurrent = request && request->current > 0.0;
+    closed_orbit::SelfField selfField;
+    selfField.drift = scheme_m.selfFieldFraction() * dt;
+    auto turns      = trackOptics(withCurrent ? &selfField : nullptr);
 
     // 8. Move the beam with its reference onto the closed orbit, and log the result.
     moveOntoClosedOrbit(pc, plane, *frame.state(result.newton.orbit, 0.0));
     logClosedOrbit(container, result);
 
-    // 9. BEAM MATCH: give the particles the sizes that repeat after each turn.
-    if (request) {
-        result.match = matchBeam(pc, frame.xAxis, frame.yAxis, *request, result);
-        logMatch(container, *result.match, hasHardEdges(beamline_m));
+    // 9. BEAM MATCH: the covariance on the launch plane that repeats after each turn.
+    if (!request) return result;
+    closed_orbit::Match match;
+    match.emittances  = request->emittances;
+    match.current     = request->current;
+    match.bareTunes   = result.optics.fullTunes;
+    const auto spread = opalx::moments::compute(pc, Moment::Spread).covariance(5, 5);
+    match.deltaSpread = std::sqrt(std::max(0.0, spread)) / p0;
+
+    Vector_t<double, 3> electric(0.0), magnetic(0.0);
+    beamline_m.applyOnHost(pc.getRefPartR(), startTime, electric, magnetic);
+    const double solenoid = particle.getQ() * Physics::c * dot(magnetic, pc.getRefPartP())
+                            / (p0 * p0 * particle.getM());
+    const auto periodicOf = [&]() {
+        return matched_beam::periodicCovariance(
+                result.rows.back().matrix, result.optics,
+                {match.emittances[0] / p0, match.emittances[1] / p0}, solenoid);
+    };
+    closed_orbit::Matrix4 periodic = periodicOf();
+
+    // 10. With a current, the sizes and the self field depend on each other. Each round takes the
+    //     self field of the last sizes and works out the sizes that repeat in it. The next round
+    //     starts half way between the two.
+    if (withCurrent) {
+        if (result.optics.coupled) {
+            throw OpalException(
+                    where, "MATCH of " + beam
+                                   + " with a CURRENT needs a ring that does not couple x and y.");
+        }
+        const auto covarianceNow = [&]() {
+            return beamCovariance(
+                    periodic, result.optics.planes.front().dispersion, match.deltaSpread);
+        };
+        closed_orbit::Matrix<5> covariance = covarianceNow();
+        for (double change = 1.0; change >= matched_beam::sizeTolerance;) {
+            if (match.rounds == matched_beam::maxRounds) {
+                std::ostringstream error;
+                error << "MATCH of " << beam << " found no beam sizes that repeat after "
+                      << match.rounds << " rounds; the last one changed them by " << change
+                      << " (relative).";
+                throw OpalException(where, error.str());
+            }
+            ++match.rounds;
+            selfField =
+                    selfFieldOf(turns, covariance, match.current, particle.getQ(), selfField.drift);
+            turns = trackOptics(&selfField);
+            if (!result.optics.stable) {
+                std::ostringstream error;
+                error << "In round " << match.rounds << " of MATCH of " << beam
+                      << ", the self field of " << match.current
+                      << " A moves a tune onto an integer or half integer, where the ring is "
+                         "unstable. MATCH finds no beam with a tune shift across it.";
+                throw OpalException(where, error.str());
+            }
+            periodic                               = periodicOf();
+            const closed_orbit::Matrix<5> repeated = covarianceNow();
+            change                                 = 0.0;
+            for (size_t i = 0; i < 5; ++i) {
+                for (size_t j = 0; j < 5; ++j) {
+                    if (i < 4 && j < 4) {
+                        change = std::max(
+                                change, std::abs(repeated[i][j] - covariance[i][j])
+                                                / std::sqrt(repeated[i][i] * repeated[j][j]));
+                    }
+                    covariance[i][j] = 0.5 * (covariance[i][j] + repeated[i][j]);
+                }
+            }
+        }
     }
+
+    // 11. The sizes at every plane, and the particles with those on the launch plane.
+    for (size_t k = 0; k < result.rows.size(); ++k) {
+        match.covariances.push_back(
+                matched_beam::covarianceAt(
+                        result.rows[k].matrix, periodic, result.optics.planes[k].dispersion,
+                        match.deltaSpread));
+    }
+    setMatchedSizes(
+            pc, frame.xAxis, frame.yAxis, periodic, result.optics.planes.front().dispersion);
+    logMatch(container, match, result.optics.fullTunes, hasHardEdges(beamline_m));
+    result.match = std::move(match);
     return result;
 }
 
-closed_orbit::Match BunchReference::matchBeam(
+void BunchReference::setMatchedSizes(
         ParticleContainer_t& pc, const Vector_t<double, 3>& xAxis, const Vector_t<double, 3>& yAxis,
-        const matched_beam::Request& request, const closed_orbit::Result& orbit) const {
-    const PartData& particle            = pc.requireReference("BunchReference::matchBeam");
-    const double p0                     = orbit.momentum;
-    const Vector_t<double, 3> position  = pc.getRefPartR();
-    const Vector_t<double, 3> momentum  = pc.getRefPartP();
-    const Vector_t<double, 3> direction = momentum / euclidean_norm(momentum);
+        const closed_orbit::Matrix4& periodic, const closed_orbit::Vector4& d) const {
+    const PartData& particle           = pc.requireReference("BunchReference::setMatchedSizes");
+    const Vector_t<double, 3> position = pc.getRefPartR();
+    const Vector_t<double, 3> momentum = pc.getRefPartP();
+    const double p0                    = euclidean_norm(momentum);
 
-    // 1. The fields on the closed orbit 1 nm behind and 1 nm ahead of the launch plane, which may
-    //    be the edge of a magnet: the change of the momentum per path length there, and the
-    //    field along the orbit.
-    double alongField       = 0.0;
+    // 1. The change of the momentum per path length on the closed orbit 1 nm behind and 1 nm
+    //    ahead of the launch plane, which may be the edge of a magnet.
     const auto forceAtOrbit = [&](const double ahead) {
         Vector_t<double, 3> electric(0.0), magnetic(0.0);
-        beamline_m.applyOnHost(position + ahead * direction, bunch_m.getT(), electric, magnetic);
-        alongField = dot(magnetic, direction);
+        beamline_m.applyOnHost(
+                position + (ahead / p0) * momentum, bunch_m.getT(), electric, magnetic);
         const PhaseSpaceRate rate =
                 phaseSpaceRate(momentum, electric, magnetic, particle.getQ(), particle.getM());
-        return Vector_t<double, 3>(rate.dP / speed(momentum));
+        return pc.getToLabTrafo().rotateFrom(Vector_t<double, 3>(rate.dP / speed(momentum)));
     };
     const Vector_t<double, 3> behind = forceAtOrbit(-1e-9), ahead = forceAtOrbit(1e-9);
 
-    // 2. The sizes at every plane, with the momentum spread of the particles.
-    closed_orbit::Match match;
-    match.emittances  = request.emittances;
-    match.current     = request.current;
-    const auto spread = opalx::moments::compute(pc, Moment::Spread).covariance(5, 5);
-    match.deltaSpread = std::sqrt(std::max(0.0, spread)) / p0;
-    const closed_orbit::Matrix4 periodic = matched_beam::periodicCovariance(
-            orbit.rows.back().matrix, orbit.optics,
-            {request.emittances[0] / p0, request.emittances[1] / p0},
-            particle.getQ() * Physics::c * alongField / (p0 * particle.getM()));
-    for (size_t k = 0; k < orbit.rows.size(); ++k) {
-        match.covariances.push_back(
-                matched_beam::covarianceAt(
-                        orbit.rows[k].matrix, periodic, orbit.optics.planes[k].dispersion,
-                        match.deltaSpread));
-    }
-
-    // 3. From the axes of the launch plane to those of the reference frame, which may be turned
+    // 2. From the axes of the launch plane to those of the reference frame, which may be turned
     //    about the orbit: x' = c x + s y, y' = -s x + c y, and the same for a and b.
     const Vector_t<double, 3> pcAxis =
             pc.getToLabTrafo().rotateTo(Vector_t<double, 3>({1.0, 0.0, 0.0}));
@@ -841,31 +1029,32 @@ closed_orbit::Match BunchReference::matchBeam(
         turn[i][i + 2]                  = s;
         turn[i + 2][i]                  = -s;
     }
-    const Vector4& d = orbit.optics.planes.front().dispersion;
     const Vector4 dispersion{
             c * d[0] + s * d[2], c * d[1] + s * d[3], -s * d[0] + c * d[2], -s * d[1] + c * d[3]};
 
-    // 4. The particles.
-    const Vector_t<double, 3> behindInFrame = pc.getToLabTrafo().rotateFrom(behind);
-    const Vector_t<double, 3> aheadInFrame  = pc.getToLabTrafo().rotateFrom(ahead);
+    // 3. The particles.
     matched_beam::matchParticles(
             pc, matched_beam::covarianceAt(turn, periodic, dispersion, 0.0), dispersion, p0,
-            {{behindInFrame(0), behindInFrame(1)}, {aheadInFrame(0), aheadInFrame(1)}});
-    return match;
+            {{behind(0), behind(1)}, {ahead(0), ahead(1)}});
 }
 
 closed_orbit::ParticleTurn BunchReference::trackOneTurn(
         const PartData& particle, const track_reference::LaunchPlane& plane,
         const track_reference::State& start, const double startTime, const double dt,
-        const unsigned long long stepLimit, const bool recordPasses) const {
+        const unsigned long long stepLimit, const bool recordPasses,
+        const closed_orbit::SelfField* selfField) const {
     // 1. The step of the turn: the reference step of the scheme with every field taken at the
-    //    start time. The elements with planes are not called. The end time handed to the step
-    //    only has to be finite: the fields do not read it.
+    //    start time, and the self field of the step (2a). The elements with planes are not
+    //    called. The end time handed to the step only has to be finite: the fields do not read
+    //    it.
+    Vector_t<double, 3> selfElectric(0.0);
     const track_reference::FieldEvaluator frozen =
-            [this, startTime](
+            [this, startTime, &selfElectric](
                     const Vector_t<double, 3>& r, const Vector_t<double, 3>&, double,
                     Vector_t<double, 3>& electric, Vector_t<double, 3>& magnetic) {
-                return beamline_m.applyOnHost(r, startTime, electric, magnetic);
+                const bool outside = beamline_m.applyOnHost(r, startTime, electric, magnetic);
+                electric += selfElectric;
+                return outside;
             };
     const Step wholeStep = [&](const track_reference::State& from, const double h) {
         return scheme_m.advanceReference(
@@ -897,6 +1086,10 @@ closed_orbit::ParticleTurn BunchReference::trackOneTurn(
     for (unsigned long long n = 0; n < stepLimit; ++n) {
         // 2a. A full step of dt. The particle starts on the launch plane, so a pass in the
         //     first step does not count.
+        if (selfField) {
+            turn.starts.push_back(state);
+            selfElectric = selfField->at(n, state);
+        }
         track_reference::State next = step(state, dt);
         double h                    = dt;
         const bool returned =
