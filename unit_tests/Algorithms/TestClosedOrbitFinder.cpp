@@ -317,6 +317,9 @@ TEST(ClosedOrbitFinder, FullTuneFromThePhaseAlongTheRing) {
 TEST(ClosedOrbitFinder, CoupledAndUnstableRings) {
     Matrix6 coupled =
             blocks(twiss(Physics::two_pi * 0.2, 1.0, 0.0), twiss(Physics::two_pi * 0.35, 1.0, 0.0));
+    // Entries as small as the rounding of many steps do not count.
+    coupled[0][2] = coupled[3][1] = 1e-5;
+    EXPECT_FALSE(computeOptics({unit(), coupled}, 1.0, 1.0).coupled);
     coupled[0][2] = coupled[3][1] = 1e-3;
     const Optics withCoupling     = computeOptics({unit(), coupled}, 1.0, 1.0);
     EXPECT_TRUE(withCoupling.coupled);

@@ -145,14 +145,15 @@ TEST(MatchedBeam, CoupledRing) {
     EXPECT_NEAR(trace2, -2.0 * (e1 + e2), 1e-9 * e2);
     EXPECT_NEAR(trace4, 2.0 * (e1 * e1 + e2 * e2), 1e-9 * e2 * e2);
 
-    // Without the kicks the coupled formula goes over into the uncoupled one.
-    const Matrix6 nearly      = product(skewKick(2e-6), uncoupledTurn({1.3, 4.0}));
+    // For a weak kick the coupled formula goes over into the uncoupled one; what is left is
+    // the x-y part of the kick, about 2e-8.
+    const Matrix6 nearly      = product(skewKick(2e-4), uncoupledTurn({1.3, 4.0}));
     const Matrix6 none        = uncoupledTurn({1.3, 4.0});
     closed_orbit::Optics weak = opticsOf(nearly);
     ASSERT_TRUE(weak.coupled);
     expectNear(
             periodicCovariance(nearly, weak, emittances, 0.0),
-            periodicCovariance(none, opticsOf(none), emittances, 0.0), 1e-9);
+            periodicCovariance(none, opticsOf(none), emittances, 0.0), 3e-8);
 
     const double k        = 0.3;
     const Matrix6 kinetic = product(toKinetic(k), product(m, toKinetic(-k)));

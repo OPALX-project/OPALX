@@ -37,8 +37,9 @@ namespace closed_orbit {
     /// If no Newton step reduces T(u) - u any more, the search still ends when every component
     /// is below this (m or 1).
     constexpr double stalledTolerance = 1e-6;
-    /// Off-diagonal 2x2 blocks of the one-turn matrix below this count as uncoupled.
-    constexpr double couplingLimit = 1e-6;
+    /// Off-diagonal 2x2 blocks of the one-turn matrix below this count as uncoupled. Rounding alone
+    /// gives entries up to about 6e-6 with 344000 steps per turn, more with more steps.
+    constexpr double couplingLimit = 1e-4;
 
     /**
      * @brief Solve @p a x = @p b by Gaussian elimination with partial pivoting.
@@ -174,7 +175,7 @@ namespace closed_orbit {
      * Coordinates are (x, a, y, b, t, delta). R is the matrix from the launch plane to a plane,
      * M the last one (one turn) and M4 its x, a, y, b part. Steps, numbered as in the body:
      *  1. Coupling: the ring is coupled if an entry of the off-diagonal 2x2 blocks of M4 (x to y
-     *     or y to x) is above 1e-6.
+     *     or y to x) is above 1e-4.
      *  2. tau = 2 cos mu of each mode, mu its phase advance per turn. Uncoupled: the trace of its
      *     2x2 diagonal block. Coupled: the roots of tau^2 - c1 tau + c2 - 2 = 0, from the
      *     eigenvalues exp(+-i mu1), exp(+-i mu2) of M4: c1 = tr M4 = tau1 + tau2 and

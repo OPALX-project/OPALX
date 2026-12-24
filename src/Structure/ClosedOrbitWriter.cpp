@@ -25,7 +25,7 @@ void ClosedOrbitWriter::write(const closed_orbit::Result& result) {
     real("full_tune_y", "Phase advance of one turn / 2 pi in y", optics.fullTunes[1]);
     addParameter("stable", "long", "1 if both tunes are real", optics.stable ? 1 : 0);
     addParameter(
-            "coupled", "long", "1 if an off-diagonal block of the one-turn matrix is above 1e-6",
+            "coupled", "long", "1 if an off-diagonal block of the one-turn matrix is above 1e-4",
             optics.coupled ? 1 : 0);
     real("T0", "Time of one turn (s)", result.turnTime);
     real("circumference", "Path length of one turn (m)", result.circumference);

@@ -2014,8 +2014,9 @@ namespace {
     // matrices must be those of the hard-edged magnets at every time step.
     TEST_F(BunchReferenceTest, ClosedOrbitOfARingWithHardEdges) {
         using closed_orbit::Matrix;
-        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
-        const HardEdgeRing ring   = placeHardEdgeRing();
+        // A copy: SetUp() below replaces the bunch.
+        const PartData reference = *bunch_m->getParticleContainer(0)->getReference();
+        const HardEdgeRing ring  = placeHardEdgeRing();
         const auto& [elements, toEntranceX, toEntranceY, mx, my] = ring;
         const double rho = HardEdgeRing::rho, circumference = HardEdgeRing::circumference;
         const double period = circumference / (reference.getBeta() * Physics::c);
@@ -2112,9 +2113,10 @@ namespace {
     // the master branch. That test has electrons of 250 MeV; protons with the same emittance and
     // the same K = q I / (2 pi eps0 m c^3 (beta gamma)^3) have the same envelopes.
     TEST_F(BunchReferenceTest, MatchedBeamWithSelfField) {
-        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
-        const double p0           = reference.getP() / reference.getM();
-        const auto perveance      = [](double current, double mass, double momentum) {
+        // A copy: SetUp() below replaces the bunch.
+        const PartData reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double p0          = reference.getP() / reference.getM();
+        const auto perveance     = [](double current, double mass, double momentum) {
             return current
                    / (Physics::two_pi * Physics::epsilon_0 * mass * Physics::c
                       * std::pow(momentum, 3));
@@ -2147,6 +2149,8 @@ namespace {
                     + std::to_string(test.spread));
             SetUp();
             startAtOrigin(Vector({0.0, 0.0, p0}));
+            // Off the middle plane of the ring, as the mean of sampled particles is.
+            bunch_m->getParticleContainer(0)->setRefPartR(Vector({2e-6, 3e-6, 0.0}));
             const double dt = period / test.steps;
             bunch_m->setTimeStep(dt);
             const auto integrator = scheme(test.scheme);
@@ -2243,9 +2247,10 @@ namespace {
     // MATCH with a current refuses a tune shift across a half integer, here from 0.77 to below 0.5,
     // and a ring that couples x and y.
     TEST_F(BunchReferenceTest, MatchWithSelfFieldRefusesHalfIntegerAndCoupling) {
-        const PartData& reference = *bunch_m->getParticleContainer(0)->getReference();
-        const double p0           = reference.getP() / reference.getM();
-        const HardEdgeRing ring   = placeHardEdgeRing();
+        // A copy: SetUp() below replaces the bunch.
+        const PartData reference = *bunch_m->getParticleContainer(0)->getReference();
+        const double p0          = reference.getP() / reference.getM();
+        const HardEdgeRing ring  = placeHardEdgeRing();
         const double dt = HardEdgeRing::circumference / (reference.getBeta() * Physics::c) / 1500;
         const auto messageOf = [&](const double current) {
             SetUp();
