@@ -33,6 +33,7 @@ namespace opalx::spacecharge {
                 case FieldSolverCmdType::P3M:
                     return PoissonSolverType::P3M;
                 case FieldSolverCmdType::FFT2D5:
+                case FieldSolverCmdType::KV:
                     break;
             }
             throw OpalException(
@@ -262,6 +263,19 @@ namespace opalx::spacecharge {
             throw OpalException(
                     "SpaceChargeConfigBuilder::build",
                     "FIELDSOLVER TYPE=CG is recognized but not implemented.");
+        }
+
+        if (solverType == FieldSolverCmdType::KV) {
+            const std::string binsName = FieldSolverCmd::getBinsName(fieldSolver);
+            if (binning.has_value() || !(binsName.empty() || binsName == "NONE")
+                || buildDirichletPlaneConfig(emissionSources).enabled()) {
+                throw OpalException(
+                        "buildSpaceChargeConfig",
+                        "FIELDSOLVER TYPE=KV does not support BINS or Dirichlet planes.");
+            }
+            const SpaceChargeConfig config = KvConfig{FieldSolverCmd::getCurrent(fieldSolver)};
+            validateSpaceChargeConfig(config);
+            return config;
         }
 
         const std::array<std::size_t, 3> meshSize{

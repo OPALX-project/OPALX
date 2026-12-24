@@ -319,6 +319,18 @@ TEST(ValidateRun, MatchNeedsTheClosedOrbitSearch) {
     ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
     EXPECT_EQ(errors[0], "\"MATCH\" on beam \"B1\" needs TRACK, CLOSEDORBIT = TRUE on a RING.");
 
+    // FIELDSOLVER TYPE = KV must have the same current; other solvers do not have one.
+    run.track.closedOrbit          = true;
+    run.fieldSolver->attributes    = {entry("CURRENT", 100.0)};
+    run.beams[0].match->attributes = {entry("CURRENT", 50.0)};
+    EXPECT_TRUE(validate(run).empty());
+    run.track.fieldSolverType = "KV";
+    errors                    = validate(run);
+    ASSERT_EQ(errors.size(), 1u) << joinErrors(errors);
+    EXPECT_EQ(errors[0], "MATCH \"M1\" has CURRENT = 50 A, but FIELDSOLVER TYPE = KV has 100 A.");
+    run.beams[0].match->attributes = {entry("CURRENT", 100.0)};
+    EXPECT_TRUE(validate(run).empty());
+
     // A beam that receives particles only from decays.
     run.track.closedOrbit = true;
     BeamDescription mu    = run.beams[0];

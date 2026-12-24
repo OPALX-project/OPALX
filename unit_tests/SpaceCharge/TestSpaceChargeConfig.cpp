@@ -17,7 +17,8 @@
  * the P3M shifted source plane, the choice between `RCUT` and `RCUT_CELLS` (by default a
  * mesh-tied cutoff of two cells), early rejection of `TYPE=CG` and of invalid mesh sizes,
  * leaving compatibility checks to the validation step, and `TYPE=FFT2D5` with its positive
- * `SLICEBATCH`, required `REFPATHFNAME`, longitudinal slabs only and no binning.
+ * `SLICEBATCH`, required `REFPATHFNAME`, longitudinal slabs only and no binning. `TYPE=KV`
+ * takes a `CURRENT` that is not negative, no mesh and no binning.
  *
  * The tests use configuration structs and command objects only; no particles or fields are
  * created.
@@ -63,6 +64,9 @@ namespace opalx::spacecharge {
                 Attributes::setBool(itsAttr[FIELDSOLVER::PARFFTX], x);
                 Attributes::setBool(itsAttr[FIELDSOLVER::PARFFTY], y);
                 Attributes::setBool(itsAttr[FIELDSOLVER::PARFFTZ], z);
+            }
+            void setCurrent(double current) {
+                Attributes::setReal(itsAttr[FIELDSOLVER::CURRENT], current);
             }
             void setBinsName(const std::string& name) {
                 Attributes::setString(itsAttr[FIELDSOLVER::BINS], name);
@@ -329,6 +333,28 @@ namespace opalx::spacecharge {
                 invalid.sliceBatchSize = batch;
                 EXPECT_THROW(validateSpaceChargeConfig(SpaceChargeConfig(invalid)), OpalException);
             }
+        }
+
+        TEST(SpaceChargeConfigBuilderTest, KvNeedsACurrentButNoMesh) {
+            TestableFieldSolverCmd command;
+            command.setType("KV");
+            auto build = [&command] {
+                return buildSpaceChargeConfig(
+                        opalx::test::valuesOf(command), std::nullopt, {}, {}, 0, 0.05, 0.0);
+            };
+            EXPECT_EQ(std::get<KvConfig>(build()).current, 0.0);
+            command.setCurrent(100.0);
+            EXPECT_EQ(std::get<KvConfig>(build()).current, 100.0);
+            EXPECT_EQ(
+                    makeCartesianDomainConfig(build()).meshSize,
+                    CartesianDomainConfig3D{}.meshSize);
+            for (const double invalid : {-1.0, std::numeric_limits<double>::quiet_NaN()}) {
+                command.setCurrent(invalid);
+                EXPECT_THROW((void)build(), OpalException);
+            }
+            command.setCurrent(100.0);
+            command.setBinsName("BINS");
+            EXPECT_THROW((void)build(), OpalException);
         }
 
         TEST(SpaceChargeConfigBuilderTest, FFT2D5AcceptsOnlyLongitudinalSlabsAndNoBinning) {

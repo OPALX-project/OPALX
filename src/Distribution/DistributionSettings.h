@@ -27,6 +27,7 @@
 enum class DistributionType : short {
     NODIST = -1,
     UNIFORM,  ///< Cold distribution uniform by volume inside an ellipsoid.
+    KV,       ///< Surface of an ellipsoid in x, px, y, py; uniform in z and pz.
     GAUSS,
     MULTIVARIATEGAUSS,
     FLATTOP,
@@ -52,7 +53,8 @@ public:
      * @param seed OPTION SEED of the RUN; see getSeed().
      * @param inputDirectory Directory of the input file; see getInputDirectory().
      * @throws OpalException if TYPE is missing, UNIFORM has a SIGMAX, SIGMAY or SIGMAZ that is
-     *         not positive, GAUSS has a zero CUTOFFLONG, or CORR does not have 15 values.
+     *         not positive, KV has a SIGMAX, SIGMAPX, SIGMAY or SIGMAPY that is not positive, GAUSS
+     *         has a zero CUTOFFLONG, or CORR does not have 15 values.
      */
     DistributionSettings(
             const ObjectValues& values, double avrgpz, int seed = -1,
@@ -94,6 +96,7 @@ public:
 
 private:
     void setDistParametersUniform(const ObjectValues& values);
+    void setDistParametersKv(const ObjectValues& values);
     void setDistParametersGauss(const ObjectValues& values);
     void setDistParametersMultiVariateGauss(const ObjectValues& values);
     void setDistParametersFlatTop(const ObjectValues& values);

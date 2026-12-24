@@ -66,7 +66,7 @@ Distribution::Distribution()
               "The DISTRIBUTION statement defines data for the 6D particle distribution.") {
     itsAttr[DISTRIBUTION::TYPE] = Attributes::makePredefinedString(
             "TYPE", "Distribution type.",
-            {"UNIFORM", "GAUSS", "MULTIVARIATEGAUSS", "FLATTOP", "OPALFLATTOP", "FROMFILE",
+            {"UNIFORM", "KV", "GAUSS", "MULTIVARIATEGAUSS", "FLATTOP", "OPALFLATTOP", "FROMFILE",
              "EMITTEDFROMFILE"});
 
     itsAttr[DISTRIBUTION::FNAME] =

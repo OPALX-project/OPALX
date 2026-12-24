@@ -34,6 +34,7 @@ DistributionSettings::DistributionSettings(
     static const std::map<std::string, DistributionType> typeStringToDistType_s = {
             {"NODIST", DistributionType::NODIST},
             {"UNIFORM", DistributionType::UNIFORM},
+            {"KV", DistributionType::KV},
             {"GAUSS", DistributionType::GAUSS},
             {"MULTIVARIATEGAUSS", DistributionType::MULTIVARIATEGAUSS},
             {"FLATTOP", DistributionType::FLATTOP},
@@ -55,6 +56,9 @@ DistributionSettings::DistributionSettings(
     switch (distrTypeT_m) {
         case DistributionType::UNIFORM:
             setDistParametersUniform(values);
+            break;
+        case DistributionType::KV:
+            setDistParametersKv(values);
             break;
         case DistributionType::GAUSS:
             setDistParametersGauss(values);
@@ -99,6 +103,18 @@ void DistributionSettings::setDistParametersUniform(const ObjectValues& values) 
             throw OpalException(
                     "Distribution::setDistParametersUniform",
                     "UNIFORM requires SIGMAX, SIGMAY and SIGMAZ to be greater than zero.");
+        }
+    }
+}
+
+void DistributionSettings::setDistParametersKv(const ObjectValues& values) {
+    setSigmaR_m(values);
+    setSigmaP_m(values);
+    for (unsigned d = 0; d < 2; ++d) {
+        if (sigmaR_m[d] <= 0.0 || sigmaP_m[d] <= 0.0) {
+            throw OpalException(
+                    "Distribution::setDistParametersKv",
+                    "KV requires SIGMAX, SIGMAPX, SIGMAY and SIGMAPY to be greater than zero.");
         }
     }
 }

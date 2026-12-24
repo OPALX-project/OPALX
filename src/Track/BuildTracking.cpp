@@ -12,6 +12,7 @@
 #include "Distribution/EmittedFromFile.h"
 
 #include "Distribution/Gaussian.h"
+#include "Distribution/Kv.h"
 
 #include "Distribution/MultiVariateGaussian.h"
 
@@ -446,6 +447,9 @@ namespace opalx::run {
                 switch (opalDist.getType()) {
                     case DistributionType::UNIFORM:
                         sampler = std::make_shared<Uniform>(pc, opalDist);
+                        break;
+                    case DistributionType::KV:
+                        sampler = std::make_shared<Kv>(pc, opalDist);
                         break;
                     case DistributionType::GAUSS:
                         sampler = std::make_shared<Gaussian>(pc, opalDist);

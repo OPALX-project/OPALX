@@ -45,7 +45,7 @@ FieldSolverCmd::FieldSolverCmd()
               "The \"FIELDSOLVER\" statement defines data for a the field solver") {
     itsAttr[FIELDSOLVER::TYPE] = Attributes::makePredefinedString(
             "TYPE", "Name of the attached field solver.",
-            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5"});
+            {"NONE", "FFT", "P3M", "OPEN", "CG", "FFT2D5", "KV"});
 
     itsAttr[FIELDSOLVER::BINS] = Attributes::makeString(
             "BINS", "Name of BINNING definition to be used, or NONE for no binning.", "NONE");
@@ -132,6 +132,12 @@ FieldSolverCmd::FieldSolverCmd()
     itsAttr[FIELDSOLVER::SLICEBATCH] = Attributes::makeReal(
             "SLICEBATCH", "Transverse slices per batched FFT, a positive integer [FFT2D5 only]",
             64.0);
+
+    itsAttr[FIELDSOLVER::CURRENT] = Attributes::makeReal(
+            "CURRENT",
+            "Beam current in A: every particle gets the field of a long beam of this current that "
+            "fills an ellipse evenly and has the rms sizes of the particles [KV only].",
+            0.0);
 
     // \todo does not work   registerOwnership(AttributeHandler::STATEMENT);
 }
@@ -251,11 +257,14 @@ int FieldSolverCmd::getSliceBatchSize(const ObjectValues& values) {
     return static_cast<int>(batch);
 }
 
+double FieldSolverCmd::getCurrent(const ObjectValues& values) { return values.getReal("CURRENT"); }
+
 FieldSolverCmdType FieldSolverCmd::getFieldSolverCmdType(const ObjectValues& values) {
     static const std::map<std::string, FieldSolverCmdType> types = {
             {"NONE", FieldSolverCmdType::NONE}, {"FFT", FieldSolverCmdType::FFT},
             {"P3M", FieldSolverCmdType::P3M},   {"OPEN", FieldSolverCmdType::OPEN},
-            {"CG", FieldSolverCmdType::CG},     {"FFT2D5", FieldSolverCmdType::FFT2D5}};
+            {"CG", FieldSolverCmdType::CG},     {"FFT2D5", FieldSolverCmdType::FFT2D5},
+            {"KV", FieldSolverCmdType::KV}};
     const auto found = types.find(getType(values));
     if (found == types.end()) {
         throw OpalException("FieldSolverCmd::getFieldSolverCmdType", "Unknown or missing TYPE.");
@@ -300,6 +309,10 @@ Inform& FieldSolverCmd::printInfo(
                << '\n'
                << "* ALPHA        2/RCUT, updated with the mesh" << endl;
         }
+    }
+
+    if (getType(values) == "KV") {
+        os << "* CURRENT      " << getCurrent(values) << " [A]" << endl;
     }
 
     if (getRepeatCount(values) > 0) {

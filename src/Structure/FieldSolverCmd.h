@@ -31,7 +31,15 @@
 
 #include "Ippl.h"
 
-enum class FieldSolverCmdType : short { NONE = -1, FFT = 0, OPEN = 1, CG = 2, P3M = 3, FFT2D5 = 4 };
+enum class FieldSolverCmdType : short {
+    NONE   = -1,
+    FFT    = 0,
+    OPEN   = 1,
+    CG     = 2,
+    P3M    = 3,
+    FFT2D5 = 4,
+    KV     = 5
+};
 
 // The attributes of class FieldSolverCmd.
 namespace FIELDSOLVER {
@@ -62,6 +70,7 @@ namespace FIELDSOLVER {
         REFPATHFNAME,   // Reference path file name [FFT2D5 only]
         SCATTERLONGITUDINALLY,  // Scatter charge between longitudinal slices [FFT2D5 only]
         SLICEBATCH,             // Transverse slices per batched FFT [FFT2D5 only]
+        CURRENT,                // Beam current in A [KV only]
         SIZE
     };
 }
@@ -121,6 +130,9 @@ public:
     static std::string getRefPathFileName(const ObjectValues& values);
     /// Transverse slices per batched FFT2D5 transform (SLICEBATCH), a positive integer.
     static int getSliceBatchSize(const ObjectValues& values);
+
+    /// Beam current of TYPE = KV (A).
+    static double getCurrent(const ObjectValues& values);
 
     /// Execute (init) the field solver data.
     virtual void execute();

@@ -40,6 +40,14 @@ namespace opalx::run {
             return value != nullptr ? *value : "";
         }
 
+        /// Value of a real attribute; 0 if it has none.
+        double number(const ObjectDescription& object, const std::string& name) {
+            const AttributeEntry* entry = attribute(object, name);
+            if (entry == nullptr || !entry->hasValue || !entry->error.empty()) return 0.0;
+            const double* value = std::get_if<double>(&entry->value);
+            return value != nullptr ? *value : 0.0;
+        }
+
     }  // namespace
 
     std::vector<std::string> validate(const RunDescription& run) {
@@ -305,8 +313,7 @@ namespace opalx::run {
             if (beam.matchName.empty()) continue;
             if (!beam.match) {
                 errors.push_back(
-                        "MATCH \"" + beam.matchName + "\" of beam \"" + names[i]
-                        + "\" not found.");
+                        "MATCH \"" + beam.matchName + "\" of beam \"" + names[i] + "\" not found.");
             }
             if (!track.closedOrbit) {
                 errors.push_back(
@@ -318,6 +325,17 @@ namespace opalx::run {
                         "\"MATCH\" is not allowed on beam \"" + names[i]
                         + "\": it receives particles only from decays (DAUGHTERBEAM of another "
                           "beam).");
+            }
+            // The field solver KV applies the field that MATCH counts on.
+            if (beam.match && run.fieldSolver && track.fieldSolverType == "KV") {
+                const double matched = number(*beam.match, "CURRENT");
+                const double solved  = number(*run.fieldSolver, "CURRENT");
+                if (matched != solved) {
+                    std::ostringstream message;
+                    message << "MATCH \"" << beam.matchName << "\" has CURRENT = " << matched
+                            << " A, but FIELDSOLVER TYPE = KV has " << solved << " A.";
+                    errors.push_back(message.str());
+                }
             }
         }
 

@@ -11,6 +11,7 @@ set (_RUN_SRCS
     FlatTop.cpp
     FromFile.cpp
     Gaussian.cpp
+    Kv.cpp
     MultiVariateGaussian.cpp
     OpalFlatTop.cpp
     SamplingBase.cpp
@@ -25,6 +26,7 @@ set (HDRS
     FlatTop.h
     FromFile.h
     Gaussian.h
+    Kv.h
     MultiVariateGaussian.h
     OpalFlatTop.h
     SamplingBase.hpp

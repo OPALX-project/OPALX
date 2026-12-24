@@ -138,7 +138,12 @@ namespace opalx::spacecharge {
         int sliceBatchSize = 64;
     };
 
-    using SpaceChargeConfig = std::variant<CartesianPIC3DConfig, FFT2D5Config>;
+    /** @brief Runtime configuration for KV: the field of a long, evenly filled beam. */
+    struct KvConfig {
+        double current = 0.0;  ///< Beam current (A), at least 0.
+    };
+
+    using SpaceChargeConfig = std::variant<CartesianPIC3DConfig, FFT2D5Config, KvConfig>;
 
     /** @brief Reject unsupported or inconsistent Poisson settings. */
     void validatePoissonSolverConfig(const PoissonSolverConfig& config);

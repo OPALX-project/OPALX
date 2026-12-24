@@ -17,4 +17,5 @@ add_opalx_test(TestSlicePoisson USE_GTEST_MAIN RUN_SERIAL)
 add_opalx_test(TestReferencePath USE_GTEST_MAIN RUN_SERIAL)
 add_opalx_test(TestSliceGrid USE_GTEST_MAIN RUN_SERIAL)
 add_opalx_test(TestSpaceChargeSolveStep USE_GTEST_MAIN RUN_SERIAL)
+add_opalx_test(TestKvAlgorithm USE_GTEST_MAIN)
 

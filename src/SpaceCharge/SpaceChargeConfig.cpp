@@ -259,6 +259,12 @@ namespace opalx::spacecharge {
                         validateCartesian(selected);
                     } else if constexpr (std::is_same_v<Config, FFT2D5Config>) {
                         validateFFT2D5(selected);
+                    } else if constexpr (std::is_same_v<Config, KvConfig>) {
+                        if (!std::isfinite(selected.current) || selected.current < 0.0) {
+                            throw OpalException(
+                                    "validateSpaceChargeConfig",
+                                    "The CURRENT of FIELDSOLVER TYPE=KV must not be below 0.");
+                        }
                     } else {
                         static_assert(
                                 std::is_same_v<Config, void>, "Add validation for this algorithm");
@@ -271,9 +277,12 @@ namespace opalx::spacecharge {
         CartesianDomainConfig3D domain;
         std::visit(
                 [&domain](const auto& selected) {
-                    domain.meshSize                   = selected.grid.meshSize;
-                    domain.decomposition              = selected.grid.decomposition;
-                    using Config                      = std::decay_t<decltype(selected)>;
+                    using Config = std::decay_t<decltype(selected)>;
+                    // KV has no mesh; the domain keeps its default one.
+                    if constexpr (!std::is_same_v<Config, KvConfig>) {
+                        domain.meshSize      = selected.grid.meshSize;
+                        domain.decomposition = selected.grid.decomposition;
+                    }
                     if constexpr (std::is_same_v<Config, CartesianPIC3DConfig>) {
                         domain.periodicParticleBoundary = std::all_of(
                                 selected.boundaryConditions.begin(),
