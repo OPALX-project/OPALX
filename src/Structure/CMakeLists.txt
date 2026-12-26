@@ -11,9 +11,6 @@ set (_SRCS
   ElementPositionWriter.cpp
   FieldSolverCmd.cpp
   BinningCmd.cpp
-  H5FileSpace.cpp
-  H5PartWrapper.cpp
-  H5PartWrapperForPT.cpp
   H5BeamBeamDiagnosticsWriter.cpp
   MonitorStatisticsWriter.cpp
   IpplInfoWrapper.cpp
@@ -41,9 +38,7 @@ set (HDRS
     ElementPositionWriter.h
     FieldSolverCmd.h
     BinningCmd.h
-    H5PartWrapperForPT.h
     H5BeamBeamDiagnosticsWriter.h
-    H5PartWrapper.h
     IpplInfoWrapper.h
     MonitorStatisticsWriter.h
     H5Writer.h

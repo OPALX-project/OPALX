@@ -4,11 +4,12 @@
 # Script-mode driver for the OPALX install test (issue #704). Invoked by the
 # opalx_install ctest entry. Performs the equivalent of `make install` into a
 # fresh prefix, validates the manifest, builds and runs a downstream consumer
-# against the installed H5hut package, and launches the installed CLI.
+# against the installed IPPL package, and launches the installed CLI.
 # -----------------------------------------------------------------------------
 
 foreach(_var
         OPALX_BUILD_DIR
+        OPALX_CONSUMER_CACHE
         OPALX_CONSUMER_SRC
         OPALX_CONSUMER_BUILD
         OPALX_TEST_PREFIX)
@@ -36,38 +37,17 @@ message(STATUS "Installed OPALX into ${OPALX_TEST_PREFIX}")
 
 # --- 2. Manifest ---------------------------------------------------------------
 
-# The CLI, the H5hut artifacts OPALX is responsible for, and the config package
-# generated for the bundled H5hut. H5hut.h is searched recursively to tolerate
-# differing file-set layouts.
 if(NOT EXISTS "${OPALX_TEST_PREFIX}/bin/opalx")
     _opalx_fail("installed CLI bin/opalx is missing")
 endif()
 
-file(GLOB_RECURSE _h5hut_header "${OPALX_TEST_PREFIX}/include/H5hut.h")
-if(NOT _h5hut_header)
-    _opalx_fail("installed H5hut public headers are missing")
+if(NOT EXISTS "${OPALX_TEST_PREFIX}/include/ippl/Stream/IO/IOReader.h")
+    _opalx_fail("installed IPPL reader header is missing")
 endif()
-
-file(GLOB _h5hut_config "${OPALX_TEST_PREFIX}/lib*/cmake/H5hut/H5hutConfig.cmake")
-if(NOT _h5hut_config)
-    _opalx_fail("installed H5hut config package is missing")
-endif()
-
-file(GLOB _h5hut_license "${OPALX_TEST_PREFIX}/share/h5hut/license.txt")
-if(NOT _h5hut_license)
-    _opalx_fail("installed H5hut license is missing")
-endif()
-
-file(GLOB _h5hut_libs "${OPALX_TEST_PREFIX}/lib*/lib[Hh]5[Hh]ut*")
-if(NOT _h5hut_libs)
-    _opalx_fail("installed H5hut library is missing")
-endif()
-
-message(STATUS "Manifest ok: CLI, headers, library, license and config package present")
 
 # --- 2b. Runtime library resolution --------------------------------------------
 
-# The consumer and the installed CLI link shared libraries (HDF5, H5hut) from
+# The consumer and the installed CLI link shared libraries from
 # the install prefix, which the system loader does not search by default. The
 # main IPPL build handles this centrally through RPATH; the test reproduces
 # the same resolution through the loader path.
@@ -97,10 +77,11 @@ file(REMOVE_RECURSE "${OPALX_CONSUMER_BUILD}")
 execute_process(
     COMMAND ${CMAKE_COMMAND} -S "${OPALX_CONSUMER_SRC}" -B "${OPALX_CONSUMER_BUILD}"
             -DCMAKE_PREFIX_PATH=${OPALX_TEST_PREFIX}
+            -C "${OPALX_CONSUMER_CACHE}"
             -DCMAKE_BUILD_TYPE=Release
     RESULT_VARIABLE _rc)
 if(NOT _rc EQUAL 0)
-    _opalx_fail("consumer configure failed (${_rc}); the installed H5hut package is not usable")
+    _opalx_fail("consumer configure failed (${_rc}); the installed IPPL package is not usable")
 endif()
 
 execute_process(

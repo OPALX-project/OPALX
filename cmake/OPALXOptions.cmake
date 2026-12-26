@@ -271,7 +271,6 @@ option(OPALX_ENABLE_SCRIPTS "Generate job script templates for some benchmarks/t
 option(OPALX_FIELD_DEBUG "Enable FieldSolver field-dump debug code" OFF)
 option(OPALX_USE_KOKKOS_MATH_CONSTANTS "Use Kokkos mathematical constants in Physics.h" ON)
 option(OPALX_USE_INSTALLED_HDF5 "Use system-installed HDF5 instead of building from source" OFF)
-option(OPALX_USE_INSTALLED_H5HUT "Use system-installed H5HUT instead of building from source" OFF)
 option(OPALX_USE_INSTALLED_GTEST "Use system-installed GoogleTest instead of building from source" OFF)
 
 # -----------------------------------------------------------------------------

@@ -16,6 +16,7 @@
 #include <Kokkos_Array.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -240,7 +241,7 @@ namespace opalx::spacecharge {
             metadata.particleTotalCharge = primary_m->getTotalCharge();
             metadata.fieldStage          = "normalized_primary_rho_before_solve";
             for (unsigned d = 0; d < 3; ++d) {
-                metadata.shape[d]   = static_cast<h5_int64_t>(fieldStorage_m->layoutExtents()[d]);
+                metadata.shape[d]   = static_cast<std::int64_t>(fieldStorage_m->layoutExtents()[d]);
                 metadata.origin[d]  = origin[d];
                 metadata.spacing[d] = spacing[d];
                 metadata.particleMeanR[d] = moments.meanR()[d];

@@ -1,3 +1,4 @@
+#include <mpi.h>
 #include <unistd.h>
 #include <array>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include "BeamlineCore/ProbeRep.h"
 #include "Elements/OpalProbe.h"
 #include "PartBunch/ParticleContainer.hpp"
+#include "Stream/IO/IOReader.h"
 #include "Structure/LossDataSink.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
@@ -480,24 +482,17 @@ TEST_F(CyclotronProbeTest, CapacityGrowthPreservesArmedHistoryAndNewParticleIds)
     recorder.observe(pc, 2e-9, 0, 0);
     recorder.save();
 
-    h5_prop_t props = H5CreateFileProp();
-    auto comm       = ippl::Comm->getCommunicator();
-    H5SetPropFileMPIOCollective(props, &comm);
-    auto file = H5OpenFile((c.output + ".h5").c_str(), H5_O_RDONLY, props);
-    H5CloseProp(props);
-    ASSERT_NE(file, static_cast<h5_file_t>(H5_ERR));
-    EXPECT_EQ(H5GetNumSteps(file), 1);
-    ASSERT_EQ(H5SetStep(file, 0), H5_SUCCESS);
-    // Read the global count before setting a one-particle view on every rank.
-    EXPECT_EQ(H5PartGetNumParticles(file), 1);
-    ASSERT_EQ(H5PartSetView(file, 0, 0), H5_SUCCESS);
-    h5_int64_t readId = -1;
-    EXPECT_EQ(H5PartReadDataInt64(file, "id", &readId), H5_SUCCESS);
-    EXPECT_EQ(readId, expectedId);
-    double time = 0;
-    EXPECT_EQ(H5PartReadDataFloat64(file, "time", &time), H5_SUCCESS);
+    ippl::IOReader reader(c.output + ".h5", ippl::Comm->getCommunicator());
+    reader.open();
+    EXPECT_EQ(reader.info().iterations.size(), 1u);
+    EXPECT_EQ(reader.inspect(0).particles.at(0).count, 1u);
+    EXPECT_EQ(
+            reader.readParticleComponent<std::int64_t>(0, "particles", "id", "", 0, 1).at(0),
+            expectedId);
+    const double time =
+            reader.readParticleComponent<double>(0, "particles", "time", "", 0, 1).at(0);
     EXPECT_NEAR(time, 1e-9, 1e-24);
-    H5CloseFile(file);
+    reader.close();
 }
 
 TEST_F(CyclotronProbeTest, CollectiveErrorsAndFreshOutputGuard) {
@@ -548,15 +543,8 @@ TEST_F(CyclotronProbeTest, Hdf5ContainsCrossingUnitsChargeMassAndStableId) {
     recorder.observe(pc, 4e-9, 0, 1);
     recorder.save();
     // Read back collectively, each rank reading its local output slice.
-    h5_prop_t props = H5CreateFileProp();
-    auto comm       = ippl::Comm->getCommunicator();
-    H5SetPropFileMPIOCollective(props, &comm);
-    auto file = H5OpenFile((c.output + ".h5").c_str(), H5_O_RDONLY, props);
-    H5CloseProp(props);
-    ASSERT_NE(file, static_cast<h5_file_t>(H5_ERR));
-    ASSERT_EQ(H5SetStep(file, 0), H5_SUCCESS);
-    H5PartSetView(file, 0, 0);
-    double value;
+    ippl::IOReader reader(c.output + ".h5", ippl::Comm->getCommunicator());
+    reader.open();
     for (const auto& field : std::vector<std::pair<std::string, double>>{
                  {"x", 0},
                  {"y", .2},
@@ -565,17 +553,16 @@ TEST_F(CyclotronProbeTest, Hdf5ContainsCrossingUnitsChargeMassAndStableId) {
                  {"time", 1e-9},
                  {"q", 1.6e-19},
                  {"m", .938}}) {
-        ASSERT_EQ(H5PartReadDataFloat64(file, field.first.c_str(), &value), H5_SUCCESS);
+        const auto value =
+                reader.readParticleComponent<double>(0, "particles", field.first, "", 0, 1).at(0);
         EXPECT_NEAR(value, field.second, std::max(1e-30, std::abs(field.second) * 1e-13));
     }
-    h5_int64_t readId = -1;
-    EXPECT_EQ(H5PartReadDataInt64(file, "id", &readId), H5_SUCCESS);
-    EXPECT_EQ(readId, expectedId);
-    EXPECT_EQ(H5GetNumSteps(file), 2);
-    ASSERT_EQ(H5SetStep(file, 1), H5_SUCCESS);
-    EXPECT_EQ(H5PartReadDataInt64(file, "id", &readId), H5_SUCCESS);
-    EXPECT_EQ(readId, expectedId);
-    H5CloseFile(file);
+    EXPECT_EQ(reader.info().iterations.size(), 2u);
+    for (int step : {0, 1})
+        EXPECT_EQ(
+                reader.readParticleComponent<std::int64_t>(step, "particles", "id", "", 0, 1).at(0),
+                expectedId);
+    reader.close();
 }
 
 TEST_F(CyclotronProbeTest, RepeatedFlushAppendsHitsAndRetainsCumulativeSummaries) {

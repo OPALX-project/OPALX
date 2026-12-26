@@ -4,7 +4,7 @@
 # Registers the end-to-end install test for issue #704. The test performs the
 # equivalent of `make install` into a fresh prefix, validates the manifest,
 # then configures, builds and runs a downstream consumer project against the
-# installed H5hut package, and finally launches the installed CLI. It is a
+# installed IPPL package, and finally launches the installed CLI. It is a
 # plain ctest entry so the existing CI ctest invocation picks it up without
 # any workflow changes.
 # -----------------------------------------------------------------------------
@@ -17,6 +17,21 @@ if(DEFINED CUDAToolkit_LIBRARY_DIR AND CUDAToolkit_LIBRARY_DIR)
     set(_opalx_cuda_libdir "${CUDAToolkit_LIBRARY_DIR}")
 endif()
 
+# Use the same compiler, SDK and OpenMP hints as the parent build. The installed
+# IPPL target imports Kokkos, which needs OpenMP discovery on OpenMP builds.
+set(_consumer_cache "${CMAKE_CURRENT_BINARY_DIR}/consumer-toolchain.cmake")
+file(WRITE "${_consumer_cache}" "")
+foreach(_hint CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_OSX_SYSROOT
+              OpenMP_CXX_FLAGS OpenMP_CXX_INCLUDE_DIR OpenMP_CXX_LIB_NAMES)
+    if(DEFINED ${_hint})
+        file(APPEND "${_consumer_cache}" "set(${_hint} [[${${_hint}}]] CACHE STRING \"\")\n")
+    endif()
+endforeach()
+foreach(_lib IN LISTS OpenMP_CXX_LIB_NAMES)
+    file(APPEND "${_consumer_cache}"
+         "set(OpenMP_${_lib}_LIBRARY [[${OpenMP_${_lib}_LIBRARY}]] CACHE FILEPATH \"\")\n")
+endforeach()
+
 # The driver is invoked through a plain `cmake` command name rather than
 # ${CMAKE_COMMAND}: ctest resolves it from PATH at runtime. CI systems that
 # configure and test in different environments (e.g. a uenv build stage and a
@@ -26,6 +41,7 @@ add_test(
     NAME opalx_install
     COMMAND cmake
         -DOPALX_BUILD_DIR:PATH=${PROJECT_BINARY_DIR}
+        -DOPALX_CONSUMER_CACHE:FILEPATH=${_consumer_cache}
         -DOPALX_CONSUMER_SRC:PATH=${CMAKE_CURRENT_SOURCE_DIR}/consumer
         -DOPALX_CONSUMER_BUILD:PATH=${CMAKE_CURRENT_BINARY_DIR}/consumer-build
         -DOPALX_TEST_PREFIX:PATH=${CMAKE_CURRENT_BINARY_DIR}/install-prefix

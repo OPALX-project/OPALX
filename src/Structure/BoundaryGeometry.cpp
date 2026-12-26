@@ -27,7 +27,7 @@
 #include <string>
 
 #include <limits>
-#include "H5hut.h"
+#include "Stream/IO/IOReader.h"
 
 #include "AbstractObjects/OpalData.h"
 #include "Elements/OpalBeamline.h"
@@ -872,7 +872,7 @@ static inline double computeArea(
 
 BoundaryGeometry::BoundaryGeometry()
     : Definition(SIZE, "GEOMETRY", "The \"GEOMETRY\" statement defines the beam pipe geometry.") {
-    itsAttr[FGEOM] = Attributes::makeString("FGEOM", "Specifies the geometry file [H5hut]", "");
+    itsAttr[FGEOM] = Attributes::makeString("FGEOM", "Specifies the geometry file [H5Fed]", "");
 
     itsAttr[TOPO] = Attributes::makePredefinedString(
             "TOPO", "If FGEOM is selected topo is over-written. ",
@@ -1525,7 +1525,7 @@ void BoundaryGeometry::initialize() {
         /*
           To speed up ray-triangle intersection tests, the normal vector of
           all triangles are pointing inward. Since this is clearly not
-          guaranteed for the triangles in the H5hut file, this must be checked
+          guaranteed for the triangles in the H5Fed file, this must be checked
           for each triangle and - if necessary changed - after reading the mesh.
 
           To test whether the normal of a triangle is pointing inward or outward,
@@ -1836,10 +1836,18 @@ edge_found:
     *gmsg << level2 << "* Initializing Boundary Geometry..." << endl;
     IpplTimings::startTimer(Tinitialize_m);
 
-    if (!std::filesystem::exists(h5FileName_m)) {
-        throw OpalException(
-                "BoundaryGeometry::initialize",
-                "Failed to open file '" + h5FileName_m + "', please check if it exists");
+    h5FileName_m = getFilename();
+    ippl::IOReader::TriangleMesh mesh;
+    try {
+        mesh = ippl::IOReader::readTriangleMesh(h5FileName_m, ippl::Comm->getCommunicator());
+    } catch (const IpplException& error) {
+        IpplTimings::stopTimer(Tinitialize_m);
+        throw OpalException("BoundaryGeometry::initialize", h5FileName_m + ": " + error.what());
+    }
+    if (mesh.vertices.size() > std::numeric_limits<int>::max()
+        || mesh.triangles.size() > std::numeric_limits<int>::max()) {
+        IpplTimings::stopTimer(Tinitialize_m);
+        throw OpalException("BoundaryGeometry::initialize", "Mesh exceeds geometry index range");
     }
 
     double xscale   = Attributes::getReal(itsAttr[XSCALE]);
@@ -1848,52 +1856,21 @@ edge_found:
     double xyzscale = Attributes::getReal(itsAttr[XYZSCALE]);
     double zshift   = (double)(Attributes::getReal(itsAttr[ZSHIFT]));
 
-    h5_int64_t rc [[maybe_unused]];
-    rc = H5SetErrorHandler(H5AbortErrorhandler);
-    PAssert(rc != H5_ERR);
-    H5SetVerbosityLevel(1);
-
-    h5_prop_t props = H5CreateFileProp();
-    MPI_Comm comm   = ippl::Comm->getCommunicator();
-    H5SetPropFileMPIOCollective(props, &comm);
-    h5_file_t f = H5OpenFile(h5FileName_m.c_str(), H5_O_RDONLY, props);
-    H5CloseProp(props);
-
-    h5t_mesh_t* m = nullptr;
-    H5FedOpenTriangleMesh(f, "0", &m);
-    H5FedSetLevel(m, 0);
-
-    auto numTriangles = H5FedGetNumElementsTotal(m);
-    Triangles_m.resize(numTriangles);
-
-    // iterate over all co-dim 0 entities, i.e. elements
-    h5_loc_id_t local_id;
-    int i                = 0;
-    h5t_iterator_t* iter = H5FedBeginTraverseEntities(m, 0);
-    while ((local_id = H5FedTraverseEntities(iter)) >= 0) {
-        h5_loc_id_t local_vids[4];
-        H5FedGetVertexIndicesOfEntity(m, local_id, local_vids);
-        PointID(i, 0) = 0;
-        PointID(i, 1) = local_vids[0];
-        PointID(i, 2) = local_vids[1];
-        PointID(i, 3) = local_vids[2];
-        i++;
+    Triangles_m.resize(mesh.triangles.size());
+    for (size_t i = 0; i < mesh.triangles.size(); ++i) {
+        const auto& face = mesh.triangles[i];
+        Triangles_m[i]   = {
+                0, static_cast<unsigned>(face[0]), static_cast<unsigned>(face[1]),
+                static_cast<unsigned>(face[2])};
     }
-    H5FedEndTraverseEntities(iter);
-
-    // loop over all vertices
-    int num_points = H5FedGetNumVerticesTotal(m);
-    Points_m.reserve(num_points);
-    for (i = 0; i < num_points; i++) {
-        h5_float64_t P[3];
-        H5FedGetVertexCoordsByIndex(m, i, P);
-        Points_m.push_back(
-                Vector_t<double, 3>(
-                        P[0] * xyzscale * xscale, P[1] * xyzscale * yscale,
-                        P[2] * xyzscale * zscale + zshift));
+    Points_m.clear();
+    Points_m.reserve(mesh.vertices.size());
+    for (const auto& P : mesh.vertices) {
+        Points_m.emplace_back(
+                P[0] * xyzscale * xscale, P[1] * xyzscale * yscale,
+                P[2] * xyzscale * zscale + zshift);
     }
-    H5FedCloseMesh(m);
-    H5CloseFile(f);
+    mesh = {};
     *gmsg << level2 << "* Reading mesh done" << endl;
 
     Local::computeGeometryInterval(this);

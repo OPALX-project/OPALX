@@ -22,11 +22,9 @@
 #include "AbstractObjects/OpalData.h"
 #include "AbstractObjects/OpalParticle.h"
 
-#include "H5hut.h"
-
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
-#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -93,10 +91,9 @@ enum class CollectionType : unsigned short { SPATIAL = 0, TEMPORAL };
  * or entering collective header output; filesystem inspection failures are also
  * published collectively. This keeps create/append ordering consistent even when
  * filesystem metadata becomes visible at different times on different ranks.
- * save() closes output files and synchronizes successful writes. Destruction of
- * an idle sink does not communicate, so it is safe during rank-local unwinding.
- * The fallback close of a still-open parallel HDF5 file remains collective:
- * rank-local exceptions during an active save require coordinated error handling.
+ * IPPL writes each nonempty set as a standalone H5Part step. Empty ranks
+ * participate with zero-length buffers. save() closes the writer before returning,
+ * so destroying the sink during rank-local unwinding requires no communication.
  */
 class LossDataSink {
 public:
@@ -107,7 +104,7 @@ public:
     LossDataSink(const LossDataSink& rsh);
     ~LossDataSink() noexcept(false);
 
-    bool inH5Mode() const { return h5hut_mode_m; }
+    bool inH5Mode() const { return hdf5Mode_m; }
 
     void save(
             unsigned int numSets = 1, OpalData::OpenMode openMode = OpalData::OpenMode::UNDEFINED);
@@ -131,25 +128,11 @@ private:
     static void rewindH5ToGlobalTrackStep(
             const std::string& fileName, long long checkpointGlobalTrackStep);
 
-    void writeFileAttribString(const char* attribute, const char* value);
-    void writeStepAttribFloat64(const char* attribute, const h5_float64_t* value, h5_int64_t size);
-    void writeStepAttribInt64(const char* attribute, const h5_int64_t* value, h5_int64_t size);
-    void writeDataFloat64(const char* name, const h5_float64_t* value);
-    void writeDataInt64(const char* name, const h5_int64_t* value);
-
-    void setStep();
-    void getNumSteps();
-    void setNumParticles(h5_int64_t num);
-
-    void openFile(const char* fname, h5_int32_t mode, h5_prop_t props);
-    void closeFile();
-
     void openASCII() {
         if (ippl::Comm->rank() == 0) {
             os_m.open(fileName_m.c_str(), std::ios::out);
         }
     }
-    void openH5(h5_int32_t mode = H5_O_WRONLY);
 
     void appendASCII() {
         if (ippl::Comm->rank() == 0) {
@@ -158,10 +141,9 @@ private:
     }
 
     void writeHeaderASCII();
-    void writeHeaderH5();
 
     void saveASCII();
-    void saveH5(unsigned int setIdx);
+    void saveH5(unsigned int numSets, bool create);
 
     void closeASCII() {
         if (ippl::Comm->rank() == 0) {
@@ -178,19 +160,13 @@ private:
     // filename without extension
     std::string fileName_m;
 
-    // write either in ASCII or H5hut format
-    bool h5hut_mode_m = false;
+    // write either in ASCII or HDF5 format
+    bool hdf5Mode_m = false;
 
     // used to write out data in ASCII mode
     std::ofstream os_m;
 
-    /// used to write out data in H5hut mode
-    h5_file_t H5file_m = 0;
-
     std::string outputName_m;
-
-    /// Current record, or time step, of H5 file.
-    h5_int64_t H5call_m = 0;
 
     std::vector<OpalParticle> particles_m;
     std::vector<size_t> bunchNumber_m;
@@ -202,7 +178,7 @@ private:
 
     std::vector<Vector_t<double, 3>> RefPartR_m;
     std::vector<Vector_t<double, 3>> RefPartP_m;
-    std::vector<h5_int64_t> globalTrackStep_m;
+    std::vector<std::int64_t> globalTrackStep_m;
     std::vector<double> refTime_m;
     std::vector<double> spos_m;
 
