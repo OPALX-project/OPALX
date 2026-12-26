@@ -3,12 +3,10 @@
 
 #include "Manager/datatypes.h"
 
-#include "H5hut.h"
-
 #include <array>
-#include <optional>
+#include <cstdint>
+#include <memory>
 #include <string>
-#include <vector>
 
 /**
  * @brief Collective HDF5 output of caller-supplied BeamBeam mesh diagnostics.
@@ -18,7 +16,7 @@
  * to a filename in this process replaces existing output; later writes append.
  * Use a distinct filename for a distinct run within the same process.
  * Existing append targets are checked read-only on rank zero before collective
- * H5hut open, avoiding an upstream failed-open reporting bug for corrupt files.
+ * IPPL open, avoiding an upstream failed-open reporting bug for corrupt files.
  * On HDF5 >= 1.14.5 the probe temporarily pauses error-stack recording as well
  * as printing, avoiding a GH200/HDF5 2.2.0 assertion on corrupt input. Return
  * codes are still checked; the caller's pause state and error handler are restored.
@@ -32,15 +30,14 @@
  * additional cell-volume normalization where required by the backend. The
  * producer records this convention in StepMetadata::fieldStage.
  *
- * The separate instance API owns one file: beginStep() caches the supplied rho,
+ * The separate instance API targets one file: beginStep() caches the supplied rho,
  * then endStep() writes rho, phi and Ex/Ey/Ez. Its caller is responsible for
  * supplying a consistent frame and documenting the units/scaling of each field.
  *
  * File open/write/close operations are collective on ippl::Comm; every rank must
  * call in the same order with matching filenames/metadata. Reported I/O failures
- * are synchronized before throwing OpalException. Destroy/close all writers on
- * all ranks before MPI finalization. Explicit close() reports failures; destructor
- * cleanup is nonthrowing and reports failures to stderr. Not thread-safe.
+ * are synchronized before throwing OpalException. IPPL closes the file after each
+ * snapshot, so the mesh may move between steps. Not thread-safe.
  */
 class H5BeamBeamDiagnosticsWriter {
 public:
@@ -54,7 +51,7 @@ public:
         double pathLengthS = 0.0;
 
         /// Global owned-grid dimensions, excluding halos.
-        std::array<h5_int64_t, 3> shape = {0, 0, 0};
+        std::array<std::int64_t, 3> shape = {0, 0, 0};
         /// Mesh origin in coordinateFrame [m].
         std::array<double, 3> origin = {0.0, 0.0, 0.0};
         /// Mesh spacing in coordinateFrame [m].
@@ -101,14 +98,13 @@ public:
         std::string fieldStage = "";
     };
 
-    /// Collectively create/truncate fileName, creating missing parent directories.
+    /// Prepare parent directories collectively. The first endStep() replaces existing output.
     /// @param fileName Output path shared by every participating rank.
     explicit H5BeamBeamDiagnosticsWriter(const std::string& fileName);
-    /// Collectively release an open file without throwing; prefer explicit close().
+    /// Discard any unfinished snapshot without throwing.
     ~H5BeamBeamDiagnosticsWriter();
 
-    /// Collectively close the file and discard pending data; idempotent after closing.
-    /// @throws OpalException On a reported HDF5 close error.
+    /// Discard pending data and prevent further writes. Idempotent.
     void close();
 
     /**
@@ -171,45 +167,11 @@ public:
     void endStep(const Field_t<3>& phiField, const VField_t<double, 3>& efield);
 
 private:
-    struct PreparedStep {
-        StepMetadata meta;
-        ippl::NDIndex<3> localIndex;
-        std::vector<h5_float64_t> rho;
-    };
-
-    static void reportOnError(h5_int64_t rc, const char* where);
-    static std::vector<h5_float64_t> flattenScalarField(
-            const Field_t<3>& field, const ippl::NDIndex<3>& localIndex);
-    static void flattenVectorField(
-            const VField_t<double, 3>& field, const ippl::NDIndex<3>& localIndex,
-            std::vector<h5_float64_t>& x, std::vector<h5_float64_t>& y,
-            std::vector<h5_float64_t>& z);
-
-    static void writeHeader(h5_file_t file);
-    static void writeStepMetadata(h5_file_t file, const StepMetadata& meta);
-    static void writeScalarField(
-            h5_file_t file, const std::string& name, const std::vector<h5_float64_t>& data,
-            const ippl::NDIndex<3>& localIndex, const std::array<double, 3>& origin,
-            const std::array<double, 3>& spacing);
-    static void writeVectorField(
-            h5_file_t file, const std::string& name, const std::vector<h5_float64_t>& x,
-            const std::vector<h5_float64_t>& y, const std::vector<h5_float64_t>& z,
-            const ippl::NDIndex<3>& localIndex, const std::array<double, 3>& origin,
-            const std::array<double, 3>& spacing);
-
-    void open();
-    void writeHeader();
-    void writeStepMetadata(const StepMetadata& meta);
-    void writeScalarField(
-            const std::string& name, const std::vector<h5_float64_t>& data,
-            const ippl::NDIndex<3>& localIndex, const std::array<double, 3>& origin,
-            const std::array<double, 3>& spacing);
-
-    h5_file_t file_m;
+    struct PreparedStep;
     std::string fileName_m;
-    h5_ssize_t stepCounter_m;
-    bool headerWritten_m;
-    std::optional<PreparedStep> preparedStep_m;
+    bool written_m = false;
+    bool closed_m  = false;
+    std::unique_ptr<PreparedStep> preparedStep_m;
 };
 
 #endif
