@@ -22,7 +22,6 @@
 #include "Physics/Physics.h"
 #include "Stream/IO/IOReader.h"
 #include "Stream/IO/IOWriter.h"
-#include "Structure/H5PartWrapper.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utilities/Util.h"
@@ -280,30 +279,10 @@ H5Writer::H5Writer(const std::string& path, ParticleContainer_t& pc, bool append
     }
 }
 
-// Compatibility entry point for clients that still supply an open wrapper.
-H5Writer::H5Writer(H5PartWrapper* wrapper, bool) : impl_m(std::make_unique<Impl>()) {
-    changeH5Wrapper(wrapper);
-}
-
 H5Writer::~H5Writer() = default;
 void H5Writer::close() {
     if (impl_m->writer) impl_m->writer->close();
     impl_m->writer.reset();
-}
-
-void H5Writer::changeH5Wrapper(H5PartWrapper* wrapper) {
-    close();
-    if (!wrapper->startedFromExistingFile()) wrapper->writeHeader();
-    wrapper->close();
-    impl_m->path = wrapper->fileName();
-    impl_m->resume();
-}
-
-double H5Writer::getLastPosition() {
-    if (!impl_m->step) return 0.;
-    ippl::IOReader reader(impl_m->path, comm());
-    reader.open();
-    return scalar(reader.stepAttributes(impl_m->step - 1), "SPOS");
 }
 
 void H5Writer::rewindToTime(double checkpointTime, double timeStep) {

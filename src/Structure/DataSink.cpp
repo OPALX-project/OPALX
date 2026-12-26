@@ -31,8 +31,6 @@
 #include "Fields/Fieldmap.h"
 #include "Physics/Units.h"
 #include "Structure/BoundaryGeometry.h"
-#include "Structure/H5PartWrapper.h"
-#include "Structure/H5PartWrapperForPT.h"
 #include "Structure/LBalWriter.h"
 #include "Utilities/Options.h"
 #include "Utilities/Timer.h"
@@ -63,26 +61,17 @@ namespace {
     }
 }  // namespace
 
-DataSink::DataSink() { this->init(false, {}, 1); }
-
-DataSink::DataSink(
-        const std::vector<H5PartWrapper*>& h5wrappers, bool restart, size_t numParticleContainers,
-        const std::string& outputBasename, bool appendStatistics) {
-    if (restart && !Options::enableHDF5) {
-        throw OpalException("DataSink::DataSink()", "Can not restart when HDF5 is disabled");
+DataSink::DataSink() {
+    if (Options::enableHDF5) {
+        throw OpalException("DataSink::DataSink", "Phase-space output requires a particle bunch.");
     }
-
-    this->init(
-            restart, h5wrappers, numParticleContainers, outputBasename,
-            restart || appendStatistics);
-
-    if (restart) {
-        rewindLines();
-    }
+    initStatistics(1, OpalData::getInstance()->getInputBasename(), false);
 }
 
 DataSink::DataSink(PartBunch_t& beam, const std::string& basename, bool append) {
-    init(false, {}, beam.getNumParticleContainers(), basename, append, &beam);
+    const auto stem = basename.empty() ? OpalData::getInstance()->getInputBasename() : basename;
+    initStatistics(beam.getNumParticleContainers(), stem, append);
+    configurePhaseSpace(beam, stem, append);
 }
 
 void DataSink::configurePhaseSpace(PartBunch_t& beam, const std::string& basename, bool append) {
@@ -98,18 +87,13 @@ void DataSink::configurePhaseSpace(PartBunch_t& beam, const std::string& basenam
 
 void DataSink::closePhaseSpace() { h5Writers_m.clear(); }
 
-DataSink::DataSink(H5PartWrapper* h5wrapper, bool restart)
-    : DataSink(std::vector<H5PartWrapper*>{h5wrapper}, restart, 1) {}
-
-DataSink::DataSink(H5PartWrapper* h5wrapper) : DataSink(h5wrapper, false) {}
-
 opalx::moments::Request DataSink::requiredMoments(bool psDump, bool statDump, bool hasSpin) {
     opalx::moments::Request request;
     if (statDump) {
         request |= StatWriter::requiredMoments(hasSpin);
     }
     if (psDump && Options::enableHDF5) {
-        request |= H5PartWrapperForPT::requiredMoments;
+        request |= H5Writer::requiredMoments;
     }
     return request;
 }
@@ -198,23 +182,6 @@ void DataSink::storeCavityInformation() {
     h5Writers_m[0]->storeCavityInformation();
 }
 
-void DataSink::changeH5Wrappers(const std::vector<H5PartWrapper*>& h5wrappers) {
-    if (!Options::enableHDF5) {
-        return;
-    }
-
-    if (h5wrappers.size() != h5Writers_m.size()) {
-        throw OpalException(
-                "DataSink::changeH5Wrappers", "Expected " + std::to_string(h5Writers_m.size())
-                                                      + " wrappers, got "
-                                                      + std::to_string(h5wrappers.size()) + ".");
-    }
-
-    for (size_t i = 0; i < h5wrappers.size(); ++i) {
-        h5Writers_m[i]->changeH5Wrapper(h5wrappers[i]);
-    }
-}
-
 void DataSink::writeGeomToVtk(BoundaryGeometry& bg, std::string fn) {
     if (ippl::Comm->rank() == 0 && Options::enableVTK) {
         bg.writeGeomToVtk(fn);
@@ -293,27 +260,6 @@ void DataSink::dumpBinConfig(
     binConfigWriter_m->writeEntry(step, time, preMerge, binCounts, binWidths, xMin);
 }
 
-void DataSink::rewindLines() {
-    unsigned int linesToRewind = 0;
-
-    for (size_t i = 0; i < h5Writers_m.size(); ++i) {
-        double spos = h5Writers_m[i]->getLastPosition();
-        if (i < statWriters_m.size() && statWriters_m[i]->exists()) {
-            unsigned int li = statWriters_m[i]->rewindToSpos(spos);
-            statWriters_m[i]->replaceVersionString();
-            linesToRewind = std::max(linesToRewind, li);
-        }
-        h5Writers_m[i]->close();
-    }
-
-    if (linesToRewind > 0) {
-        for (size_t i = 0; i < sddsWriter_m.size(); ++i) {
-            sddsWriter_m[i]->rewindLines(linesToRewind);
-            sddsWriter_m[i]->replaceVersionString();
-        }
-    }
-}
-
 void DataSink::rewindToCheckpoint(PartBunch_t& beam) {
     for (const auto& writer : h5Writers_m) {
         writer->rewindToTime(beam.getT(), beam.getdT());
@@ -338,12 +284,8 @@ void DataSink::rewindToCheckpoint(PartBunch_t& beam) {
     }
 }
 
-void DataSink::init(
-        bool restart, const std::vector<H5PartWrapper*>& h5wrappers, size_t numParticleContainers,
-        const std::string& outputBasename, bool appendStatistics, PartBunch_t* beam) {
-    std::string fn =
-            outputBasename.empty() ? OpalData::getInstance()->getInputBasename() : outputBasename;
-
+void DataSink::initStatistics(
+        size_t numParticleContainers, const std::string& fn, bool appendStatistics) {
     lossWrCounter_m   = 0;
     StatMarkerTimer_m = IpplTimings::getTimer("Write Stat");
 
@@ -357,23 +299,4 @@ void DataSink::init(
     sddsWriter_m.clear();
     sddsWriter_m.push_back(
             sddsWriter_t(new LBalWriter(fn + std::string(".lbal"), appendStatistics)));
-
-    if (beam) {
-        configurePhaseSpace(*beam, fn, appendStatistics);
-        return;
-    }
-    h5Writers_m.clear();
-    if (Options::enableHDF5) {
-        if (h5wrappers.size() != numParticleContainers) {
-            throw OpalException(
-                    "DataSink::init",
-                    "HDF5 enabled: expected " + std::to_string(numParticleContainers)
-                            + " H5PartWrapper(s), got " + std::to_string(h5wrappers.size()) + ".");
-        }
-        for (H5PartWrapper* w : h5wrappers) {
-            h5Writers_m.push_back(h5Writer_t(new H5Writer(w, restart)));
-        }
-    } else if (!h5wrappers.empty()) {
-        throw OpalException("DataSink::init", "H5 wrappers passed while HDF5 is disabled.");
-    }
 }

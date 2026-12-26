@@ -20,8 +20,8 @@
 
 #include <memory>
 #include <string>
+#include "Moments/BeamMoments.h"
 #include "PartBunch/PartBunch.h"
-class H5PartWrapper;
 
 class H5Writer {
 public:
@@ -29,15 +29,14 @@ public:
     /// contiguous output indices independently of the tracking step counter.
     H5Writer(const std::string& path, ParticleContainer_t& particles, bool append);
     ~H5Writer();
-    H5Writer(H5PartWrapper* h5wrapper, bool restart);
 
     void close();
 
-    void changeH5Wrapper(H5PartWrapper* h5wrapper);
+    static constexpr opalx::moments::Request requiredMoments =
+            opalx::moments::Moment::Bounds | opalx::moments::Moment::MeanPosition
+            | opalx::moments::Moment::MeanMomentum | opalx::moments::Moment::Spread;
 
     void storeCavityInformation();
-
-    double getLastPosition();
 
     void rewindToTime(double checkpointTime, double timeStep);
 

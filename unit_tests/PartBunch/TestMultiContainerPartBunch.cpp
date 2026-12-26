@@ -14,6 +14,9 @@
 #include "../TemporaryDirectory.h"
 
 #include <array>
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -22,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include <hdf5.h>
 #include "AbstractObjects/OpalData.h"
 #include "Attributes/Attributes.h"
 #include "Ippl.h"
@@ -29,7 +33,6 @@
 #include "SpaceCharge/SpaceChargeFactory.h"
 #include "Structure/Beam.h"
 #include "Structure/DataSink.h"
-#include "Structure/H5PartWrapperForPT.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utility/Inform.h"
@@ -323,14 +326,14 @@ namespace {
     }
 
     TEST_F(MultiContainerPartBunchTest, DataSink_MultiContainerInit_DoesNotThrow) {
-        EXPECT_NO_THROW(DataSink(std::vector<H5PartWrapper*>{}, false, 2));
+        EXPECT_NO_THROW(DataSink(*bunch, "", false));
     }
 
     TEST_F(MultiContainerPartBunchTest, DataSink_dumpSDDS_ThrowsWhenFdextTooSmall) {
         createParticlesInContainer(0, 8u, 0.1, 0.3);
         createParticlesInContainer(1, 6u, 0.1, 0.3);
 
-        DataSink ds(std::vector<H5PartWrapper*>{}, false, 2);
+        DataSink ds(*bunch, "", false);
         std::vector<std::array<Vector_t<double, 3>, 2>> fdTooSmall;
         fdTooSmall.push_back(zeroFdPair());
 
@@ -342,7 +345,7 @@ namespace {
         createParticlesInContainer(0, 8u, 0.1, 0.3);
         createParticlesInContainer(1, 6u, 0.1, 0.3);
 
-        DataSink ds(std::vector<H5PartWrapper*>{}, false, 2);
+        DataSink ds(*bunch, "", false);
         std::vector<std::array<Vector_t<double, 3>, 2>> fd(2);
         fd[0] = zeroFdPair();
         fd[1] = zeroFdPair();
@@ -357,7 +360,7 @@ namespace {
 
         createParticlesInContainer(0, 4u, 0.1, 0.2);
 
-        DataSink ds(std::vector<H5PartWrapper*>{}, false, 2);
+        DataSink ds(*bunch, "", false);
         std::vector<std::array<Vector_t<double, 3>, 2>> fdTooSmall;
         fdTooSmall.push_back(zeroFdPair());
 
@@ -370,90 +373,77 @@ namespace {
         const bool savedH5  = Options::enableHDF5;
         Options::enableHDF5 = true;
 
-        const std::string f0 = (outputDirectory_m.path() / "test_mc_h5_c0.h5").string();
-        const std::string f1 = (outputDirectory_m.path() / "test_mc_h5_c1.h5").string();
-
-        std::vector<H5PartWrapper*> wrappers;
-        wrappers.push_back(new H5PartWrapperForPT(f0, H5_O_WRONLY));
-        wrappers.push_back(new H5PartWrapperForPT(f1, H5_O_WRONLY));
-
-        {
-            DataSink ds(wrappers, false, 2);
-            std::vector<std::array<Vector_t<double, 3>, 2>> fdTooSmall;
-            fdTooSmall.push_back(zeroFdPair());
-            EXPECT_THROW(ds.dumpH5(*bunch, fdTooSmall, outputMoments()), OpalException);
-        }
-
-        for (H5PartWrapper* w : wrappers) {
-            delete w;
-        }
+        EXPECT_THROW(DataSink(), OpalException);
+        DataSink ds(*bunch, (outputDirectory_m.path() / "test_mc_h5").string(), false);
+        std::vector<std::array<Vector_t<double, 3>, 2>> fdTooSmall{zeroFdPair()};
+        EXPECT_THROW(ds.dumpH5(*bunch, fdTooSmall, outputMoments()), OpalException);
 
         Options::enableHDF5 = savedH5;
     }
 
-    // Compare physical HDF5 objects independently of IPPL's reader, including
-    // fixed string widths, scalar versus length-one attributes and integer sizes.
-    void compareValues(hid_t reference, hid_t actual, bool attribute) {
-        const auto type  = attribute ? H5Aget_type : H5Dget_type;
-        const auto space = attribute ? H5Aget_space : H5Dget_space;
-        const auto t = type(reference), u = type(actual);
-        const auto a = space(reference), b = space(actual);
-        EXPECT_GT(H5Tequal(t, u), 0);
-        EXPECT_GT(H5Sextent_equal(a, b), 0);
-        auto read = [&](hid_t object, hid_t datatype, hid_t extent) {
-            std::vector<unsigned char> bytes(
-                    H5Tget_size(datatype) * H5Sget_simple_extent_npoints(extent));
-            EXPECT_GE(
-                    attribute ? H5Aread(object, datatype, bytes.data())
-                              : H5Dread(object, datatype, H5S_ALL, H5S_ALL, H5P_DEFAULT,
-                                        bytes.data()),
-                    0);
-            return bytes;
-        };
-        EXPECT_EQ(read(reference, t, a), read(actual, u, b));
-        H5Sclose(a);
-        H5Sclose(b);
-        H5Tclose(t);
-        H5Tclose(u);
+    // Read the physical HDF5 schema independently of the IPPL backend. Check
+    // the shape before reading so malformed output cannot overrun a test buffer.
+    template <class T>
+    std::vector<T> readNumbers(
+            hid_t group, const char* name, hid_t type, size_t count, bool attribute = false) {
+        SCOPED_TRACE(name);
+        std::vector<T> result(count);
+        auto object =
+                attribute ? H5Aopen(group, name, H5P_DEFAULT) : H5Dopen2(group, name, H5P_DEFAULT);
+        EXPECT_GE(object, 0);
+        if (object < 0) return result;
+        auto space      = attribute ? H5Aget_space(object) : H5Dget_space(object);
+        auto actualType = attribute ? H5Aget_type(object) : H5Dget_type(object);
+        EXPECT_GT(H5Tequal(actualType, type), 0);
+        EXPECT_EQ(H5Sget_simple_extent_ndims(space), 1);
+        const auto size = H5Sget_simple_extent_npoints(space);
+        EXPECT_EQ(size, count);
+        if (size == static_cast<hssize_t>(count) && count) {
+            const auto rc =
+                    attribute ? H5Aread(object, type, result.data())
+                              : H5Dread(object, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, result.data());
+            EXPECT_GE(rc, 0);
+        }
+        H5Tclose(actualType);
+        H5Sclose(space);
+        if (attribute)
+            H5Aclose(object);
+        else
+            H5Dclose(object);
+        return result;
     }
 
-    void comparePhaseSpaceGroup(hid_t ref, hid_t actual, unsigned attributes, unsigned datasets) {
+    void checkText(hid_t group, const char* name, const std::string& expected) {
+        SCOPED_TRACE(name);
+        const auto attr = H5Aopen(group, name, H5P_DEFAULT);
+        ASSERT_GE(attr, 0);
+        const auto type  = H5Aget_type(attr);
+        const auto space = H5Aget_space(attr);
+        EXPECT_EQ(H5Sget_simple_extent_type(space), H5S_SCALAR);
+        EXPECT_EQ(H5Tget_class(type), H5T_STRING);
+        EXPECT_EQ(H5Tis_variable_str(type), 0);
+        EXPECT_EQ(H5Tget_size(type), expected.size() + 1);
+        if (H5Sget_simple_extent_type(space) == H5S_SCALAR && H5Tget_class(type) == H5T_STRING
+            && H5Tis_variable_str(type) == 0) {
+            std::vector<char> value(H5Tget_size(type) + 1);
+            EXPECT_GE(H5Aread(attr, type, value.data()), 0);
+            EXPECT_STREQ(value.data(), expected.c_str());
+        }
+        H5Sclose(space);
+        H5Tclose(type);
+        H5Aclose(attr);
+    }
+
+    void checkGroup(hid_t group, unsigned attributes, unsigned links) {
         H5O_info2_t info{};
-        for (auto object : {ref, actual}) {
-            ASSERT_GE(H5Oget_info3(object, &info, H5O_INFO_NUM_ATTRS), 0);
-            ASSERT_EQ(info.num_attrs, attributes);
-            H5G_info_t group{};
-            ASSERT_GE(H5Gget_info(object, &group), 0);
-            ASSERT_EQ(group.nlinks, datasets ? datasets : 1u);
-        }
-        char name[128]{};
-        for (unsigned i = 0; i < attributes; ++i) {
-            auto a = H5Aopen_by_idx(
-                    ref, ".", H5_INDEX_NAME, H5_ITER_INC, i, H5P_DEFAULT, H5P_DEFAULT);
-            ASSERT_GT(H5Aget_name(a, sizeof(name), name), 0);
-            SCOPED_TRACE(name);
-            auto b = H5Aopen(actual, name, H5P_DEFAULT);
-            ASSERT_GE(b, 0);
-            compareValues(a, b, true);
-            H5Aclose(a);
-            H5Aclose(b);
-        }
-        for (unsigned i = 0; i < datasets; ++i) {
-            ASSERT_GT(
-                    H5Lget_name_by_idx(
-                            ref, ".", H5_INDEX_NAME, H5_ITER_INC, i, name, sizeof(name),
-                            H5P_DEFAULT),
-                    0);
-            SCOPED_TRACE(name);
-            auto a = H5Dopen2(ref, name, H5P_DEFAULT), b = H5Dopen2(actual, name, H5P_DEFAULT);
-            ASSERT_GE(b, 0);
-            compareValues(a, b, false);
-            H5Dclose(a);
-            H5Dclose(b);
-        }
+        ASSERT_GE(H5Oget_info3(group, &info, H5O_INFO_NUM_ATTRS), 0);
+        EXPECT_EQ(info.num_attrs, attributes);
+        H5G_info_t contents{};
+        ASSERT_GE(H5Gget_info(group, &contents), 0);
+        EXPECT_EQ(contents.nlinks, links);
     }
 
-    TEST_F(MultiContainerPartBunchTest, IPPLMatchesNativePhaseSpace) {
+    TEST_F(MultiContainerPartBunchTest, PhaseSpaceSchemaAndValues) {
         struct RestoreOptions {
             bool h5 = Options::enableHDF5, rank = Options::rankDump, eb = Options::ebDump,
                  qm = Options::useQMAttributes;
@@ -499,34 +489,134 @@ namespace {
                     {Vector_t<double, 3>(1., 2., 3.), Vector_t<double, 3>(4., 5., 6.)}};
             sink.dumpH5(*bunch, fields, moments);
             sink.closePhaseSpace();
-            H5PartWrapperForPT legacy(base + "-native.h5", H5_O_WRONLY);
-            legacy.writeHeader();
-            legacy.close();
-            legacy.writeStep(
-                    bunch.get(), moments[0],
-                    {{"B-ref_x", 1.},
-                     {"B-ref_z", 2.},
-                     {"B-ref_y", 3.},
-                     {"E-ref_x", 4.},
-                     {"E-ref_z", 5.},
-                     {"E-ref_y", 6.}},
-                    0);
-            auto ref    = H5Fopen((base + "-native.h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-            auto actual = H5Fopen((base + ".h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-            for (const char* group : {"/", "/Step#0"}) {
-                auto a = H5Gopen2(ref, group, H5P_DEFAULT),
-                     b = H5Gopen2(actual, group, H5P_DEFAULT);
-                ASSERT_GE(a, 0);
-                ASSERT_GE(b, 0);
-                if (group[1])
-                    comparePhaseSpaceGroup(a, b, 27, extended ? 20 : 10);
-                else
-                    comparePhaseSpaceGroup(a, b, extended ? 51 : 44, 0);
-                H5Gclose(a);
-                H5Gclose(b);
+            const auto file = H5Fopen((base + ".h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+            ASSERT_GE(file, 0);
+            const auto root = H5Gopen2(file, "/", H5P_DEFAULT);
+            const auto step = H5Gopen2(file, "Step#0", H5P_DEFAULT);
+            ASSERT_GE(root, 0);
+            ASSERT_GE(step, 0);
+            checkGroup(root, extended ? 51 : 44, 1);
+            checkGroup(step, 27, extended ? 20 : 10);
+            auto units = [&](const char* unit, std::initializer_list<const char*> names) {
+                for (auto name : names)
+                    checkText(root, (std::string(name) + "Unit").c_str(), unit);
+            };
+            units("1",
+                  {"id", "ptype", "porigin", "#gamma", "#sigma", "Step", "LocalTrackStep",
+                   "GlobalTrackStep", "NumBunch", "NumPart", "SteptoLastInj", "dump frequency"});
+            units("m", {"x", "y", "z", "SPOS", "RMSX", "centroid", "minX", "maxX", "RefPartR"});
+            units("#beta#gamma", {"px", "py", "pz", "RMSP", "MEANP", "minP", "maxP", "RefPartP"});
+            units("C", {"q", "CHARGE"});
+            units("s", {"TIME"});
+            units("rad", {"TaitBryantAngles", "dPhiGlobal"});
+            units("MeV", {"ENERGY", "dE"});
+            units("GeV", {"MASS"});
+            units("m rad", {"#varepsilon", "#varepsilon-geom"});
+            units("MV/m", {"E-ref"});
+            units("T", {"B-ref"});
+            if (extended) {
+                units("1", {"rank"});
+                units("V/m", {"Ex", "Ey", "Ez"});
+                units("T", {"Bx", "By", "Bz"});
             }
-            H5Fclose(ref);
-            H5Fclose(actual);
+            EXPECT_GT(H5Aexists(root, "OPAL_version"), 0);
+            EXPECT_EQ(
+                    readNumbers<std::int64_t>(root, "dump frequency", H5T_NATIVE_INT64, 1, true)
+                            .front(),
+                    Options::psDumpFreq);
+            EXPECT_EQ(
+                    readNumbers<double>(root, "dPhiGlobal", H5T_NATIVE_DOUBLE, 1, true).front(),
+                    OpalData::getInstance()->getGlobalPhaseShift());
+            checkText(step, "OPAL_flavour", "opal-t");
+            auto scalar = [&](const char* name) {
+                return readNumbers<double>(step, name, H5T_NATIVE_DOUBLE, 1, true).front();
+            };
+            auto vector = [&](const char* name, const Vector_t<double, 3>& expected) {
+                EXPECT_EQ(
+                        readNumbers<double>(step, name, H5T_NATIVE_DOUBLE, 3, true),
+                        (std::vector<double>{expected[0], expected[1], expected[2]}))
+                        << name;
+            };
+            const auto& m = moments.front();
+            vector("RefPartR", pc->getRefPartR());
+            vector("RefPartP", pc->getRefPartP());
+            vector("centroid", m.meanR());
+            vector("RMSX", m.rmsR());
+            vector("MEANP", m.meanP());
+            vector("RMSP", m.rmsP());
+            vector("#varepsilon", m.normalizedEmittance());
+            vector("#varepsilon-geom", m.geometricEmittance());
+            vector("minX", m.minR());
+            vector("maxX", m.maxR());
+            for (auto name : {"minP", "maxP", "TaitBryantAngles"})
+                vector(name, Vector_t<double, 3>(0.));
+            vector("B-ref", fields[0][0]);
+            vector("E-ref", fields[0][1]);
+            EXPECT_EQ(scalar("SPOS"), pc->get_sPos());
+            EXPECT_EQ(scalar("TIME"), bunch->getT());
+            EXPECT_EQ(scalar("ENERGY"), m.meanKineticEnergy());
+            EXPECT_EQ(scalar("dE"), m.stdKineticEnergy());
+            // This fixture has zero transverse momentum spread.
+            EXPECT_TRUE(std::isinf(scalar("#sigma")));
+            const auto n = pc->getTotalNum();
+            EXPECT_EQ(scalar("MASS"), n * m0_m);
+            EXPECT_EQ(scalar("CHARGE"), n * (extended ? q0_m : 2. * q0_m));
+            for (auto name : {"Step", "GlobalTrackStep", "NumBunch", "SteptoLastInj"})
+                EXPECT_EQ(
+                        readNumbers<std::int64_t>(step, name, H5T_NATIVE_INT64, 1, true).front(),
+                        std::string(name) == "NumBunch" ? 1 : 0);
+
+            // Each rank checks its own portion of the rank-ordered output.
+            const std::uint64_t local = pc->getLocalNum();
+            std::uint64_t offset      = 0;
+            MPI_Exscan(&local, &offset, 1, MPI_UINT64_T, MPI_SUM, ippl::Comm->getCommunicator());
+            if (!ippl::Comm->rank()) offset = 0;
+            const auto ids =
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->ID.getView());
+            const auto r =
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->R.getView());
+            const auto p =
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->P.getView());
+            const auto stored = readNumbers<std::int64_t>(step, "id", H5T_NATIVE_INT64, n);
+            for (size_t i = 0; i < local; ++i)
+                EXPECT_EQ(stored[offset + i], ids(i));
+            for (auto [name, value] : std::map<std::string, int>{{"bin", -4}, {"sp", 3}})
+                EXPECT_EQ(
+                        readNumbers<std::int32_t>(step, name.c_str(), H5T_NATIVE_INT32, n),
+                        std::vector<std::int32_t>(n, value));
+            const auto q = readNumbers<double>(step, "q", H5T_NATIVE_DOUBLE, n);
+            for (size_t i = 0; i < local; ++i)
+                EXPECT_EQ(q[offset + i], extended ? (i + 1) * q0_m : 2. * q0_m);
+            for (unsigned d = 0; d < 3; ++d) {
+                const std::string axis(1, "xyz"[d]);
+                auto pos = readNumbers<double>(step, axis.c_str(), H5T_NATIVE_DOUBLE, n);
+                auto mom = readNumbers<double>(step, ("p" + axis).c_str(), H5T_NATIVE_DOUBLE, n);
+                for (size_t i = 0; i < local; ++i) {
+                    EXPECT_EQ(pos[offset + i], r(i)[d]);
+                    EXPECT_EQ(mom[offset + i], p(i)[d]);
+                }
+            }
+            if (extended) {
+                const auto ranks = readNumbers<std::int32_t>(step, "rank", H5T_NATIVE_INT32, n);
+                for (size_t i = 0; i < local; ++i)
+                    EXPECT_EQ(ranks[offset + i], ippl::Comm->rank());
+                for (auto [name, value] : std::map<std::string, double>{
+                             {"Ex", 1.},
+                             {"Ey", 2.},
+                             {"Ez", 3.},
+                             {"Bx", 4.},
+                             {"By", 5.},
+                             {"Bz", 6.},
+                             {"polx", 0.},
+                             {"poly", 0.},
+                             {"polz", 1.}})
+                    EXPECT_EQ(
+                            readNumbers<double>(step, name.c_str(), H5T_NATIVE_DOUBLE, n),
+                            std::vector<double>(n, value));
+            }
+            H5Gclose(step);
+            H5Gclose(root);
+            H5Fclose(file);
             ippl::Comm->barrier();
         }
     }
@@ -666,32 +756,24 @@ namespace {
         }
 
         for (size_t c = 0; c < nContainers; ++c) {
-            auto props      = H5CreateFileProp();
-            MPI_Comm ioComm = comm;
-            ASSERT_EQ(H5SetPropFileMPIOCollective(props, &ioComm), H5_SUCCESS);
-            auto file = H5OpenFile(files[c].c_str(), H5_O_RDONLY, props);
-            H5CloseProp(props);
-            ASSERT_NE(file, static_cast<h5_file_t>(H5_ERR));
-            EXPECT_EQ(H5GetNumSteps(file), 3);
+            auto file = H5Fopen(files[c].c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+            ASSERT_GE(file, 0);
+            H5G_info_t root{};
+            ASSERT_GE(H5Gget_info(file, &root), 0);
+            EXPECT_EQ(root.nlinks, 3);
             for (int round = 0; round < 3; ++round) {
                 SCOPED_TRACE(::testing::Message() << "H5 round=" << round << " container=" << c);
-                ASSERT_EQ(H5SetStep(file, round), H5_SUCCESS);
-                // H5hut keeps the preceding step's read view; clear it before
-                // querying the new global population (which decreases here).
-                ASSERT_EQ(H5PartSetView(file, -1, -1), H5_SUCCESS);
-                const auto n = H5PartGetNumParticles(file);
-                ASSERT_EQ(n, expected[round][c].size());
-                ASSERT_EQ(H5PartSetView(file, 0, n - 1), H5_SUCCESS);
-                std::vector<h5_int64_t> ids(n);
-                ASSERT_EQ(H5PartReadDataInt64(file, "id", ids.data()), H5_SUCCESS);
-                std::array<std::vector<h5_float64_t>, 6> values;
+                auto group = H5Gopen2(file, ("Step#" + std::to_string(round)).c_str(), H5P_DEFAULT);
+                ASSERT_GE(group, 0);
+                const auto n = expected[round][c].size();
+                auto ids     = readNumbers<std::int64_t>(group, "id", H5T_NATIVE_INT64, n);
+                std::array<std::vector<double>, 6> values;
                 const std::array<const char*, 6> names{"x", "y", "z", "px", "py", "pz"};
-                for (size_t d = 0; d < names.size(); ++d) {
-                    values[d].resize(n);
-                    ASSERT_EQ(H5PartReadDataFloat64(file, names[d], values[d].data()), H5_SUCCESS);
-                }
+                for (size_t d = 0; d < names.size(); ++d)
+                    values[d] = readNumbers<double>(group, names[d], H5T_NATIVE_DOUBLE, n);
+                H5Gclose(group);
                 Snapshot actual;
-                for (h5_ssize_t i = 0; i < n; ++i) {
+                for (size_t i = 0; i < n; ++i) {
                     PhaseSpace value{};
                     for (size_t d = 0; d < value.size(); ++d)
                         value[d] = values[d][i];
@@ -699,7 +781,7 @@ namespace {
                 }
                 EXPECT_EQ(actual, expected[round][c]);
             }
-            EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
+            EXPECT_GE(H5Fclose(file), 0);
         }
     }
 
@@ -716,7 +798,6 @@ namespace {
 
         const std::string base =
                 (outputDirectory_m.path() / "test_diagnostic_checkpoint_rewind").string();
-        const std::string f0 = base + "_c0.h5";
         {
             DataSink ds(*bunch, base, false);
             std::vector<std::array<Vector_t<double, 3>, 2>> fd(2);
@@ -734,25 +815,32 @@ namespace {
             DataSink restart(*bunch, base, true);
             restart.rewindToCheckpoint(*bunch);
             bunch->setT(2.0e-12);
+            // Differentiate the replacement record from the abandoned step at the same time.
+            bunch->setGlobalTrackStep(17);
             restart.dumpH5(*bunch, fd, outputMoments());
         }
 
-        h5_prop_t props = H5CreateFileProp();
-        MPI_Comm comm   = ippl::Comm->getCommunicator();
-        ASSERT_NE(props, H5_ERR);
-        ASSERT_NE(H5SetPropFileMPIOCollective(props, &comm), H5_ERR);
-        h5_file_t file = H5OpenFile(f0.c_str(), H5_O_RDONLY, props);
-        H5CloseProp(props);
-        ASSERT_NE(file, static_cast<h5_file_t>(H5_ERR));
-        EXPECT_EQ(H5GetNumSteps(file), 2);
-        h5_float64_t time = 0.0;
-        ASSERT_EQ(H5SetStep(file, 0), H5_SUCCESS);
-        ASSERT_EQ(H5ReadStepAttribFloat64(file, "TIME", &time), H5_SUCCESS);
-        EXPECT_DOUBLE_EQ(time, 1.0e-12);
-        ASSERT_EQ(H5SetStep(file, 1), H5_SUCCESS);
-        ASSERT_EQ(H5ReadStepAttribFloat64(file, "TIME", &time), H5_SUCCESS);
-        EXPECT_DOUBLE_EQ(time, 2.0e-12);
-        ASSERT_EQ(H5CloseFile(file), H5_SUCCESS);
+        for (const auto& path : {base + "_c0.h5", base + "_c1.h5"}) {
+            auto file = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+            ASSERT_GE(file, 0);
+            H5G_info_t root{};
+            ASSERT_GE(H5Gget_info(file, &root), 0);
+            EXPECT_EQ(root.nlinks, 2);
+            for (int i = 0; i < 2; ++i) {
+                auto group = H5Gopen2(file, ("Step#" + std::to_string(i)).c_str(), H5P_DEFAULT);
+                ASSERT_GE(group, 0);
+                EXPECT_EQ(
+                        readNumbers<double>(group, "TIME", H5T_NATIVE_DOUBLE, 1, true).front(),
+                        (i + 1) * 1.e-12);
+                EXPECT_EQ(
+                        readNumbers<std::int64_t>(
+                                group, "GlobalTrackStep", H5T_NATIVE_INT64, 1, true)
+                                .front(),
+                        i == 0 ? 0 : 17);
+                H5Gclose(group);
+            }
+            EXPECT_GE(H5Fclose(file), 0);
+        }
     }
 
 }  // namespace

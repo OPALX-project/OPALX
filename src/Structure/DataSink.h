@@ -42,7 +42,6 @@
 #include <vector>
 
 class BoundaryGeometry;
-class H5PartWrapper;
 class BinConfigWriter;
 class DirichletPlaneWriter;
 
@@ -54,11 +53,7 @@ private:
     typedef std::unique_ptr<H5Writer> h5Writer_t;
 
 public:
-    /** \brief Default constructor.
-     *
-     * The default constructor is called at the start of a new calculation (as
-     * opposed to a calculation restart).
-     */
+    /// Initialize single-container statistics when HDF5 diagnostics are disabled.
     DataSink();
     /// Create one IPPL phase-space file per container and initialize statistics.
     DataSink(PartBunch_t& beam, const std::string& basename, bool append);
@@ -66,14 +61,6 @@ public:
     void configurePhaseSpace(PartBunch_t& beam, const std::string& basename, bool append);
     /// Release borrowed particle attributes before the tracking bunch is destroyed.
     void closePhaseSpace();
-    /// One H5 wrapper per particle container (when HDF5 enabled); sizes must match @p
-    /// numParticleContainers.
-    DataSink(
-            const std::vector<H5PartWrapper*>& h5wrappers, bool restart,
-            size_t numParticleContainers, const std::string& outputBasename = "",
-            bool appendStatistics = false);
-    DataSink(H5PartWrapper* h5wrapper, bool restart);
-    DataSink(H5PartWrapper* h5wrapper);
 
     /** Basename stem for per-container diagnostics: @c basename if @p numContainers<=1 else @c
      * basename_cN. */
@@ -96,7 +83,7 @@ public:
      * @brief Write H5 phase-space data with per-container external fields.
      * @param beam Borrowed particle bunch; DataSink does not own or retain it.
      * @param fdextPerContainer External field values indexed by particle container.
-     * @param moments One snapshot per container holding H5PartWrapperForPT::requiredMoments;
+     * @param moments One snapshot per container holding H5Writer::requiredMoments;
      *        empty containers are skipped.
      */
     void dumpH5(
@@ -126,8 +113,6 @@ public:
     /** \brief Write cavity information from  H5 file
      */
     void storeCavityInformation();
-
-    void changeH5Wrappers(const std::vector<H5PartWrapper*>& h5wrappers);
 
     /**
      * Write geometry points and surface triangles to vtk file
@@ -187,12 +172,7 @@ private:
     DataSink(const DataSink& ds)         = delete;
     DataSink& operator=(const DataSink&) = delete;
 
-    void rewindLines();
-
-    void init(
-            bool restart, const std::vector<H5PartWrapper*>& h5wrappers,
-            size_t numParticleContainers, const std::string& outputBasename = "",
-            bool appendStatistics = false, PartBunch_t* beam = nullptr);
+    void initStatistics(size_t numParticleContainers, const std::string& basename, bool append);
 
     std::vector<h5Writer_t> h5Writers_m;
     std::vector<statWriter_t> statWriters_m;
