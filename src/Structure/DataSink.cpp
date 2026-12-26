@@ -81,6 +81,23 @@ DataSink::DataSink(
     }
 }
 
+DataSink::DataSink(PartBunch_t& beam, const std::string& basename, bool append) {
+    init(false, {}, beam.getNumParticleContainers(), basename, append, &beam);
+}
+
+void DataSink::configurePhaseSpace(PartBunch_t& beam, const std::string& basename, bool append) {
+    closePhaseSpace();
+    if (!Options::enableHDF5) return;
+    const auto count = beam.getNumParticleContainers();
+    for (size_t i = 0; i < count; ++i) {
+        const auto path = diagnosticStemForContainer(basename, count, i) + ".h5";
+        h5Writers_m.push_back(
+                std::make_unique<H5Writer>(path, *beam.getParticleContainer(i), append));
+    }
+}
+
+void DataSink::closePhaseSpace() { h5Writers_m.clear(); }
+
 DataSink::DataSink(H5PartWrapper* h5wrapper, bool restart)
     : DataSink(std::vector<H5PartWrapper*>{h5wrapper}, restart, 1) {}
 
@@ -323,7 +340,7 @@ void DataSink::rewindToCheckpoint(PartBunch_t& beam) {
 
 void DataSink::init(
         bool restart, const std::vector<H5PartWrapper*>& h5wrappers, size_t numParticleContainers,
-        const std::string& outputBasename, bool appendStatistics) {
+        const std::string& outputBasename, bool appendStatistics, PartBunch_t* beam) {
     std::string fn =
             outputBasename.empty() ? OpalData::getInstance()->getInputBasename() : outputBasename;
 
@@ -341,6 +358,10 @@ void DataSink::init(
     sddsWriter_m.push_back(
             sddsWriter_t(new LBalWriter(fn + std::string(".lbal"), appendStatistics)));
 
+    if (beam) {
+        configurePhaseSpace(*beam, fn, appendStatistics);
+        return;
+    }
     h5Writers_m.clear();
     if (Options::enableHDF5) {
         if (h5wrappers.size() != numParticleContainers) {

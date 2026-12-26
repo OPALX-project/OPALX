@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "AbstractObjects/OpalData.h"
+#include "Attributes/Attributes.h"
 #include "Ippl.h"
 #include "PartBunch/PartBunch.h"
 #include "SpaceCharge/SpaceChargeFactory.h"
@@ -390,6 +391,146 @@ namespace {
         Options::enableHDF5 = savedH5;
     }
 
+    // Compare physical HDF5 objects independently of IPPL's reader, including
+    // fixed string widths, scalar versus length-one attributes and integer sizes.
+    void compareValues(hid_t reference, hid_t actual, bool attribute) {
+        const auto type  = attribute ? H5Aget_type : H5Dget_type;
+        const auto space = attribute ? H5Aget_space : H5Dget_space;
+        const auto t = type(reference), u = type(actual);
+        const auto a = space(reference), b = space(actual);
+        EXPECT_GT(H5Tequal(t, u), 0);
+        EXPECT_GT(H5Sextent_equal(a, b), 0);
+        auto read = [&](hid_t object, hid_t datatype, hid_t extent) {
+            std::vector<unsigned char> bytes(
+                    H5Tget_size(datatype) * H5Sget_simple_extent_npoints(extent));
+            EXPECT_GE(
+                    attribute ? H5Aread(object, datatype, bytes.data())
+                              : H5Dread(object, datatype, H5S_ALL, H5S_ALL, H5P_DEFAULT,
+                                        bytes.data()),
+                    0);
+            return bytes;
+        };
+        EXPECT_EQ(read(reference, t, a), read(actual, u, b));
+        H5Sclose(a);
+        H5Sclose(b);
+        H5Tclose(t);
+        H5Tclose(u);
+    }
+
+    void comparePhaseSpaceGroup(hid_t ref, hid_t actual, unsigned attributes, unsigned datasets) {
+        H5O_info2_t info{};
+        for (auto object : {ref, actual}) {
+            ASSERT_GE(H5Oget_info3(object, &info, H5O_INFO_NUM_ATTRS), 0);
+            ASSERT_EQ(info.num_attrs, attributes);
+            H5G_info_t group{};
+            ASSERT_GE(H5Gget_info(object, &group), 0);
+            ASSERT_EQ(group.nlinks, datasets ? datasets : 1u);
+        }
+        char name[128]{};
+        for (unsigned i = 0; i < attributes; ++i) {
+            auto a = H5Aopen_by_idx(
+                    ref, ".", H5_INDEX_NAME, H5_ITER_INC, i, H5P_DEFAULT, H5P_DEFAULT);
+            ASSERT_GT(H5Aget_name(a, sizeof(name), name), 0);
+            SCOPED_TRACE(name);
+            auto b = H5Aopen(actual, name, H5P_DEFAULT);
+            ASSERT_GE(b, 0);
+            compareValues(a, b, true);
+            H5Aclose(a);
+            H5Aclose(b);
+        }
+        for (unsigned i = 0; i < datasets; ++i) {
+            ASSERT_GT(
+                    H5Lget_name_by_idx(
+                            ref, ".", H5_INDEX_NAME, H5_ITER_INC, i, name, sizeof(name),
+                            H5P_DEFAULT),
+                    0);
+            SCOPED_TRACE(name);
+            auto a = H5Dopen2(ref, name, H5P_DEFAULT), b = H5Dopen2(actual, name, H5P_DEFAULT);
+            ASSERT_GE(b, 0);
+            compareValues(a, b, false);
+            H5Dclose(a);
+            H5Dclose(b);
+        }
+    }
+
+    TEST_F(MultiContainerPartBunchTest, IPPLMatchesNativePhaseSpace) {
+        struct RestoreOptions {
+            bool h5 = Options::enableHDF5, rank = Options::rankDump, eb = Options::ebDump,
+                 qm = Options::useQMAttributes;
+            ~RestoreOptions() {
+                Options::enableHDF5      = h5;
+                Options::rankDump        = rank;
+                Options::ebDump          = eb;
+                Options::useQMAttributes = qm;
+            }
+        } restore;
+        Options::enableHDF5 = true;
+        const auto base     = (outputDirectory_m.path() / "phase").string();
+        for (bool extended : {false, true}) {
+            SCOPED_TRACE(extended);
+            Options::useQMAttributes = Options::rankDump = Options::ebDump = extended;
+            if (extended)
+                Attributes::setRealArray(*beam->findAttribute("POLARIZATION"), {0., 0., 1.});
+            bunch = std::make_shared<PartBunch_t>(
+                    std::vector<double>{q0_m}, std::vector<double>{m0_m},
+                    std::vector<Beam*>{beam.get()}, std::vector<size_t>{kParticlesPerBeam}, 1.,
+                    "LF2", storageConfig);
+            bunch->setdT(1.e-12);
+            bunch->setT(2.e-12);
+            DataSink sink(*bunch, base, false);
+            createParticlesInContainer(0, 8, 0.1, 0.2);
+            const auto pc = bunch->getParticleContainer(0);
+            pc->setM(m0_m);
+            pc->Sp  = 3;
+            pc->Bin = short(-4);
+            if (extended) {
+                pc->E       = Vector_t<double, 3>(1., 2., 3.);
+                pc->B       = Vector_t<double, 3>(4., 5., 6.);
+                pc->Pol     = Vector_t<double, 3>(0., 0., 1.);
+                auto charge = Kokkos::create_mirror_view(pc->getQView());
+                for (size_t i = 0; i < pc->getLocalNum(); ++i)
+                    charge(i) = (i + 1) * q0_m;
+                Kokkos::deep_copy(pc->getQView(), charge);
+            } else {
+                pc->setQ(2. * q0_m);
+            }
+            const auto moments = outputMoments();
+            const std::vector<std::array<Vector_t<double, 3>, 2>> fields{
+                    {Vector_t<double, 3>(1., 2., 3.), Vector_t<double, 3>(4., 5., 6.)}};
+            sink.dumpH5(*bunch, fields, moments);
+            sink.closePhaseSpace();
+            H5PartWrapperForPT legacy(base + "-native.h5", H5_O_WRONLY);
+            legacy.writeHeader();
+            legacy.close();
+            legacy.writeStep(
+                    bunch.get(), moments[0],
+                    {{"B-ref_x", 1.},
+                     {"B-ref_z", 2.},
+                     {"B-ref_y", 3.},
+                     {"E-ref_x", 4.},
+                     {"E-ref_z", 5.},
+                     {"E-ref_y", 6.}},
+                    0);
+            auto ref    = H5Fopen((base + "-native.h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+            auto actual = H5Fopen((base + ".h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+            for (const char* group : {"/", "/Step#0"}) {
+                auto a = H5Gopen2(ref, group, H5P_DEFAULT),
+                     b = H5Gopen2(actual, group, H5P_DEFAULT);
+                ASSERT_GE(a, 0);
+                ASSERT_GE(b, 0);
+                if (group[1])
+                    comparePhaseSpaceGroup(a, b, 27, extended ? 20 : 10);
+                else
+                    comparePhaseSpaceGroup(a, b, extended ? 51 : 44, 0);
+                H5Gclose(a);
+                H5Gclose(b);
+            }
+            H5Fclose(ref);
+            H5Fclose(actual);
+            ippl::Comm->barrier();
+        }
+    }
+
     // Regression for #612: deleting witnesses must move ID and phase space together,
     // including in each container's H5 output. No tracking kick is applied here, so
     // every surviving coordinate and normalized momentum must remain exactly unchanged.
@@ -468,17 +609,12 @@ namespace {
             bool value;
             ~RestoreH5Option() { Options::enableHDF5 = value; }
         } restoreH5{savedH5};
-        std::vector<std::unique_ptr<H5PartWrapperForPT>> owners;
-        std::vector<H5PartWrapper*> wrappers;
+        const auto base = (outputDirectory_m.path() / "deletion").string();
         std::array<std::string, nContainers> files;
-        for (size_t c = 0; c < nContainers; ++c) {
-            files[c] = (outputDirectory_m.path() / ("deletion_c" + std::to_string(c) + ".h5"))
-                               .string();
-            owners.push_back(std::make_unique<H5PartWrapperForPT>(files[c], H5_O_WRONLY));
-            wrappers.push_back(owners.back().get());
-        }
+        for (size_t c = 0; c < nContainers; ++c)
+            files[c] = base + "_c" + std::to_string(c) + ".h5";
         {
-            DataSink ds(wrappers, false, nContainers);
+            DataSink ds(*bunch, base, false);
             std::vector<std::array<Vector_t<double, 3>, 2>> fd(nContainers, zeroFdPair());
             for (int round = 0; round < 3; ++round) {
                 for (size_t c = 0; c < nContainers; ++c) {
@@ -528,7 +664,6 @@ namespace {
                 ds.dumpH5(*bunch, fd, outputMoments());
             }
         }
-        owners.clear();
 
         for (size_t c = 0; c < nContainers; ++c) {
             auto props      = H5CreateFileProp();
@@ -582,13 +717,8 @@ namespace {
         const std::string base =
                 (outputDirectory_m.path() / "test_diagnostic_checkpoint_rewind").string();
         const std::string f0 = base + "_c0.h5";
-        const std::string f1 = base + "_c1.h5";
-        auto w0              = std::make_unique<H5PartWrapperForPT>(f0, H5_O_WRONLY);
-        auto w1              = std::make_unique<H5PartWrapperForPT>(f1, H5_O_WRONLY);
-        std::vector<H5PartWrapper*> wrappers{w0.get(), w1.get()};
-
         {
-            DataSink ds(wrappers, false, 2, base);
+            DataSink ds(*bunch, base, false);
             std::vector<std::array<Vector_t<double, 3>, 2>> fd(2);
             fd[0] = zeroFdPair();
             fd[1] = zeroFdPair();
@@ -600,12 +730,12 @@ namespace {
             ds.dumpH5(*bunch, fd, outputMoments());
 
             bunch->setT(1.0e-12);
-            ds.rewindToCheckpoint(*bunch);
+            ds.closePhaseSpace();
+            DataSink restart(*bunch, base, true);
+            restart.rewindToCheckpoint(*bunch);
             bunch->setT(2.0e-12);
-            ds.dumpH5(*bunch, fd, outputMoments());
+            restart.dumpH5(*bunch, fd, outputMoments());
         }
-        w0.reset();
-        w1.reset();
 
         h5_prop_t props = H5CreateFileProp();
         MPI_Comm comm   = ippl::Comm->getCommunicator();

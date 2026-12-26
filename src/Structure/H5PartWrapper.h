@@ -42,6 +42,7 @@ public:
     virtual ~H5PartWrapper();
 
     void close();
+    const std::string& fileName() const { return fileName_m; }
 
     double getLastPosition();
     bool startedFromExistingFile() const;

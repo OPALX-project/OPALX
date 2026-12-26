@@ -107,6 +107,20 @@ cd OPALX/tools
 
 ### Setting up cmake
 
+Phase-space output requires IPPL with standalone H5Part writing, reading and
+rewind support. Until these extensions reach upstream master, use the local
+`codex/standalone-h5part` checkout. From the OPALX repository root, run
+
+```bash
+cmake -S . -B build_openmp -DPLATFORMS=OPENMP -DOPALX_ENABLE_UNIT_TESTS=ON \
+    -DFETCHCONTENT_SOURCE_DIR_IPPL="$HOME/git/ippl-io"
+```
+
+Use the same source override for other build configurations. IPPL supplies
+parallel HDF5 1.14.6 and H5hut for the bundled build. All HDF5 consumers
+share these libraries.
+
+
 For single-configuration generators, use `-DCMAKE_BUILD_TYPE=Debug` (or
 `Release`, `RelWithDebInfo`, `MinSizeRel`). When no build type is specified, OPALX
 defaults to `RelWithDebInfo`. An existing cached value is preserved until changed
@@ -183,21 +197,20 @@ For the release mode, use `Release` instead of `Debug` as the argument for `-DCM
 For an existing parallel H5hut installation, enable both installed dependency
 options and use the HDF5 and MPI installations that H5hut was built against.
 Add the dependency prefixes to `CMAKE_PREFIX_PATH`. For an H5hut installation
-without a CMake package, the finder also accepts the `H5HUT_INCLUDE_DIR` and
-`H5HUT_LIBRARY_DIR` environment variables. Set `H5hut_DIR` to the directory
+without a CMake package, set `H5hut_ROOT` to its installation prefix. Set `H5hut_DIR` to the directory
 containing `H5hutConfig.cmake` if CMake cannot find the package in its prefix.
 
 IPPL options such as `IPPL_ENABLE_TESTS` and `IPPL_ENABLE_ALPINE` are not OPALX
 options: given on the command line or by a preset, they reach the IPPL build
 unchanged, and otherwise IPPL's defaults apply (both OFF). OPALX itself always sets
-`IPPL_ENABLE_FFT` and `IPPL_ENABLE_SOLVERS` to ON and `IPPL_PLATFORMS` to
+`IPPL_ENABLE_FFT`, `IPPL_ENABLE_SOLVERS` and `IPPL_ENABLE_H5HUT` to ON and `IPPL_PLATFORMS` to
 `OPALX_PLATFORMS`.
 
 Dependency version/ref options:
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `IPPL_GIT_TAG` | `3.6.0` | IPPL branch, tag, commit, or release version to fetch. Numeric release shorthand such as `3.6.0` is resolved to `IPPL-3.6.0`. |
+| `IPPL_GIT_TAG` | `master` | IPPL branch, tag, commit, or release version to fetch. Numeric release shorthand such as `3.6.0` is resolved to `IPPL-3.6.0`. |
 | `Kokkos_VERSION` | `5.2.0` | Kokkos version requested by IPPL. A plain version asks CMake to use an installed Kokkos of that version or newer; use `git.<tag>`, `git.<branch>`, or `git.<sha>` to request a source checkout ref. |
 | `Heffte_VERSION` | `2.4.0` | Heffte version requested by IPPL when FFT support is enabled. A plain version asks CMake to use an installed Heffte of that version or newer; use `git.<tag>`, `git.<branch>`, or `git.<sha>` to request a source checkout ref. |
 

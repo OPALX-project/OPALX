@@ -60,6 +60,12 @@ public:
      * opposed to a calculation restart).
      */
     DataSink();
+    /// Create one IPPL phase-space file per container and initialize statistics.
+    DataSink(PartBunch_t& beam, const std::string& basename, bool append);
+    /// Replace bindings when a follow-up TRACK supplies a new bunch.
+    void configurePhaseSpace(PartBunch_t& beam, const std::string& basename, bool append);
+    /// Release borrowed particle attributes before the tracking bunch is destroyed.
+    void closePhaseSpace();
     /// One H5 wrapper per particle container (when HDF5 enabled); sizes must match @p
     /// numParticleContainers.
     DataSink(
@@ -186,7 +192,7 @@ private:
     void init(
             bool restart, const std::vector<H5PartWrapper*>& h5wrappers,
             size_t numParticleContainers, const std::string& outputBasename = "",
-            bool appendStatistics = false);
+            bool appendStatistics = false, PartBunch_t* beam = nullptr);
 
     std::vector<h5Writer_t> h5Writers_m;
     std::vector<statWriter_t> statWriters_m;
