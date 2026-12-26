@@ -17,12 +17,8 @@
 #include "Fields/FM1DProfile1.h"
 #include "Fields/FM1DProfile2.h"
 #include "Fields/FM2DElectroStatic.h"
-#include "Fields/FM3DH5Block.h"
-#include "Fields/FM3DH5BlockBase.h"
-#include "Fields/FM3DH5Block_nonscale.h"
 #include "Fields/FM3DMagnetoStatic.h"
 #include "Fields/FM3DMagnetoStaticExtended.h"
-#include "Fields/FM3DMagnetoStaticH5Block.h"
 #include "Fields/FMDummy.h"
 */
 
@@ -38,7 +34,7 @@
 #include "Utilities/GeneralOpalException.h"
 #include "Utilities/Util.h"
 
-#include "H5hut.h"
+#include "Stream/IO/IOReader.h"
 
 #include <Kokkos_Core.hpp>
 
@@ -87,17 +83,23 @@ namespace {
  * corresponding subclass, and adds it to the dictionary.
  *
  * @param Filename Absolute path to the fieldmap file.
- * @param fast Not implemented. Previously attempted to load a "fast" version.
+ * @param fast Select the legacy dynamic H5Block amplitude conversion.
  * @param zReverse Load the map mirrored in z with the longitudinal component
  * negated. Only G4beamline cylinder maps support this; the other readers throw
  * when it is set.
  * @return Fieldmap* Pointer to the managed fieldmap instance.
  */
-Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool /*fast*/, bool zReverse) {
+Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool fast, bool zReverse) {
     std::map<std::string, FieldmapDescription>::iterator position =
             FieldmapDictionary.find(Filename);
     /// Found matching entry?
     if (position != FieldmapDictionary.end()) {
+        if (position->second.Type == T3DDynamicH5Block
+            && static_cast<FM3DDynamic*>(position->second.Map)->fastH5_m != fast) {
+            throw GeneralOpalException(
+                    "Fieldmap::getFieldmap()",
+                    "Conflicting FAST settings for H5Block field map '" + Filename + "'");
+        }
         // The cache is keyed on the filename alone, so the same file cannot be
         // held in two orientations at once.
         if ((*position).second.Map->isZReversed() != zReverse) {
@@ -163,6 +165,12 @@ Fieldmap* Fieldmap::getFieldmap(std::string Filename, bool /*fast*/, bool zRever
                                 FieldmapDescription(T2DDynamic, new FM2DDynamic(Filename))));
                 return (*position.first).second.Map;
                 break;
+
+            case T3DDynamicH5Block:
+            case T3DMagnetoStaticH5Block:
+                position = FieldmapDictionary.emplace(
+                        Filename, FieldmapDescription(type, new FM3DDynamic(Filename, type, fast)));
+                return position.first->second.Map;
 
             case T3DDynamic:
                 position = FieldmapDictionary.insert(
@@ -250,12 +258,34 @@ MapType Fieldmap::readHeader(std::string Filename) {
         throw GeneralOpalException(
                 "Fieldmap::readHeader()", "File '" + Filename + "' doesn't exist");
 
-    std::ifstream File(Filename.c_str());
+    std::ifstream File(Filename, std::ios::binary);
     if (!File.good()) {
         std::cerr << "could not open file " << Filename << std::endl;
         return UNKNOWN;
     }
 
+    // Check the binary signature before the text parser strips non-ASCII bytes.
+    char signature[8];
+    if (File.read(signature, sizeof(signature))
+        && std::memcmp(signature, "\211HDF\r\n\032\n", sizeof(signature)) == 0) {
+        File.close();
+        try {
+            ippl::IOReader reader(Filename, ippl::Comm->getCommunicator());
+            reader.open();
+            if (reader.info().iterations.empty()) return UNKNOWN;
+            const auto first = reader.inspect(0);
+            reader.close();
+            for (const auto& field : first.fields) {
+                if (field.name == "Bfield") return T3DMagnetoStaticH5Block;
+                if (field.name == "Hfield") return T3DDynamicH5Block;
+            }
+            return UNKNOWN;
+        } catch (const IpplException& error) {
+            throw GeneralOpalException("Fieldmap::readHeader()", Filename + ": " + error.what());
+        }
+    }
+    File.clear();
+    File.seekg(0);
     getLine(File, lines_read_m, buffer);
     std::istringstream interpreter(buffer, std::istringstream::in);
 
@@ -307,43 +337,6 @@ MapType Fieldmap::readHeader(std::string Filename) {
     }
 
     if (std::strcmp(magicnumber, "1DEl") == 0) return T1DElectroStatic;
-
-    if (std::strcmp(magicnumber, "\211HDF") == 0) {
-        h5_err_t h5err [[maybe_unused]] = 0;
-        char name[20];
-        h5_size_t len_name = sizeof(name);
-        h5_prop_t props    = H5CreateFileProp();
-        MPI_Comm comm      = ippl::Comm->getCommunicator();
-        h5err              = H5SetPropFileMPIOCollective(props, &comm);
-        PAssert(h5err != H5_ERR);
-        h5_file_t file = H5OpenFile(Filename.c_str(), H5_O_RDONLY, props);
-        PAssert(file != (h5_file_t)H5_ERR);
-        H5CloseProp(props);
-
-        h5err = H5SetStep(file, 0);
-        PAssert(h5err != H5_ERR);
-
-        h5_int64_t num_fields = H5BlockGetNumFields(file);
-        PAssert(num_fields != H5_ERR);
-        MapType maptype = UNKNOWN;
-
-        for (h5_ssize_t i = 0; i < num_fields; ++i) {
-            h5err = H5BlockGetFieldInfo(
-                    file, (h5_size_t)i, name, len_name, nullptr, nullptr, nullptr, nullptr);
-            PAssert(h5err != H5_ERR);
-            // using field name "Bfield" and "Hfield" to distinguish the type
-            if (std::strcmp(name, "Bfield") == 0) {
-                maptype = T3DMagnetoStaticH5Block;
-                break;
-            } else if (std::strcmp(name, "Hfield") == 0) {
-                maptype = T3DDynamicH5Block;
-                break;
-            }
-        }
-        h5err = H5CloseFile(file);
-        PAssert(h5err != H5_ERR);
-        if (maptype != UNKNOWN) return maptype;
-    }
 
     if (std::strcmp(magicnumber, "Astr") == 0) {
         char tmpString[3] = "  ";

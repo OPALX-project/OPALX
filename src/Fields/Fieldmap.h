@@ -68,8 +68,9 @@ public:
      * Use this factory method to obtain a field map. It checks the cache
      * (FieldmapDictionary) first.
      * @param Filename The path to the field map file.
-     * @param fast If true, load a "fast" version if available
-     * (implementation dependent).
+     * @param fast For dynamic H5Block, convert MV/m and MA/m to V/m and T.
+     * With false, read amplitudes directly as V/m and T.
+     * @note Detection and loading of H5Block maps are collective on ippl::Comm.
      * @param zReverse If true, mirror the map in z and negate the longitudinal
      * component on load. Only supported by readers that document it; the
      * others throw when it is set.

@@ -271,6 +271,13 @@ void RFCavity::initialise(PartBunch_t* bunch) {
     RefPartBunch_m = bunch;
 
     fieldmap_m = Fieldmap::getFieldmap(filename_m, fast_m);
+    if (fieldmap_m->getType() == T3DMagnetoStaticH5Block) {
+        Fieldmap::freeMap(filename_m);
+        fieldmap_m = nullptr;
+        throw GeneralOpalException(
+                "RFCavity::initialise",
+                "Static H5Block map '" + filename_m + "' requires a FIELDMAP element");
+    }
     fieldmap_m->getFieldDimensions(startField_m, endField_m);
     if (endField_m <= startField_m) {
         throw GeneralOpalException(

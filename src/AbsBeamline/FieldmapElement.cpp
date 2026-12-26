@@ -43,6 +43,7 @@ namespace {
             case T2DMagnetoStatic:
             case T2DMagnetoStatic_cspline:
             case TG4BL2DMagnetoStatic:
+            case T3DMagnetoStaticH5Block:
             case TG4BL3DGrid:
                 return true;
             default:
