@@ -38,6 +38,7 @@ jobs:
           cd build_serial
           cmake .. \
             -DCMAKE_BUILD_TYPE=Debug \
+            -DIPPL_GIT_TAG="${{ github.event.pull_request.number == 718 && 'codex/standalone-h5part' || 'master' }}" \
             -DPLATFORMS=SERIAL \
             -DOPALX_ENABLE_UNIT_TESTS=ON
 

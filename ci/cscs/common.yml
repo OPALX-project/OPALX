@@ -13,6 +13,11 @@ include:
       else
         export CDASH_LABEL="$CI_COMMIT_REF_SLUG"
       fi
+      # OPALX #718 needs the standalone readers and writers from IPPL #644.
+      case "$CDASH_LABEL" in
+        PR-718|Merge-Queue-PR-718) export IPPL_GIT_TAG=codex/standalone-h5part ;;
+        *) export IPPL_GIT_TAG=master ;;
+      esac
     - echo "CDASH_LABEL=$CDASH_LABEL (from CI_COMMIT_REF_NAME $CI_COMMIT_REF_NAME)"
 
 stages:
