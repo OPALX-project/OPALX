@@ -27,3 +27,5 @@ add_opalx_test(TestLossDataSinkMPI
 add_opalx_test(TestCheckpointFile USE_GTEST_MAIN)
 add_opalx_test(TestCheckpointFileMPI SOURCES TestCheckpointFile.cpp NUM_PROCS 2 USE_GTEST_MAIN)
 add_opalx_test(TestMeshGenerator USE_GTEST_MAIN)
+add_opalx_test(TestBoundaryGeometry USE_GTEST_MAIN TIMEOUT 20)
+add_opalx_test(TestBoundaryGeometryMPI SOURCES TestBoundaryGeometry.cpp NUM_PROCS 2 USE_GTEST_MAIN TIMEOUT 20)

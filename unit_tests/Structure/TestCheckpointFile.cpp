@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 #include "../TemporaryDirectory.h"
 
-#include <H5hut.h>
+#include <hdf5.h>
 #include "AbstractObjects/OpalData.h"
 #include "Algorithms/CoordinateSystemTrafo.h"
 #include "Algorithms/Quaternion.hpp"
@@ -246,32 +246,40 @@ namespace {
         }
         const auto path = (directory_m.path() / "mixed.h5").string();
         CheckpointFile::write(path, *source, 1, 2);
-        // Read with native H5Part to verify the v1 physical schema independently.
-        MPI_Comm self = MPI_COMM_SELF;
-        auto props    = H5CreateFileProp();
-        H5SetPropFileMPIOCollective(props, &self);
-        auto file = H5OpenFile(path.c_str(), H5_O_RDONLY, props);
-        H5CloseProp(props);
-        ASSERT_NE(file, static_cast<h5_file_t>(H5_ERR));
-        h5_int64_t version = 0;
-        EXPECT_EQ(H5ReadFileAttribInt64(file, "OPALXCheckpointFormat", &version), H5_SUCCESS);
+        // Verify the v1 physical schema independently of IPPL.
+        auto file = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(file, 0);
+        auto attr            = H5Aopen(file, "OPALXCheckpointFormat", H5P_DEFAULT);
+        std::int64_t version = 0;
+        EXPECT_GE(H5Aread(attr, H5T_NATIVE_INT64, &version), 0);
+        H5Aclose(attr);
         EXPECT_EQ(version, 1);
-        EXPECT_EQ(H5GetNumSteps(file), 3);
+        H5G_info_t info{};
+        EXPECT_GE(H5Gget_info(file, &info), 0);
+        EXPECT_EQ(info.nlinks, 3);
         for (int ci = 0; ci < 3; ++ci) {
-            ASSERT_EQ(H5SetStep(file, ci), H5_SUCCESS);
-            EXPECT_EQ(H5GetNumStepAttribs(file), 12);
-            EXPECT_EQ(H5PartGetNumParticles(file), counts[ci]);
-            EXPECT_EQ(H5PartGetNumDatasets(file), ci == 1 ? 14 : 11);
-            EXPECT_EQ(H5PartHasDataset(file, "polx"), ci == 1);
-            h5_int64_t type = 0;
-            h5_size_t size  = 0;
-            EXPECT_EQ(H5PartGetDatasetInfoByName(file, "bin", &type, &size), H5_SUCCESS);
-            EXPECT_EQ(type, H5_INT32_T);
-            EXPECT_EQ(size, counts[ci]);
-            EXPECT_EQ(H5PartGetDatasetInfoByName(file, "id", &type, &size), H5_SUCCESS);
-            EXPECT_EQ(type, H5_INT64_T);
+            auto step = H5Gopen2(file, ("Step#" + std::to_string(ci)).c_str(), H5P_DEFAULT);
+            H5O_info2_t object{};
+            EXPECT_GE(H5Oget_info3(step, &object, H5O_INFO_NUM_ATTRS), 0);
+            EXPECT_EQ(object.num_attrs, 12);
+            EXPECT_GE(H5Gget_info(step, &info), 0);
+            EXPECT_EQ(info.nlinks, ci == 1 ? 14 : 11);
+            EXPECT_EQ(H5Lexists(step, "polx", H5P_DEFAULT), ci == 1);
+            for (auto name : {"bin", "id"}) {
+                auto dataset = H5Dopen2(step, name, H5P_DEFAULT);
+                auto type    = H5Dget_type(dataset);
+                auto space   = H5Dget_space(dataset);
+                EXPECT_EQ(H5Tget_class(type), H5T_INTEGER);
+                EXPECT_EQ(H5Tget_sign(type), H5T_SGN_2);
+                EXPECT_EQ(H5Tget_size(type), std::string_view(name) == "bin" ? 4 : 8);
+                EXPECT_EQ(H5Sget_simple_extent_npoints(space), counts[ci]);
+                H5Sclose(space);
+                H5Tclose(type);
+                H5Dclose(dataset);
+            }
+            H5Gclose(step);
         }
-        EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
+        EXPECT_GE(H5Fclose(file), 0);
 
         auto target         = create();
         const auto metadata = CheckpointFile::read(path, *target);

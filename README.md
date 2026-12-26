@@ -90,13 +90,6 @@ BLAS/LAPACK and LAPACKE 3.12.1 are fetched with a pinned archive checksum;
 no separate LAPACK installation is needed. Select a non-default compiler with
 `-DCMAKE_Fortran_COMPILER=/path/to/compiler`.
 
-```
-ippl/3.6.0
-hdf5/1.10.8_slurm  
-H5hut/2.0.0rc6_slurm  
-gtest/1.13.0-1
-```
-
 ## Building OPALX
 
 ```bash
@@ -107,9 +100,10 @@ cd OPALX/tools
 
 ### Setting up cmake
 
-Phase-space output requires IPPL with standalone H5Part writing, reading and
-rewind support. Until these extensions reach upstream master, use the local
-`codex/standalone-h5part` checkout. From the OPALX repository root, run
+OPALX requires IPPL with standalone H5Part reading, writing and rewind,
+H5Block field I/O and H5Fed triangle mesh reading. Until these extensions
+reach upstream master, use the local `codex/standalone-h5part` checkout.
+From the OPALX repository root, run
 
 ```bash
 cmake -S . -B build_openmp -DPLATFORMS=OPENMP -DOPALX_ENABLE_UNIT_TESTS=ON \
@@ -180,7 +174,6 @@ For the release mode, use `Release` instead of `Debug` as the argument for `-DCM
 |------|---------|-------------|
 | `OPALX_EMBED_BUILD_METADATA` | OFF | Embeds user, machine, and date metadata into `BuildInfo.h`; leave OFF to reduce rebuild churn. |
 | `OPALX_USE_INSTALLED_HDF5` | OFF | Uses an existing HDF5 installation. |
-| `OPALX_USE_INSTALLED_H5HUT` | OFF | Uses an existing H5hut installation. |
 | `OPALX_USE_INSTALLED_GTEST` | OFF |  Disables the use of system-built GoogleTest dependency. |
 | `OPALX_ENABLE_UNIT_TESTS` | OFF | Disables building unit tests using GoogleTest. |
 | `OPALX_ENABLE_EXAMPLES` | OFF | Disables building the Example module. |
@@ -194,11 +187,7 @@ For the release mode, use `Release` instead of `Debug` as the argument for `-DCM
 | `OPALX_FIELD_DEBUG` | OFF | Disables FieldSolver field-dump debug code; emits field dumps during simulation when enabled. |
 | `OPALX_USE_KOKKOS_MATH_CONSTANTS` | ON | Sources `Physics.h` mathematical constants such as `pi`, `e`, and `log10e` from `Kokkos::numbers`; turn OFF to use literal fallback values. |
 
-For an existing parallel H5hut installation, enable both installed dependency
-options and use the HDF5 and MPI installations that H5hut was built against.
-Add the dependency prefixes to `CMAKE_PREFIX_PATH`. For an H5hut installation
-without a CMake package, set `H5hut_ROOT` to its installation prefix. Set `H5hut_DIR` to the directory
-containing `H5hutConfig.cmake` if CMake cannot find the package in its prefix.
+IPPL manages the H5hut backend, including dependency discovery and the bundled revision.
 
 IPPL options such as `IPPL_ENABLE_TESTS` and `IPPL_ENABLE_ALPINE` are not OPALX
 options: given on the command line or by a preset, they reach the IPPL build
