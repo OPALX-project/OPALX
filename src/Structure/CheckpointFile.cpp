@@ -267,7 +267,7 @@ CheckpointFile::Metadata CheckpointFile::read(const std::string& fileName, PartB
         }
 
         for (std::size_t ci = 0; ci < metadata.numContainers; ++ci) {
-            auto pc = bunch.getParticleContainer(ci);
+            auto pc      = bunch.getParticleContainer(ci);
             int occupied = !pc || pc->getLocalNum() != 0;
             MPI_Allreduce(
                     MPI_IN_PLACE, &occupied, 1, MPI_INT, MPI_MAX, ippl::Comm->getCommunicator());
