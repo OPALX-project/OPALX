@@ -23,6 +23,7 @@ endif()
 add_opalx_test(TestLossDataSink USE_GTEST_MAIN)
 add_opalx_test(TestLossDataSinkMPI
               SOURCES TestLossDataSink.cpp NUM_PROCS 2 TIMEOUT 60 USE_GTEST_MAIN
-              ARGS --gtest_filter=LossDataSinkTest.EmptySinkDestructionIsRankLocal:LossDataSinkTest.EmptySinkUnwindingIsRankLocal:LossDataSinkTest.AsciiCreationDecisionIsCollectiveAcrossFileViews:LossDataSinkTest.OutputInspectionFailureIsCollective)
+              ARGS --gtest_filter=LossDataSinkTest.EmptySinkDestructionIsRankLocal:LossDataSinkTest.EmptySinkUnwindingIsRankLocal:LossDataSinkTest.AsciiCreationDecisionIsCollectiveAcrossFileViews:LossDataSinkTest.OutputInspectionFailureIsCollective:LossDataSinkTest.Buffered*:LossDataSinkTest.RewindH5*)
 add_opalx_test(TestCheckpointFile USE_GTEST_MAIN)
+add_opalx_test(TestCheckpointFileMPI SOURCES TestCheckpointFile.cpp NUM_PROCS 2 USE_GTEST_MAIN)
 add_opalx_test(TestMeshGenerator USE_GTEST_MAIN)

@@ -72,7 +72,9 @@
  *   and other bookkeeping that is not exposed through the public interface.
  */
 
+#include <H5hut.h>
 #include <gtest/gtest.h>
+#include <mpi.h>
 #include <unistd.h>
 
 #include "Ippl.h"
@@ -609,6 +611,77 @@ namespace {
 
         EXPECT_NEAR(stat.meanKineticEnergy_m, 6.6, 1.0e-6);
         EXPECT_NEAR(stat.totalMass_m, 0.51099895, 1.0e-12);
+    }
+
+    TEST_F(LossDataSinkTest, BufferedLossSchemaAppendAndRewind) {
+        const auto base = temporaryDirectory("buffered") + "/monitor";
+        const auto path = base + ".h5";
+        LossDataSink sink(base, true);
+        const auto r  = makeVector(1., 2., 3.);
+        const auto p  = makeVector(4., 5., 6.);
+        const auto id = std::int64_t{1} << 40;
+        auto save     = [&](int step, bool extended, OpalData::OpenMode mode) {
+            sink.addReferenceParticle(r, p, 2.e-9, 0.75, step);
+            if (ippl::Comm->rank() == ippl::Comm->size() - 1) {
+                auto particle = makeParticle(id + step, r, p, 1.e-9);
+                if (extended) {
+                    particle.setPol(makeVector(.25, .5, -.25));
+                    sink.addParticle(particle, std::pair<int, short>{7, 2});
+                } else {
+                    sink.addParticle(particle);
+                }
+            }
+            sink.save(1, mode);
+        };
+        save(4, false, OpalData::OpenMode::WRITE);
+        save(8, true, OpalData::OpenMode::APPEND);
+        LossDataSink::rewindH5ToGlobalTrackStep(path, 8);
+        save(9, true, OpalData::OpenMode::APPEND);
+        EXPECT_EQ(readGlobalTrackSteps(path), (std::vector<h5_int64_t>{4, 9}));
+
+        auto file = openCollectiveH5(path, H5_O_RDONLY);
+        char unit[32]{};
+        EXPECT_EQ(H5ReadFileAttribString(file, "RefPartPUnit", unit), H5_SUCCESS);
+        EXPECT_STREQ(unit, "#beta#gamma");
+        EXPECT_EQ(H5GetNumFileAttribs(file), 32);
+        for (int step : {0, 1}) {
+            ASSERT_EQ(H5SetStep(file, step), H5_SUCCESS);
+            EXPECT_EQ(H5GetNumStepAttribs(file), 18);
+            EXPECT_EQ(H5PartGetNumParticles(file), 1);
+            EXPECT_EQ(H5PartGetNumDatasets(file), step ? 15 : 10);
+            ASSERT_EQ(H5PartSetView(file, 0, 0), H5_SUCCESS);
+            h5_int64_t value = 0;
+            EXPECT_EQ(H5PartReadDataInt64(file, "id", &value), H5_SUCCESS);
+            EXPECT_EQ(value, id + (step ? 9 : 4));
+            double ref[3]{};
+            EXPECT_EQ(H5ReadStepAttribFloat64(file, "RefPartR", ref), H5_SUCCESS);
+            EXPECT_EQ(ref[1], 2.);
+            for (auto [name, expected] : std::vector<std::pair<const char*, double>>{
+                         {"x", 1.},
+                         {"y", 2.},
+                         {"z", 3.},
+                         {"px", 4.},
+                         {"py", 5.},
+                         {"pz", 6.},
+                         {"q", -1.e-17},
+                         {"m", .51099895},
+                         {"time", 1.e-9}}) {
+                double data = 0.;
+                EXPECT_EQ(H5PartReadDataFloat64(file, name, &data), H5_SUCCESS);
+                EXPECT_EQ(data, expected) << name;
+            }
+            if (step) {
+                double spin = 0.;
+                EXPECT_EQ(H5PartReadDataFloat64(file, "polz", &spin), H5_SUCCESS);
+                EXPECT_EQ(spin, -.25);
+                EXPECT_EQ(H5PartReadDataInt64(file, "turn", &value), H5_SUCCESS);
+                EXPECT_EQ(value, 7);
+                EXPECT_EQ(H5PartReadDataInt64(file, "bunchNumber", &value), H5_SUCCESS);
+                EXPECT_EQ(value, 2);
+            }
+            H5PartResetView(file);
+        }
+        EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
     }
 
     TEST_F(LossDataSinkTest, RewindH5RemovesCheckpointAndLaterStepsBeforeAppend) {

@@ -1,3 +1,5 @@
+#include <H5hut.h>
+#include <mpi.h>
 #include <unistd.h>
 #include <array>
 #include <cmath>

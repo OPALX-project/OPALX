@@ -17,7 +17,8 @@
 //
 #include "Structure/LossDataSink.h"
 
-#include "Structure/H5FileSpace.h"
+#include "Stream/IO/IOReader.h"
+#include "Stream/IO/IOWriter.h"
 
 #include "AbstractObjects/OpalData.h"
 #include "BuildInfo.h"
@@ -31,7 +32,6 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
-#include <functional>
 #include <limits>
 #include <numeric>
 #include <sstream>
@@ -39,205 +39,58 @@
 
 extern Inform* gmsg;
 
-void LossDataSink::writeFileAttribString(const char* attribute, const char* value) {
-    const h5_int64_t h5err = H5WriteFileAttribString(H5file_m, attribute, value);
-
-    if (h5err <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to write string attribute " << attribute << " to file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::writeFileAttribString", ss.str());
-    }
-}
-
-void LossDataSink::writeStepAttribFloat64(
-        const char* attribute, const h5_float64_t* value, h5_int64_t size) {
-    const h5_int64_t h5err = H5WriteStepAttribFloat64(H5file_m, attribute, value, size);
-
-    if (h5err <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to write float64 attribute " << attribute << " to file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::writeStepAttribFloat64", ss.str());
-    }
-}
-
-void LossDataSink::writeStepAttribInt64(
-        const char* attribute, const h5_int64_t* value, h5_int64_t size) {
-    const h5_int64_t h5err = H5WriteStepAttribInt64(H5file_m, attribute, value, size);
-
-    if (h5err <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to write int64 attribute " << attribute << " to file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::writeStepAttribInt64", ss.str());
-    }
-}
-
-void LossDataSink::writeDataFloat64(const char* name, const h5_float64_t* value) {
-    const h5_int64_t h5err = H5PartWriteDataFloat64(H5file_m, name, value);
-
-    if (h5err <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to write float64 data " << name << " to file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::writeDataFloat64", ss.str());
-    }
-}
-
-void LossDataSink::writeDataInt64(const char* name, const h5_int64_t* value) {
-    const h5_int64_t h5err = H5PartWriteDataInt64(H5file_m, name, value);
-
-    if (h5err <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to write int64 data " << name << " to file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::writeDataInt64", ss.str());
-    }
-}
-
-void LossDataSink::setStep() {
-    const h5_int64_t h5err = H5SetStep(H5file_m, H5call_m);
-
-    if (h5err <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to set step " << H5call_m << " in file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::setStep", ss.str());
-    }
-}
-
-void LossDataSink::getNumSteps() {
-    H5call_m = H5GetNumSteps(H5file_m);
-
-    if (H5call_m <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to get number of steps of file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::getNumSteps", ss.str());
-    }
-}
-
-void LossDataSink::setNumParticles(h5_int64_t num) {
-    const h5_int64_t h5err = H5PartSetNumParticles(H5file_m, num);
-
-    if (h5err <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to set number of particles to " << num << " in step " << H5call_m
-           << " in file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::setNumParticles", ss.str());
-    }
-}
-
-void LossDataSink::openFile(const char* fname, h5_int32_t mode, h5_prop_t props) {
-    H5file_m = H5OpenFile(fname, mode, props);
-
-    if (H5file_m == static_cast<h5_file_t>(H5_ERR)) {
-        std::stringstream ss;
-        ss << "failed to open file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::openFile", ss.str());
-    }
-}
-
-void LossDataSink::closeFile() {
-    const h5_int64_t h5err = H5CloseFile(H5file_m);
-
-    if (h5err <= H5_ERR) {
-        std::stringstream ss;
-        ss << "failed to close file " << fileName_m;
-        throw GeneralOpalException("LossDataSink::closeFile", ss.str());
-    }
-
-    H5file_m = 0;
-}
-
 void LossDataSink::rewindH5ToGlobalTrackStep(
         const std::string& fileName, long long checkpointGlobalTrackStep) {
     namespace fs = std::filesystem;
 
-    if (!fs::exists(fileName)) {
-        return;
+    const auto comm = ippl::Comm->getCommunicator();
+    int exists      = 0;
+    if (!ippl::Comm->rank()) {
+        std::error_code error;
+        exists = fs::exists(fileName, error);
+        if (error) exists = -1;
     }
+    MPI_Bcast(&exists, 1, MPI_INT, 0, comm);
+    if (exists < 0)
+        throw GeneralOpalException(
+                "LossDataSink::rewindH5ToGlobalTrackStep", "Cannot inspect " + fileName);
+    if (!exists) return;
     if (checkpointGlobalTrackStep < 0) {
         throw GeneralOpalException(
                 "LossDataSink::rewindH5ToGlobalTrackStep",
                 "checkpoint global track step must be non-negative");
     }
 
-    h5_prop_t props = H5CreateFileProp();
-    if (props == static_cast<h5_prop_t>(H5_ERR)) {
-        throw GeneralOpalException(
-                "LossDataSink::rewindH5ToGlobalTrackStep",
-                "could not create HDF5 file properties for '" + fileName + "'");
-    }
-
-    MPI_Comm comm = ippl::Comm->getCommunicator();
-    if (H5SetPropFileMPIOCollective(props, &comm) == H5_ERR) {
-        H5CloseProp(props);
-        throw GeneralOpalException(
-                "LossDataSink::rewindH5ToGlobalTrackStep",
-                "could not configure parallel HDF5 access for '" + fileName + "'");
-    }
-
-    h5_file_t file = H5OpenFile(fileName.c_str(), H5_O_RDONLY, props);
-    H5CloseProp(props);
-    if (file == static_cast<h5_file_t>(H5_ERR)) {
-        throw GeneralOpalException(
-                "LossDataSink::rewindH5ToGlobalTrackStep",
-                "could not open monitor HDF5 file '" + fileName + "'");
-    }
-
-    const auto failRead = [&](const std::string& message) {
-        H5CloseFile(file);
-        throw GeneralOpalException("LossDataSink::rewindH5ToGlobalTrackStep", message);
-    };
-
-    const h5_ssize_t numSteps = H5GetNumSteps(file);
-    if (numSteps < 0) {
-        failRead("could not read the step count from monitor HDF5 file '" + fileName + "'");
-    }
-
-    h5_ssize_t keepSteps       = 0;
-    h5_int64_t previousStep    = std::numeric_limits<h5_int64_t>::min();
-    const h5_int64_t threshold = static_cast<h5_int64_t>(checkpointGlobalTrackStep);
-    for (h5_ssize_t step = 0; step < numSteps; ++step) {
-        if (H5SetStep(file, step) != H5_SUCCESS) {
-            failRead(
-                    "could not select step " + std::to_string(step) + " in monitor HDF5 file '"
-                    + fileName + "'");
+    try {
+        ippl::IOReader reader(fileName, comm);
+        reader.open();
+        const auto steps   = reader.info().iterations;
+        std::uint64_t keep = 0;
+        auto previous      = std::numeric_limits<std::int64_t>::min();
+        for (const auto step : steps) {
+            const auto attrs = reader.stepAttributes(step);
+            const auto it    = attrs.find("GlobalTrackStep");
+            const auto* value =
+                    it == attrs.end() ? nullptr : std::get_if<std::int64_t>(&it->second);
+            if (!value || *value < previous)
+                throw GeneralOpalException(
+                        "LossDataSink::rewindH5ToGlobalTrackStep",
+                        "Missing, invalid or decreasing GlobalTrackStep at step "
+                                + std::to_string(step) + " in " + fileName);
+            previous = *value;
+            // The checkpoint step is about to be executed again.
+            if (*value < checkpointGlobalTrackStep) ++keep;
         }
-        if (H5HasStepAttrib(file, "GlobalTrackStep") <= 0) {
-            failRead(
-                    "monitor HDF5 step " + std::to_string(step) + " in '" + fileName
-                    + "' has no GlobalTrackStep attribute");
+        if (keep < steps.size()) {
+            reader.rewind(keep);
+            *ippl::Info << level2 << "Rewound monitor HDF5 file '" << fileName << "' from "
+                        << steps.size() << " to " << keep << " step(s) at checkpoint global step "
+                        << checkpointGlobalTrackStep << "." << endl;
         }
-
-        h5_int64_t globalTrackStep = 0;
-        if (H5ReadStepAttribInt64(file, "GlobalTrackStep", &globalTrackStep) != H5_SUCCESS) {
-            failRead(
-                    "could not read GlobalTrackStep from monitor HDF5 step " + std::to_string(step)
-                    + " in '" + fileName + "'");
-        }
-        if (step > 0 && globalTrackStep < previousStep) {
-            failRead(
-                    "GlobalTrackStep is not monotonic at monitor HDF5 step " + std::to_string(step)
-                    + " in '" + fileName + "'");
-        }
-
-        previousStep = globalTrackStep;
-        if (globalTrackStep < threshold) {
-            keepSteps = step + 1;
-        }
+        reader.close();
+    } catch (const IpplException& error) {
+        throw GeneralOpalException("LossDataSink::rewindH5ToGlobalTrackStep", error.what());
     }
-
-    if (H5CloseFile(file) != H5_SUCCESS) {
-        throw GeneralOpalException(
-                "LossDataSink::rewindH5ToGlobalTrackStep",
-                "could not close monitor HDF5 file '" + fileName + "' after validation");
-    }
-
-    if (keepSteps < numSteps) {
-        H5FileSpace::compactStepPrefix(fileName, static_cast<std::size_t>(keepSteps));
-
-        *ippl::Info << level2 << "Rewound monitor HDF5 file '" << fileName << "' from " << numSteps
-                    << " to " << keepSteps << " step(s) at checkpoint global step "
-                    << checkpointGlobalTrackStep << "." << endl;
-    }
-
-    ippl::Comm->barrier();
 }
 
 namespace {
@@ -264,22 +117,6 @@ namespace {
 
     using OneDPhaseSpace_t = std::array<double, 2>;
     using OneDIterator_t   = std::vector<OneDPhaseSpace_t>::iterator;
-
-    void f64transform(
-            const std::vector<OpalParticle>& particles, size_t startIdx, size_t numParticles,
-            h5_float64_t* buffer, std::function<h5_float64_t(const OpalParticle&)> select) {
-        std::transform(
-                particles.begin() + startIdx, particles.begin() + startIdx + numParticles, buffer,
-                select);
-    }
-
-    void i64transform(
-            const std::vector<OpalParticle>& particles, size_t startIdx, size_t numParticles,
-            h5_int64_t* buffer, std::function<h5_int64_t(const OpalParticle&)> select) {
-        std::transform(
-                particles.begin() + startIdx, particles.begin() + startIdx + numParticles, buffer,
-                select);
-    }
 
     std::pair<double, OneDIterator_t> determinePercentileRange(
             const OneDIterator_t& begin, const OneDIterator_t& end,
@@ -563,16 +400,12 @@ SetStatistics::SetStatistics()
       normalizedEps99_99Percentile_m(0.0) {}
 
 LossDataSink::LossDataSink(std::string outfn, bool hdf5Save, CollectionType collectionType)
-    : h5hut_mode_m(hdf5Save),
-      H5file_m(0),
-      outputName_m(outfn),
-      H5call_m(0),
-      collectionType_m(collectionType) {
+    : hdf5Mode_m(hdf5Save), outputName_m(outfn), collectionType_m(collectionType) {
     particles_m.clear();
     turnNumber_m.clear();
     bunchNumber_m.clear();
 
-    if (h5hut_mode_m && !Options::enableHDF5) {
+    if (hdf5Mode_m && !Options::enableHDF5) {
         throw GeneralOpalException(
                 "LossDataSink::LossDataSink",
                 "You must select an OPTION to save Loss data files\n"
@@ -587,10 +420,8 @@ LossDataSink::LossDataSink(std::string outfn, bool hdf5Save, CollectionType coll
 }
 
 LossDataSink::LossDataSink(const LossDataSink& rhs)
-    : h5hut_mode_m(rhs.h5hut_mode_m),
-      H5file_m(0),
+    : hdf5Mode_m(rhs.hdf5Mode_m),
       outputName_m(rhs.outputName_m),
-      H5call_m(rhs.H5call_m),
       RefPartR_m(rhs.RefPartR_m),
       RefPartP_m(rhs.RefPartP_m),
       globalTrackStep_m(rhs.globalTrackStep_m),
@@ -602,84 +433,98 @@ LossDataSink::LossDataSink(const LossDataSink& rhs)
     bunchNumber_m.clear();
 }
 
-LossDataSink::~LossDataSink() noexcept(false) {
-    if (H5file_m) {
-        closeFile();
-    }
-    // save() owns normal file close and synchronization. Do not add a barrier
-    // here: a rank can unwind after a probe kernel/serialization exception while
-    // its peers wait for migration data. A destructor collective would hide the
-    // original exception behind a deadlock. The fallback close above still needs
-    // coordinated ranks if a failed save left a parallel HDF5 file open.
-}
+// Collective I/O is confined to save(). Destruction must remain rank-local.
+LossDataSink::~LossDataSink() noexcept(false) = default;
 
-void LossDataSink::openH5(h5_int32_t mode) {
-    h5_prop_t props = H5CreateFileProp();
-    MPI_Comm comm   = ippl::Comm->getCommunicator();
-    H5SetPropFileMPIOCollective(props, &comm);
-    openFile(fileName_m.c_str(), mode, props);
-    H5CloseProp(props);
-}
+namespace {
+    ippl::H5hutAttributes lossHeader(bool temporal) {
+        std::stringstream OPAL_version;
+        OPAL_version << buildinfo::project_name << " " << buildinfo::project_version
+                     << " # git rev. " << Util::getGitRevision();
+        ippl::H5hutAttributes header{
+                {"OPAL_version", OPAL_version.str()},
+                {"type", temporal ? "temporal" : "spatial"},
 
-void LossDataSink::writeHeaderH5() {
-    // Write file attributes to describe phase space to H5 file.
-    std::stringstream OPAL_version;
-    OPAL_version << buildinfo::project_name << " " << buildinfo::project_version << " # git rev. "
-                 << Util::getGitRevision();
-    writeFileAttribString("OPAL_version", OPAL_version.str().c_str());
+                {"SPOSUnit", "m"},
+                {"TIMEUnit", "s"},
+                {"RefPartRUnit", "m"},
+                {"RefPartPUnit", "#beta#gamma"},
+                {"GlobalTrackStepUnit", "1"},
 
-    writeFileAttribString("SPOSUnit", "m");
-    writeFileAttribString("TIMEUnit", "s");
-    writeFileAttribString("RefPartRUnit", "m");
-    writeFileAttribString("RefPartPUnit", "#beta#gamma");
-    writeFileAttribString("GlobalTrackStepUnit", "1");
+                {"centroidUnit", "m"},
+                {"RMSXUnit", "m"},
+                {"MEANPUnit", "#beta#gamma"},
+                {"RMSPUnit", "#beta#gamma"},
+                {"#varepsilonUnit", "m rad"},
+                {"#varepsilon-geomUnit", "m rad"},
+                {"maxRUnit", "m"},
+                {"ENERGYUnit", "MeV"},
+                {"dEUnit", "MeV"},
+                {"TotalChargeUnit", "C"},
+                {"TotalMassUnit", "MeV"},
 
-    writeFileAttribString("centroidUnit", "m");
-    writeFileAttribString("RMSXUnit", "m");
-    writeFileAttribString("MEANPUnit", "#beta#gamma");
-    writeFileAttribString("RMSPUnit", "#beta#gamma");
-    writeFileAttribString("#varepsilonUnit", "m rad");
-    writeFileAttribString("#varepsilon-geomUnit", "m rad");
-    writeFileAttribString("maxRUnit", "m");
-    writeFileAttribString("ENERGYUnit", "MeV");
-    writeFileAttribString("dEUnit", "MeV");
-    writeFileAttribString("TotalChargeUnit", "C");
-    writeFileAttribString("TotalMassUnit", "MeV");
+                {"idUnit", "1"},
+                {"xUnit", "m"},
+                {"yUnit", "m"},
+                {"zUnit", "m"},
+                {"pxUnit", "#beta#gamma"},
+                {"pyUnit", "#beta#gamma"},
+                {"pzUnit", "#beta#gamma"},
+                {"qUnit", "C"},
+                {"mUnit", "MeV"},
 
-    writeFileAttribString("idUnit", "1");
-    writeFileAttribString("xUnit", "m");
-    writeFileAttribString("yUnit", "m");
-    writeFileAttribString("zUnit", "m");
-    writeFileAttribString("pxUnit", "#beta#gamma");
-    writeFileAttribString("pyUnit", "#beta#gamma");
-    writeFileAttribString("pzUnit", "#beta#gamma");
-    writeFileAttribString("qUnit", "C");
-    writeFileAttribString("mUnit", "MeV");
+                {"turnUnit", "1"},
+                {"bunchNumUnit", "1"},
 
-    writeFileAttribString("turnUnit", "1");
-    writeFileAttribString("bunchNumUnit", "1");
+                {"timeUnit", "s"},
+                {"meanTimeUnit", "s"},
+                {"rmsTimeUnit", "s"},
 
-    writeFileAttribString("timeUnit", "s");
-    writeFileAttribString("meanTimeUnit", "s");
-    writeFileAttribString("rmsTimeUnit", "s");
+        };
+        if (Options::computePercentiles) {
+            header["68-percentileUnit"]                = "m";
+            header["95-percentileUnit"]                = "m";
+            header["99-percentileUnit"]                = "m";
+            header["99_99-percentileUnit"]             = "m";
+            header["normalizedEps68PercentileUnit"]    = "m rad";
+            header["normalizedEps95PercentileUnit"]    = "m rad";
+            header["normalizedEps99PercentileUnit"]    = "m rad";
+            header["normalizedEps99_99PercentileUnit"] = "m rad";
+        }
 
-    if (Options::computePercentiles) {
-        writeFileAttribString("68-percentileUnit", "m");
-        writeFileAttribString("95-percentileUnit", "m");
-        writeFileAttribString("99-percentileUnit", "m");
-        writeFileAttribString("99_99-percentileUnit", "m");
-        writeFileAttribString("normalizedEps68PercentileUnit", "m rad");
-        writeFileAttribString("normalizedEps95PercentileUnit", "m rad");
-        writeFileAttribString("normalizedEps99PercentileUnit", "m rad");
-        writeFileAttribString("normalizedEps99_99PercentileUnit", "m rad");
+        return header;
     }
 
-    if (collectionType_m == CollectionType::TEMPORAL) {
-        writeFileAttribString("type", "temporal");
-    } else {
-        writeFileAttribString("type", "spatial");
+    std::vector<double> xyz(const Vector_t<double, 3>& v) { return {v[0], v[1], v[2]}; }
+
+    ippl::H5hutAttributes lossStatistics(const SetStatistics& stat) {
+        ippl::H5hutAttributes attrs{
+                {"centroid", xyz(stat.rmean_m)},
+                {"RMSX", xyz(stat.rrms_m)},
+                {"MEANP", xyz(stat.pmean_m)},
+                {"RMSP", xyz(stat.prms_m)},
+                {"#varepsilon", xyz(stat.eps_norm_m)},
+                {"#varepsilon-geom", xyz(stat.geomEmit_m)},
+                {"ENERGY", stat.meanKineticEnergy_m},
+                {"dE", stat.stdKineticEnergy_m},
+                {"TotalCharge", stat.totalCharge_m},
+                {"TotalMass", stat.totalMass_m},
+                {"meanTime", stat.tmean_m},
+                {"rmsTime", stat.trms_m},
+                {"maxR", xyz(stat.maxR_m)}};
+        if (Options::computePercentiles) {
+            attrs["68-percentile"]                = xyz(stat.sixtyEightPercentile_m);
+            attrs["95-percentile"]                = xyz(stat.ninetyFivePercentile_m);
+            attrs["99-percentile"]                = xyz(stat.ninetyNinePercentile_m);
+            attrs["99_99-percentile"]             = xyz(stat.ninetyNine_NinetyNinePercentile_m);
+            attrs["normalizedEps68Percentile"]    = xyz(stat.normalizedEps68Percentile_m);
+            attrs["normalizedEps95Percentile"]    = xyz(stat.normalizedEps95Percentile_m);
+            attrs["normalizedEps99Percentile"]    = xyz(stat.normalizedEps99Percentile_m);
+            attrs["normalizedEps99_99Percentile"] = xyz(stat.normalizedEps99_99Percentile_m);
+        }
+        return attrs;
     }
-}
+}  // namespace
 
 void LossDataSink::writeHeaderASCII() {
     bool hasTurn = hasTurnInformations();
@@ -701,7 +546,7 @@ void LossDataSink::addReferenceParticle(
         long long globalTrackStep) {
     RefPartR_m.push_back(x);
     RefPartP_m.push_back(p);
-    globalTrackStep_m.push_back((h5_int64_t)globalTrackStep);
+    globalTrackStep_m.push_back(globalTrackStep);
     spos_m.push_back(spos);
     refTime_m.push_back(time);
 }
@@ -751,7 +596,7 @@ void LossDataSink::save(unsigned int numSets, OpalData::OpenMode openMode) {
     ippl::Comm->allreduce(localHas, globalHas, 1, std::plus<int>());
     hasPolData_m = (globalHas > 0);
 
-    fileName_m = outputName_m + (h5hut_mode_m ? ".h5" : ".loss");
+    fileName_m = outputName_m + (hdf5Mode_m ? ".h5" : ".loss");
     // Header output contains collectives, including hasTurnInformations(). A
     // rank-local exists() check can observe the file another rank just created
     // and skip that header, shifting every subsequent collective. Let rank 0
@@ -771,22 +616,12 @@ void LossDataSink::save(unsigned int numSets, OpalData::OpenMode openMode) {
         throw GeneralOpalException(
                 "LossDataSink::save", "Rank 0 cannot inspect output file '" + fileName_m + "'.");
     }
-    if (h5hut_mode_m) {
-        if (createOutput) {
-            openH5();
-            writeHeaderH5();
-        } else {
-            openH5(H5_O_APPENDONLY);
-            getNumSteps();
+    if (hdf5Mode_m) {
+        try {
+            saveH5(numSets, createOutput);
+        } catch (const IpplException& error) {
+            throw GeneralOpalException("LossDataSink::saveH5", error.what());
         }
-
-        splitSets(numSets);
-
-        for (unsigned int i = 0; i < numSets; ++i) {
-            saveH5(i);
-        }
-        closeFile();
-
     } else {
         if (createOutput) {
             openASCII();
@@ -835,212 +670,114 @@ bool LossDataSink::hasTurnInformations() const {
     return hasTurnInformation > 0;
 }
 
-void LossDataSink::saveH5(unsigned int setIdx) {
-    size_t nLoc     = particles_m.size();
-    size_t startIdx = 0;
-    size_t endIdx   = nLoc;
-    if (setIdx + 1 < startSet_m.size()) {
-        startIdx = startSet_m[setIdx];
-        endIdx   = startSet_m[setIdx + 1];
-        nLoc     = endIdx - startIdx;
-    }
-
-    SetStatistics stat = computeSetStatistics(setIdx);
-
-    if (stat.nTotal_m == 0) {
-        return;
-    }
-
+void LossDataSink::saveH5(unsigned int numSets, bool create) {
+    namespace fs       = std::filesystem;
+    const auto comm    = ippl::Comm->getCommunicator();
     const bool hasTurn = hasTurnInformations();
-
-    if (hasTurn
-        && (turnNumber_m.size() < startIdx + nLoc || bunchNumber_m.size() < startIdx + nLoc)) {
+    int incomplete     = hasTurn
+                     && (turnNumber_m.size() != particles_m.size()
+                         || bunchNumber_m.size() != particles_m.size());
+    MPI_Allreduce(MPI_IN_PLACE, &incomplete, 1, MPI_INT, MPI_MAX, comm);
+    if (incomplete)
         throw GeneralOpalException(
-                "LossDataSink::saveH5",
-                "Turn/bunch information is globally present, but this rank does not have "
-                "turn/bunch data for all particles in this loss set.");
+                "LossDataSink::saveH5", "Missing turn/bunch information for some particles.");
+
+    splitSets(numSets);
+    const fs::path path(fileName_m);
+    ippl::IOOptions options;
+    options.backend   = ippl::IOBackend::H5hut;
+    options.directory = path.has_parent_path() ? path.parent_path() : fs::path(".");
+    auto& file        = options.h5hut.particleFile.emplace();
+    file.filename     = path.filename();
+    file.append       = !create;
+    if (create) {
+        file.filename += ".new";
+        file.attributes = lossHeader(collectionType_m == CollectionType::TEMPORAL);
     }
-
-    /// Set current record/time step.
-    setStep();
-    setNumParticles(static_cast<h5_int64_t>(nLoc));
-
-    if (setIdx < spos_m.size()) {
-        writeStepAttribFloat64("SPOS", &(spos_m[setIdx]), 1);
-    }
-
-    if (setIdx < refTime_m.size()) {
-        writeStepAttribFloat64("TIME", &(refTime_m[setIdx]), 1);
-    }
-
-    if (setIdx < RefPartR_m.size()) {
-        Vector_t<double, 3> refPartR = RefPartR_m[setIdx];
-        writeStepAttribFloat64("RefPartR", &refPartR[0], 3);
-    }
-
-    if (setIdx < RefPartP_m.size()) {
-        Vector_t<double, 3> refPartP = RefPartP_m[setIdx];
-        writeStepAttribFloat64("RefPartP", &refPartP[0], 3);
-    }
-
-    if (setIdx < globalTrackStep_m.size()) {
-        writeStepAttribInt64("GlobalTrackStep", &(globalTrackStep_m[setIdx]), 1);
-    }
-
-    Vector_t<double, 3> tmpVector;
-    double tmpDouble;
-
-    tmpVector = stat.rmean_m;
-    writeStepAttribFloat64("centroid", &tmpVector[0], 3);
-
-    tmpVector = stat.rrms_m;
-    writeStepAttribFloat64("RMSX", &tmpVector[0], 3);
-
-    tmpVector = stat.pmean_m;
-    writeStepAttribFloat64("MEANP", &tmpVector[0], 3);
-
-    tmpVector = stat.prms_m;
-    writeStepAttribFloat64("RMSP", &tmpVector[0], 3);
-
-    tmpVector = stat.eps_norm_m;
-    writeStepAttribFloat64("#varepsilon", &tmpVector[0], 3);
-
-    tmpVector = stat.geomEmit_m;
-    writeStepAttribFloat64("#varepsilon-geom", &tmpVector[0], 3);
-
-    tmpDouble = stat.meanKineticEnergy_m;
-    writeStepAttribFloat64("ENERGY", &tmpDouble, 1);
-
-    tmpDouble = stat.stdKineticEnergy_m;
-    writeStepAttribFloat64("dE", &tmpDouble, 1);
-
-    tmpDouble = stat.totalCharge_m;
-    writeStepAttribFloat64("TotalCharge", &tmpDouble, 1);
-
-    tmpDouble = stat.totalMass_m;
-    writeStepAttribFloat64("TotalMass", &tmpDouble, 1);
-
-    tmpDouble = stat.tmean_m;
-    writeStepAttribFloat64("meanTime", &tmpDouble, 1);
-
-    tmpDouble = stat.trms_m;
-    writeStepAttribFloat64("rmsTime", &tmpDouble, 1);
-
-    if (Options::computePercentiles) {
-        tmpVector = stat.sixtyEightPercentile_m;
-        writeStepAttribFloat64("68-percentile", &tmpVector[0], 3);
-
-        tmpVector = stat.ninetyFivePercentile_m;
-        writeStepAttribFloat64("95-percentile", &tmpVector[0], 3);
-
-        tmpVector = stat.ninetyNinePercentile_m;
-        writeStepAttribFloat64("99-percentile", &tmpVector[0], 3);
-
-        tmpVector = stat.ninetyNine_NinetyNinePercentile_m;
-        writeStepAttribFloat64("99_99-percentile", &tmpVector[0], 3);
-
-        tmpVector = stat.normalizedEps68Percentile_m;
-        writeStepAttribFloat64("normalizedEps68Percentile", &tmpVector[0], 3);
-
-        tmpVector = stat.normalizedEps95Percentile_m;
-        writeStepAttribFloat64("normalizedEps95Percentile", &tmpVector[0], 3);
-
-        tmpVector = stat.normalizedEps99Percentile_m;
-        writeStepAttribFloat64("normalizedEps99Percentile", &tmpVector[0], 3);
-
-        tmpVector = stat.normalizedEps99_99Percentile_m;
-        writeStepAttribFloat64("normalizedEps99_99Percentile", &tmpVector[0], 3);
-    }
-
-    tmpVector = stat.maxR_m;
-    writeStepAttribFloat64("maxR", &tmpVector[0], 3);
-
-    // Write all data
-    std::vector<h5_float64_t> f64bufferStorage(std::max<size_t>(nLoc, 1));
-    std::vector<h5_int64_t> i64bufferStorage(std::max<size_t>(nLoc, 1));
-
-    h5_float64_t* f64buffer = f64bufferStorage.data();
-    h5_int64_t* i64buffer   = i64bufferStorage.data();
-
-    ::i64transform(particles_m, startIdx, nLoc, i64buffer, [](const OpalParticle& particle) {
-        return particle.getId();
-    });
-    writeDataInt64("id", i64buffer);
-
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getX();
-    });
-    writeDataFloat64("x", f64buffer);
-
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getY();
-    });
-    writeDataFloat64("y", f64buffer);
-
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getZ();
-    });
-    writeDataFloat64("z", f64buffer);
-
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getPx();
-    });
-    writeDataFloat64("px", f64buffer);
-
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getPy();
-    });
-    writeDataFloat64("py", f64buffer);
-
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getPz();
-    });
-    writeDataFloat64("pz", f64buffer);
-
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getCharge();
-    });
-    writeDataFloat64("q", f64buffer);
-
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getMass();
-    });
-    writeDataFloat64("m", f64buffer);
-
+    file.datasets = {
+            {"momentum", {"px", "py", "pz"}}, {"q", {"q"}}, {"m", {"m"}}, {"time", {"time"}}};
+    file.optionalDatasets = {
+            {"turn", ippl::DataType::INT64},
+            {"bunchNumber", ippl::DataType::INT64},
+            {"polx", ippl::DataType::FLOAT64},
+            {"poly", ippl::DataType::FLOAT64},
+            {"polz", ippl::DataType::FLOAT64}};
     if (hasTurn) {
-        std::copy(
-                turnNumber_m.begin() + startIdx, turnNumber_m.begin() + startIdx + nLoc, i64buffer);
-        writeDataInt64("turn", i64buffer);
-
-        std::copy(
-                bunchNumber_m.begin() + startIdx, bunchNumber_m.begin() + startIdx + nLoc,
-                i64buffer);
-        writeDataInt64("bunchNumber", i64buffer);
+        file.datasets["turn"]        = {"turn"};
+        file.datasets["bunchNumber"] = {"bunchNumber"};
     }
+    if (hasPolData_m) file.datasets["spin"] = {"polx", "poly", "polz"};
 
-    ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-        return particle.getTime();
-    });
-    writeDataFloat64("time", f64buffer);
-
-    if (hasPolData_m) {
-        ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-            return particle.hasPol() ? particle.getPol()(0) : 0.0;
-        });
-        writeDataFloat64("polx", f64buffer);
-
-        ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-            return particle.hasPol() ? particle.getPol()(1) : 0.0;
-        });
-        writeDataFloat64("poly", f64buffer);
-
-        ::f64transform(particles_m, startIdx, nLoc, f64buffer, [](const OpalParticle& particle) {
-            return particle.hasPol() ? particle.getPol()(2) : 0.0;
-        });
-        writeDataFloat64("polz", f64buffer);
+    using Vector = Vector_t<double, 3>;
+    std::vector<Vector> positions, momentum, spin;
+    std::vector<double> charge, mass, time;
+    std::vector<std::int64_t> ids, turns, bunches;
+    ippl::IOWriter writer(options, comm);
+    auto& loss      = writer.addBufferedParticles("loss", positions, {1.});
+    const auto unit = ippl::Units::dimensionless();
+    loss.bindIds(ids);
+    loss.bindBuffer("momentum", momentum, unit);
+    loss.bindBuffer("q", charge, {1., {0, 0, 1, 1, 0, 0, 0}});
+    loss.bindBuffer("m", mass, {1.602176634e-13, {2, 1, -2, 0, 0, 0, 0}});
+    loss.bindBuffer("time", time, {1., {0, 0, 1, 0, 0, 0, 0}});
+    if (hasTurn) {
+        loss.bindBuffer("turn", turns, unit);
+        loss.bindBuffer("bunchNumber", bunches, unit);
     }
+    if (hasPolData_m) loss.bindBuffer("spin", spin, unit);
+    writer.setParticleAttributeSelection(
+            "loss", ippl::ParticleAttributeSelection::all().withRankIds(false));
+    writer.open();
+    for (unsigned int set = 0; set < numSets; ++set) {
+        const auto stat = computeSetStatistics(set);
+        if (!stat.nTotal_m) continue;
+        auto attrs = lossStatistics(stat);
+        if (set < spos_m.size()) attrs["SPOS"] = spos_m[set];
+        if (set < refTime_m.size()) attrs["TIME"] = refTime_m[set];
+        if (set < RefPartR_m.size()) attrs["RefPartR"] = xyz(RefPartR_m[set]);
+        if (set < RefPartP_m.size()) attrs["RefPartP"] = xyz(RefPartP_m[set]);
+        if (set < globalTrackStep_m.size()) attrs["GlobalTrackStep"] = globalTrackStep_m[set];
 
-    ++H5call_m;
+        const bool split = set + 1 < startSet_m.size();
+        const auto begin = split ? startSet_m[set] : 0;
+        const auto n     = split ? startSet_m[set + 1] - begin : particles_m.size();
+        positions.resize(n);
+        momentum.resize(n);
+        charge.resize(n);
+        mass.resize(n);
+        time.resize(n);
+        ids.resize(n);
+        if (hasPolData_m) spin.resize(n);
+        if (hasTurn) {
+            turns.assign(turnNumber_m.begin() + begin, turnNumber_m.begin() + begin + n);
+            bunches.assign(bunchNumber_m.begin() + begin, bunchNumber_m.begin() + begin + n);
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& particle = particles_m[begin + i];
+            positions[i]         = particle.getR();
+            momentum[i]          = particle.getP();
+            charge[i]            = particle.getCharge();
+            mass[i]              = particle.getMass();
+            time[i]              = particle.getTime();
+            ids[i]               = particle.getId();
+            if (hasPolData_m) spin[i] = particle.hasPol() ? particle.getPol() : Vector(0.);
+        }
+        writer.write(
+                {writer.nextParticleStep(), set < refTime_m.size() ? refTime_m[set] : 0., 0.},
+                std::move(attrs));
+    }
+    writer.close();
+    if (create) {
+        int failed = 0;
+        if (!ippl::Comm->rank()) {
+            std::error_code ec;
+            fs::rename(options.directory / file.filename, path, ec);
+            failed = ec.value();
+        }
+        MPI_Bcast(&failed, 1, MPI_INT, 0, comm);
+        if (failed)
+            throw GeneralOpalException("LossDataSink::saveH5", "Cannot replace " + fileName_m);
+    }
 }
 
 void LossDataSink::saveASCII() {
