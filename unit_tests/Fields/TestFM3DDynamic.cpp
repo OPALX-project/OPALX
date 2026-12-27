@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
+#include <hdf5.h>
 
 #include "../TemporaryDirectory.h"
 
+#include "BeamlineCore/FieldmapElementRep.h"
 #include "BeamlineCore/RFCavityRep.h"
 #include "Fields/FM3DDynamic.h"
 #include "PartBunch/PartBunch.h"
@@ -30,6 +32,57 @@ namespace {
                 -5 + y + x * z,
                 6 - x + 3 * y * z};
     }
+    // Independent legacy fixture. H5Block stores z,y,x dimensions and x-fastest
+    // samples. Distinct slopes and component offsets expose axis swaps.
+    void writeBlockMap(
+            const std::string& path, bool dynamic, bool electric, bool frequency, bool shifted) {
+        auto file = H5Fcreate(path.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+        ASSERT_GE(file, 0);
+        auto attribute = [](hid_t obj, const char* key, std::initializer_list<double> values) {
+            hsize_t n  = values.size();
+            auto space = H5Screate_simple(1, &n, nullptr);
+            auto a     = H5Acreate2(obj, key, H5T_NATIVE_DOUBLE, space, H5P_DEFAULT, H5P_DEFAULT);
+            EXPECT_GE(H5Awrite(a, H5T_NATIVE_DOUBLE, values.begin()), 0);
+            H5Aclose(a);
+            H5Sclose(space);
+        };
+        if (frequency) attribute(file, "Resonance Frequency(Hz)", {60.e6});
+        for (int step = 0; step < 2; ++step) {
+            auto group = H5Gcreate2(
+                    file, step ? "Step#1" : "Step#0", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+            auto block = H5Gcreate2(group, "Block", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+            for (bool isE : {false, true}) {
+                if (isE && !electric) continue;
+                const auto name = isE ? "Efield" : dynamic ? "Hfield" : "Bfield";
+                auto field      = H5Gcreate2(block, name, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+                attribute(field, "__Origin__", {-1., -2., step - 1. + (isE && shifted ? 1. : 0.)});
+                attribute(field, "__Spacing__", {1., 2., .5});
+                const hsize_t dims[] = {5, 4, 3};
+                auto space           = H5Screate_simple(3, dims, nullptr);
+                for (int c = 0; c < 3; ++c) {
+                    std::array<double, 60> values;
+                    for (int i = 0; i < 60; ++i)
+                        values[i] = 1000 * step + (isE ? 0 : 500) + 10 * c + i % 3
+                                    + 10 * (i / 3 % 4) + 100 * (i / 12);
+                    auto dataset = H5Dcreate2(
+                            field, std::to_string(c).c_str(),
+                            isE ? H5T_NATIVE_FLOAT : H5T_NATIVE_DOUBLE, space, H5P_DEFAULT,
+                            H5P_DEFAULT, H5P_DEFAULT);
+                    EXPECT_GE(
+                            H5Dwrite(
+                                    dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT,
+                                    values.data()),
+                            0);
+                    H5Dclose(dataset);
+                }
+                H5Sclose(space);
+                H5Gclose(field);
+            }
+            H5Gclose(block);
+            H5Gclose(group);
+        }
+        EXPECT_GE(H5Fclose(file), 0);
+    }
 }  // namespace
 
 class FM3DDynamicTest : public ::testing::Test {
@@ -52,7 +105,19 @@ protected:
 
     void TearDown() override {
         Fieldmap::clearDictionary();
+        ippl::Comm->barrier();
         temporaryDirectory_.reset();
+    }
+
+    std::string blockMap(
+            bool dynamic, bool electric, bool frequency = false, bool shifted = false) {
+        const auto path =
+                (temporaryDirectory_.create("opalx-h5block", ippl::Comm->getCommunicator())
+                 / "map.h5part")
+                        .string();
+        if (!ippl::Comm->rank()) writeBlockMap(path, dynamic, electric, frequency, shifted);
+        ippl::Comm->barrier();
+        return path;
     }
 
     std::string write(const std::string& name, const std::string& contents) {
@@ -109,6 +174,120 @@ protected:
     std::filesystem::path directory;
     opalx::test::TemporaryDirectory temporaryDirectory_;
 };
+
+TEST_F(FM3DDynamicTest, H5BlockDynamicLastStepAndUnits) {
+    const auto path = blockMap(true, true, true);
+    EXPECT_EQ(Fieldmap::readHeader(path), T3DDynamicH5Block);
+    for (bool fast : {false, true}) {
+        auto* map = Fieldmap::getFieldmap(path, fast);
+        EXPECT_EQ(map->getType(), T3DDynamicH5Block);
+        EXPECT_DOUBLE_EQ(map->getFrequency(), 60.e6 * Physics::two_pi);
+        EXPECT_THROW(Fieldmap::getFieldmap(path, !fast), GeneralOpalException);
+        double x0, x1, y0, y1, z0, z1;
+        map->getFieldDimensions(x0, x1, y0, y1, z0, z1);
+        EXPECT_EQ(x0, -1.);
+        EXPECT_EQ(x1, 1.);
+        EXPECT_EQ(y0, -2.);
+        EXPECT_EQ(y1, 4.);
+        EXPECT_EQ(z0, 0.);
+        EXPECT_EQ(z1, 2.);
+        Vector e(0.), b(0.);
+        const Vector point(.5, 1., 1.25);  // fractional indices (1.5,1.5,2.5)
+        EXPECT_THROW(map->getFieldstrength(point, e, b), GeneralOpalException);
+        Fieldmap::readMap(path);
+        Fieldmap::readMap(path);
+        EXPECT_FALSE(map->getFieldstrength(point, e, b));
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_DOUBLE_EQ(e[c], (1266.5 + 10 * c) * (fast ? 1.e6 : 1.));
+            EXPECT_DOUBLE_EQ(b[c], (1766.5 + 10 * c) * (fast ? 1.e6 * Physics::mu_0 : 1.));
+        }
+        EXPECT_TRUE(map->getFieldstrength(Vector(1., 0., 0.), e, b));
+        Fieldmap::freeMap(path);
+    }
+}
+
+TEST_F(FM3DDynamicTest, H5BlockStandingWaveCavity) {
+    const auto path = blockMap(true, true, true);
+    Beam beam;
+    PartBunch_t bunch(
+            {1.}, {1.}, {&beam}, {0}, 1., "LF2", opalx::spacecharge::CartesianDomainConfig3D{});
+    RFCavityRep cavity("RF");
+    cavity.setFieldMapFN(path);
+    cavity.setFrequencym(60.e6 * Physics::two_pi);
+    cavity.setAmplitudem(2.);
+    cavity.setPhasem(0.);
+    cavity.initialise(&bunch);
+    cavity.goOnline(0.);
+    Vector e(0.), b(0.);
+    cavity.apply(Vector(0., 0., .5), Vector(0.), 0., e, b);
+    EXPECT_DOUBLE_EQ(e[2], 2. * 1131.e6);
+    EXPECT_DOUBLE_EQ(b[2], 0.);
+    cavity.goOffline();
+}
+
+TEST_F(FM3DDynamicTest, H5BlockStaticWithAndWithoutElectricField) {
+    for (bool electric : {false, true}) {
+        const auto path = blockMap(false, electric);
+        EXPECT_EQ(Fieldmap::readHeader(path), T3DMagnetoStaticH5Block);
+        auto* map = load(path);
+        EXPECT_EQ(map->getFrequency(), 0.);
+        Vector e(0.), b(0.);
+        EXPECT_FALSE(map->getFieldstrength(Vector(0., 0., .5), e, b));
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(e[c], electric ? 1111. + 10 * c : 0.);
+            EXPECT_EQ(b[c], 1611. + 10 * c);
+        }
+        Fieldmap::freeMap(path);
+        ippl::Comm->barrier();
+    }
+}
+
+TEST_F(FM3DDynamicTest, H5BlockStaticElement) {
+    const auto path = blockMap(false, true);
+    FieldmapElementRep element("STATIC");
+    element.setFieldMapFN(path);
+    element.setBScale(-2.);
+    element.setEScale(3.);
+    element.initialise(nullptr);
+    EXPECT_EQ(element.getGeometry().getElementLength(), 2.);
+    element.goOnline(0.);
+    Vector e(0.), b(0.);
+    const Vector point(0., 0., .5);
+    element.apply(point, Vector(0.), 0., e, b);
+    EXPECT_EQ(e[2], 3. * 1131.);
+    EXPECT_EQ(b[2], -2. * 1631.);
+
+    Beam beam;
+    PartBunch_t bunch(
+            {1.}, {1.}, {&beam}, {0}, 1., "LF2", opalx::spacecharge::CartesianDomainConfig3D{});
+    auto particles = bunch.getParticleContainer();
+    RFCavityRep cavity("STATIC_IN_RF");
+    cavity.setFieldMapFN(path);
+    EXPECT_THROW(cavity.initialise(&bunch), GeneralOpalException);
+    particles->createParticles(1);
+    Kokkos::deep_copy(particles->R.getView(), point);
+    Kokkos::deep_copy(particles->E.getView(), Vector(0.));
+    Kokkos::deep_copy(particles->B.getView(), Vector(0.));
+    element.apply(particles);
+    const auto electric =
+            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), particles->E.getView());
+    const auto magnetic =
+            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), particles->B.getView());
+    for (unsigned c = 0; c < 3; ++c) {
+        EXPECT_EQ(electric(0)[c], e[c]);
+        EXPECT_EQ(magnetic(0)[c], b[c]);
+    }
+    element.goOffline();
+}
+
+TEST_F(FM3DDynamicTest, H5BlockRejectsIncompleteOrMismatchedRFMaps) {
+    for (const auto& [electric, frequency, shifted] : std::array<std::array<bool, 3>, 3>{
+                 {{false, true, false}, {true, false, false}, {true, true, true}}}) {
+        auto path = blockMap(true, electric, frequency, shifted);
+        EXPECT_THROW(Fieldmap::getFieldmap(path), GeneralOpalException);
+        ippl::Comm->barrier();
+    }
+}
 
 TEST_F(FM3DDynamicTest, FactoryMetadataAndUnloadedAccess) {
     const auto path = writeMap();

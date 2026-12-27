@@ -46,7 +46,6 @@
 
 class Beam;
 class Beamline;
-class H5PartWrapper;
 
 enum class DistributionType : short {
     NODIST = -1,
@@ -318,7 +317,6 @@ class Beamline;
 template <class T, unsigned Dim>
 class PartBunch;
 
-class H5PartWrapper;
 
 enum class DistributionType : short { NODIST = -1, GAUSS };
 

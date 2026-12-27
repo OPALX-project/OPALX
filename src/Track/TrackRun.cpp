@@ -67,8 +67,6 @@
 #include "Structure/CheckpointFile.h"
 #include "Structure/DataSink.h"
 #include "Structure/EmissionSource.h"
-#include "Structure/H5PartWrapper.h"
-#include "Structure/H5PartWrapperForPT.h"
 
 #include "SpaceCharge/SpaceChargeConfig.h"
 #include "SpaceCharge/SpaceChargeConfigBuilder.h"
@@ -203,7 +201,6 @@ TrackRun::TrackRun()
       itsTracker_m(nullptr),
       fs_m(nullptr),
       ds_m(nullptr),
-      phaseSpaceSinks_m(),
       isFollowupTrack_m(false),
       method_m(RunMethod::NONE) {
     itsAttr[TRACKRUN::METHOD] = Attributes::makePredefinedString(
@@ -253,7 +250,6 @@ TrackRun::TrackRun(const std::string& name, TrackRun* parent)
       itsTracker_m(nullptr),
       fs_m(nullptr),
       ds_m(nullptr),
-      phaseSpaceSinks_m(),
       isFollowupTrack_m(false),
       method_m(RunMethod::NONE) {
     /*
@@ -634,8 +630,6 @@ void TrackRun::execute() {
       This will (hopefully) be handled inside the pusher routines!
     */
 
-    initDataSink(beams.size());
-
     // Set total particles per container (beam)
     std::vector<size_t> totalParticlesPerBeam(beams.size());
     for (size_t i = 0; i < beams.size(); ++i) {
@@ -659,6 +653,13 @@ void TrackRun::execute() {
         throw OpalException(
                 "TrackRun::execute", "Mismatch between number of beams and particle containers.");
     }
+
+    initDataSink();
+    // Release borrowed particle attributes even if setup or tracking throws.
+    struct PhaseSpaceGuard {
+        DataSink* sink;
+        ~PhaseSpaceGuard() { sink->closePhaseSpace(); }
+    } phaseSpaceGuard{ds_m};
 
     // Global processes
     setupGlobalProcesses(std::move(globalProcessesLists));
@@ -914,55 +915,15 @@ void TrackRun::setRunMethod() {
 
 std::string TrackRun::getRunMethodName() const { return stringMethod_s.left.at(method_m); }
 
-void TrackRun::initDataSink(size_t numParticleContainers) {
-    phaseSpaceSinks_m.clear();
-    phaseSpaceSinks_m.reserve(numParticleContainers);
-
-    const bool isRestart        = opal_m->inRestartRun();
-    const std::string inputBase = opal_m->getInputBasename();
-
-    for (size_t i = 0; Options::enableHDF5 && i < numParticleContainers; ++i) {
-        const std::string stem =
-                DataSink::diagnosticStemForContainer(inputBase, numParticleContainers, i);
-        const std::string dest = stem + std::string(".h5");
-
-        if (isRestart && std::filesystem::exists(dest)) {
-            phaseSpaceSinks_m.push_back(
-                    std::make_unique<H5PartWrapperForPT>(dest, -1, dest, H5_O_RDWR));
-        } else if (!isRestart && isFollowupTrack_m) {
-            phaseSpaceSinks_m.push_back(
-                    std::make_unique<H5PartWrapperForPT>(
-                            dest, -1, stem + std::string(".h5"), H5_O_WRONLY));
-        } else {
-            phaseSpaceSinks_m.push_back(std::make_unique<H5PartWrapperForPT>(dest, H5_O_WRONLY));
-        }
-    }
-
-    const std::vector<H5PartWrapper*> sinks = borrowedPhaseSpaceSinks();
-    if (!isRestart) {
-        if (!opal_m->hasDataSinkAllocated()) {
-            opal_m->setDataSink(new DataSink(sinks, false, numParticleContainers));
-        } else {
-            DataSink* raw = opal_m->getDataSink();
-            raw->changeH5Wrappers(sinks);
-        }
+void TrackRun::initDataSink() {
+    const auto base    = opal_m->getInputBasename();
+    const bool restart = opal_m->inRestartRun();
+    if (restart || !opal_m->hasDataSinkAllocated()) {
+        opal_m->setDataSink(new DataSink(*bunch_m, base, restart || isFollowupTrack_m));
     } else {
-        // All diagnostics continue under their original basename. Existing phase-space H5 files
-        // are opened for append; absent ones are initialized as new diagnostic files.
-        opal_m->setDataSink(new DataSink(sinks, false, numParticleContainers, inputBase, true));
+        opal_m->getDataSink()->configurePhaseSpace(*bunch_m, base, isFollowupTrack_m);
     }
-
-    // DataSink lifetime is managed by OpalData; TrackRun only borrows it.
     ds_m = opal_m->getDataSink();
-}
-
-std::vector<H5PartWrapper*> TrackRun::borrowedPhaseSpaceSinks() const {
-    std::vector<H5PartWrapper*> sinks;
-    sinks.reserve(phaseSpaceSinks_m.size());
-    for (const auto& sink : phaseSpaceSinks_m) {
-        sinks.push_back(sink.get());
-    }
-    return sinks;
 }
 
 void TrackRun::setupBoundaryGeometry() {

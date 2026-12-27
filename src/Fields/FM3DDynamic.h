@@ -14,13 +14,19 @@
 #include <vector>
 
 /**
- * @brief Cartesian RF amplitudes in the legacy OPAL 3DDynamic format.
+ * @brief Cartesian amplitudes from OPAL 3DDynamic text or standalone H5Block files.
  *
- * The header contains `3DDynamic [TRUE|FALSE]`, frequency [MHz], then one
+ * The text header contains `3DDynamic [TRUE|FALSE]`, frequency [MHz], then one
  * `begin end intervals` record per axis [cm]. Each grid point contains
  * `Ex Ey Ez Hx Hy Hz` [MV/m, A/m], with z varying fastest, then y, then x.
  * Normalization defaults to TRUE and divides all fields by peak absolute Ez
  * interpolated at x = y = 0. Use FALSE for maps without a nonzero on-axis Ez.
+ *
+ * H5Block uses the last step, with origin and spacing in metres. Static Bfield
+ * maps may omit Efield. Dynamic maps pair Efield and Hfield with the file
+ * attribute Resonance Frequency(Hz). FAST selects the historical conversion
+ * from MV/m and MA/m. Otherwise fields are already in V/m and T. Neither
+ * H5Block mode normalizes to peak Ez. Each MPI rank holds the complete grid.
  */
 class FM3DDynamic : public Fieldmap {
 public:
@@ -136,7 +142,11 @@ public:
 
 private:
     explicit FM3DDynamic(const std::string& filename);
+    FM3DDynamic(const std::string& filename, MapType type, bool fast);
     ~FM3DDynamic() override;
+
+    void readH5Block(bool loadValues);
+    bool fastH5_m = false;
 
     void readMap() override;
     void freeMap() override;

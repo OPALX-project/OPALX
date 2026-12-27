@@ -148,8 +148,6 @@ target_link_libraries(opalx PUBLIC
     TPS::tps
     MPI::MPI_CXX
     IPPL::ippl
-    H5hut::H5hut
-    ${OPALX_HDF5_TARGET}
     ZLIB::ZLIB
 )
 target_link_libraries(opalx PRIVATE OPALX::lapacke)

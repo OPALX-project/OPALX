@@ -17,13 +17,7 @@
 
 #include <cstring>
 
-// Ensure real MPI types are defined before including H5hut.
-// This avoids H5hut's serial stubs redefining MPI_Comm/MPI_Datatype.
 #include <mpi.h>
-
-extern "C" {
-#include "H5hut.h"
-}
 
 #include "AbstractObjects/OpalData.h"
 #include "Fields/Fieldmap.h"
@@ -211,8 +205,6 @@ int main(int argc, char* argv[]) {
     {
         gmsg         = new Inform("OPAL-X");
         namespace fs = std::filesystem;
-
-        H5SetVerbosityLevel(1);  // 65535);
 
         gsl_set_error_handler(&handleGSLErrors);
 

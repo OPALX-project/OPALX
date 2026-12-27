@@ -40,7 +40,6 @@ class DataSink;
 class Distribution;
 class EmissionSource;
 class GlobalProcess;
-class H5PartWrapper;
 class Inform;
 class Tracker;
 
@@ -82,8 +81,7 @@ private:
     void setRunMethod();
     std::string getRunMethodName() const;
 
-    void initDataSink(size_t numParticleContainers);
-    std::vector<H5PartWrapper*> borrowedPhaseSpaceSinks() const;
+    void initDataSink();
 
     void setupBoundaryGeometry();
 
@@ -132,8 +130,6 @@ private:
     FieldSolverCmd* fs_m;
 
     DataSink* ds_m;
-
-    std::vector<std::unique_ptr<H5PartWrapper>> phaseSpaceSinks_m;
 
     OpalData* opal_m;
 

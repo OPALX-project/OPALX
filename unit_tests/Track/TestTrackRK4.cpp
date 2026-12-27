@@ -1,6 +1,5 @@
 // Copyright (c) 2026, Paul Scherrer Institute, Villigen PSI, Switzerland
 
-#include <H5hut.h>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -8,6 +7,7 @@
 #include <fstream>
 #include <optional>
 #include <string_view>
+#include "Stream/IO/IOReader.h"
 
 #include "AbsBeamline/EndFieldModel/EndFieldModelManager.h"
 #include "AbstractObjects/OpalData.h"
@@ -130,29 +130,22 @@ protected:
     void checkMomentum(
             double referenceUz, std::optional<double> particleUz = std::nullopt,
             unsigned kickAxis = 3, std::optional<double> kickMagnitude = std::nullopt) {
-        const auto properties = H5CreateFileProp();
-        auto comm             = ippl::Comm->getCommunicator();
-        H5SetPropFileMPIOCollective(properties, &comm);
-        const auto file = H5OpenFile("rk4-cavity.h5", H5_O_RDONLY, properties);
-        H5CloseProp(properties);
-        ASSERT_NE(file, static_cast<h5_file_t>(H5_ERR));
+        ippl::IOReader reader("rk4-cavity.h5", ippl::Comm->getCommunicator());
+        reader.open();
         [&] {
-            ASSERT_EQ(H5GetNumSteps(file), 1);
-            ASSERT_EQ(H5SetStep(file, 0), H5_SUCCESS);
-            double time = 0;
-            ASSERT_EQ(H5ReadStepAttribFloat64(file, "TIME", &time), H5_SUCCESS);
-            EXPECT_NEAR(time, dt, 1e-24);
-            std::array<double, 3> reference{};
-            ASSERT_EQ(H5ReadStepAttribFloat64(file, "RefPartP", reference.data()), H5_SUCCESS);
+            ASSERT_EQ(reader.info().iterations.size(), 1);
+            const auto attrs = reader.stepAttributes(0);
+            EXPECT_NEAR(std::get<double>(attrs.at("TIME")), dt, 1e-24);
+            const auto& reference = std::get<std::vector<double>>(attrs.at("RefPartP"));
+            ASSERT_EQ(reference.size(), 3u);
             EXPECT_NEAR(reference[0], 0.0, 1e-12);
             EXPECT_NEAR(reference[1], 0.0, 1e-12);
             EXPECT_NEAR(reference[2], referenceUz, 1e-12);
-            std::array<double, 4> momenta{};
-            ASSERT_EQ(H5PartGetNumParticles(file), momenta.size());
-            ASSERT_EQ(H5PartSetView(file, 0, momenta.size() - 1), H5_SUCCESS);
+            ASSERT_EQ(reader.inspect(0).particles.at(0).count, 4u);
             const char* datasets[] = {"px", "py", "pz"};
             for (unsigned axis = 0; axis < 3; ++axis) {
-                ASSERT_EQ(H5PartReadDataFloat64(file, datasets[axis], momenta.data()), H5_SUCCESS);
+                const auto momenta = reader.readParticleComponent<double>(
+                        0, "particles", datasets[axis], "", 0, 4);
                 if (axis == kickAxis) {
                     unsigned positive = 0;
                     double sum        = 0.0;
@@ -174,7 +167,7 @@ protected:
                 }
             }
         }();
-        EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
+        reader.close();
     }
 
     std::filesystem::path originalPath_m;

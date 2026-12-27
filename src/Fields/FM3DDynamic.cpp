@@ -2,6 +2,7 @@
 
 #include "PartBunch/PartBunch.h"
 #include "Physics/Units.h"
+#include "Stream/IO/IOReader.h"
 #include "Utilities/GeneralOpalException.h"
 #include "Utilities/Util.h"
 
@@ -105,10 +106,130 @@ FM3DDynamic::FM3DDynamic(const std::string& filename) : Fieldmap(filename) {
     }
 }
 
+FM3DDynamic::FM3DDynamic(const std::string& filename, MapType type, bool fast)
+    : Fieldmap(filename), fastH5_m(type == T3DDynamicH5Block && fast) {
+    Type        = type;
+    normalize_m = false;
+    readH5Block(false);
+}
+
+void FM3DDynamic::readH5Block(bool loadValues) try {
+    auto fail = [&](const std::string& reason) {
+        throw GeneralOpalException("FM3DDynamic::readH5Block", Filename_m + ": " + reason);
+    };
+    const auto comm = ippl::Comm->getCommunicator();
+    ippl::IOReader reader(Filename_m, comm);
+    reader.open();
+    const auto steps = reader.info().iterations;
+    if (steps.empty()) fail("No field steps");
+    const auto step    = reader.inspect(steps.back());
+    const bool dynamic = Type == T3DDynamicH5Block;
+    const auto find    = [&](const std::string& name) -> const ippl::FieldInfo* {
+        for (const auto& field : step.fields) {
+            if (field.name != name) continue;
+            if (field.metadata.record.components.size() != 3
+                || (field.dataType != ippl::DataType::FLOAT64
+                    && field.dataType != ippl::DataType::FLOAT32))
+                fail("Expected a floating-point vector for " + name);
+            return &field;
+        }
+        return nullptr;
+    };
+    const auto* electric = find("Efield");
+    const auto* magnetic = find(dynamic ? "Hfield" : "Bfield");
+    if (!magnetic || (dynamic && !electric)) fail("Missing required vector field in final step");
+    if (electric
+        && (electric->extent != magnetic->extent || electric->meshOrigin != magnetic->meshOrigin
+            || electric->spacing != magnetic->spacing))
+        fail("Inconsistent electric and magnetic grids");
+
+    std::size_t size = 1;
+    auto axis        = [&](unsigned d, int& points, double& begin, double& spacing, double& end) {
+        const auto n      = magnetic->extent[d];
+        const auto origin = magnetic->meshOrigin[d], delta = magnetic->spacing[d];
+        const double last = origin + (n - 1) * delta;
+        if (n < 2 || n > std::numeric_limits<int>::max() || !std::isfinite(origin) || !(delta > 0.)
+            || !std::isfinite(last) || !(last > origin)
+            || size > std::numeric_limits<std::size_t>::max() / (6 * sizeof(double)) / n)
+            fail("Invalid H5Block grid bounds or spacing");
+        size *= n;
+        if (loadValues && (points != static_cast<int>(n) || begin != origin || spacing != delta))
+            fail("Grid changed after header inspection");
+        points  = static_cast<int>(n);
+        begin   = origin;
+        spacing = delta;
+        end     = last;
+    };
+    axis(0, num_gridpx_m, xbegin_m, hx_m, xend_m);
+    axis(1, num_gridpy_m, ybegin_m, hy_m, yend_m);
+    axis(2, num_gridpz_m, zbegin_m, hz_m, zend_m);
+    if (!loadValues) {
+        if (dynamic) {
+            const auto attrs = reader.fileAttributes();
+            const auto it    = attrs.find("Resonance Frequency(Hz)");
+            if (it == attrs.end() || !std::holds_alternative<double>(it->second))
+                fail("Missing or invalid Resonance Frequency(Hz)");
+            setFrequency(Physics::two_pi * std::get<double>(it->second));
+        }
+        reader.close();
+        return;
+    }
+
+    // Allocate before entering the component reads. Every rank needs the
+    // same grid because particle ownership can change during tracking.
+    std::array<Kokkos::DualView<double*>, 6> fields;
+    int failed = 0;
+    try {
+        for (auto& field : fields)
+            field = Kokkos::DualView<double*>("H5Block field", size);
+    } catch (const std::exception&) {
+        failed = 1;
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, comm);
+    if (failed) fail("Cannot allocate the complete field map on all MPI ranks");
+
+    // Legacy dynamic FAST maps store MV/m and MA/m. Other H5Block maps
+    // already carry the amplitudes used by the interpolation kernel.
+    const ippl::Chunk grid{{0, 0, 0}, magnetic->extent};
+    for (unsigned c = 0; c < 6; ++c) {
+        const auto* record = c < 3 ? electric : magnetic;
+        if (!record) continue;  // Zero-initialized E for magnetic-only files.
+        const double factor = fastH5_m ? (c < 3 ? Units::MVpm2Vpm : 1.e6 * Physics::mu_0) : 1.;
+        const auto host     = fields[c].view_host();
+        const auto read     = [&]<class T>() {
+            const auto values = reader.readFieldComponent<T>(
+                    steps.back(), record->name, record->metadata.record.components[c % 3], grid);
+            for (std::size_t i = 0; i < size; ++i) {
+                host(i) = factor * values[i];
+                if (!std::isfinite(host(i))) fail("Non-finite field amplitude");
+            }
+        };
+        if (record->dataType == ippl::DataType::FLOAT32)
+            read.template operator()<float>();
+        else
+            read.template operator()<double>();
+    }
+    reader.close();
+    for (auto& field : fields) {
+        field.modify_host();
+        field.sync_device();
+    }
+    FieldstrengthEx_m = fields[0];
+    FieldstrengthEy_m = fields[1];
+    FieldstrengthEz_m = fields[2];
+    FieldstrengthBx_m = fields[3];
+    FieldstrengthBy_m = fields[4];
+    FieldstrengthBz_m = fields[5];
+} catch (const IpplException& error) {
+    throw GeneralOpalException("FM3DDynamic::readH5Block", Filename_m + ": " + error.what());
+}
+
 FM3DDynamic::~FM3DDynamic() = default;
 
 void FM3DDynamic::readMap() {
     if (FieldstrengthEz_m.extent(0) != 0) return;
+
+    if (Type == T3DDynamicH5Block || Type == T3DMagnetoStaticH5Block) return readH5Block(true);
 
     MapReader reader(Filename_m);
     for (int headerLine = 0; headerLine < 5; ++headerLine)
@@ -185,8 +306,12 @@ void FM3DDynamic::requireLoaded() const {
     }
 }
 
-void FM3DDynamic::applyField(std::shared_ptr<ParticleContainer_t> particles, double, double) {
-    applyRFField(particles, 1.0, 1.0, zbegin_m, zend_m);
+void FM3DDynamic::applyField(
+        std::shared_ptr<ParticleContainer_t> particles, double bscale, double escale) {
+    if (Type == T3DMagnetoStaticH5Block)
+        applyRFField(particles, escale, bscale, zbegin_m, zend_m);
+    else
+        applyRFField(particles, 1.0, 1.0, zbegin_m, zend_m);
 }
 
 void FM3DDynamic::applyRFField(
@@ -269,8 +394,10 @@ void FM3DDynamic::getFieldDimensions(
 void FM3DDynamic::swap() {}
 
 void FM3DDynamic::getInfo(Inform* message) {
-    (*message) << Filename_m << " (3D dynamic); zini= " << zbegin_m << " m; zfinal= " << zend_m
-               << " m;" << endl;
+    (*message) << Filename_m
+               << (Type == T3DMagnetoStaticH5Block ? " (3D static); zini= "
+                                                   : " (3D dynamic); zini= ")
+               << zbegin_m << " m; zfinal= " << zend_m << " m;" << endl;
 }
 
 double FM3DDynamic::getFrequency() const { return frequency_m; }

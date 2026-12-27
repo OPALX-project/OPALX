@@ -1,6 +1,17 @@
 include:
   - remote: "https://gitlab.com/cscs-ci/recipes/-/raw/master/templates/v2/.ci-ext.yml"
 
+.opalx-build-artifacts:
+  artifacts:
+    paths:
+      - $BUILD_DIR
+    # Keep the dependency sources and libraries needed by install and test jobs,
+    # but leave nested FetchContent repositories' Git metadata on the builder.
+    exclude:
+      - "$BUILD_DIR/**/.git"
+      - "$BUILD_DIR/**/.git/**/*"
+    expire_in: 1 day
+
 .pr-number-extractor:
   before_script:
     - echo "CI_PROJECT_URL=$CI_PROJECT_URL"
@@ -13,6 +24,11 @@ include:
       else
         export CDASH_LABEL="$CI_COMMIT_REF_SLUG"
       fi
+      # OPALX #718 needs the standalone readers and writers from IPPL #644.
+      case "$CDASH_LABEL" in
+        PR-718|Merge-Queue-PR-718) export IPPL_GIT_TAG=codex/standalone-h5part ;;
+        *) export IPPL_GIT_TAG=master ;;
+      esac
     - echo "CDASH_LABEL=$CDASH_LABEL (from CI_COMMIT_REF_NAME $CI_COMMIT_REF_NAME)"
 
 stages:

@@ -253,6 +253,7 @@ public:
         while (probeHistories_m.size() <= index) {
             auto attribute = cyclotron_probe::detail::makeHistory();
             // Bind the live count before initializeHistory() obtains a getView() subview.
+            attribute->set_name("probe_" + std::to_string(probeHistories_m.size()));
             this->addAttribute(*attribute);
             cyclotron_probe::detail::initializeHistory(*attribute, this->R.size());
             probeHistories_m.push_back(std::move(attribute));
@@ -300,18 +301,28 @@ public:
 
     void registerAttributes() {
         // register the particle attributes
+        dt.set_name("dt");
         this->addAttribute(dt);
+        Phi.set_name("Phi");
         this->addAttribute(Phi);
+        Bin.set_name("Bin");
         this->addAttribute(Bin);
+        P.set_name("P");
         this->addAttribute(P);
+        E.set_name("E");
         this->addAttribute(E);
+        B.set_name("B");
         this->addAttribute(B);
+        InvalidMask.set_name("InvalidMask");
         this->addAttribute(InvalidMask);
         if (qmStorageMode_m == QMStorageMode::Attributes) {
+            QAttr.set_name("QAttr");
             this->addAttribute(QAttr);
+            MAttr.set_name("MAttr");
             this->addAttribute(MAttr);
         }
         if (spinEnabled_m) {
+            Pol.set_name("Pol");
             this->addAttribute(Pol);
         }
     }
@@ -321,6 +332,7 @@ public:
     ippl::ParticleAttrib<ippl::Vector<T, Dim>>& migrationPositions() {
         if (!migrationPositions_m) {
             migrationPositions_m = std::make_unique<ippl::ParticleAttrib<ippl::Vector<T, Dim>>>();
+            migrationPositions_m->set_name("migrationPositions");
             this->addAttribute(*migrationPositions_m);
             migrationPositions_m->create(0);
         }
@@ -705,6 +717,11 @@ public:
         Kokkos::fence();
         containerState_m->setUnitlessPositions(false);
     }
+    /// Live charge attribute in C for IPPL output, or nullptr for uniform charge.
+    const ippl::ParticleAttrib<double>* chargeAttribute() const {
+        return qmStorageMode_m == QMStorageMode::Attributes ? &QAttr : nullptr;
+    }
+
     QMStorageMode getQMStorageMode() const { return qmStorageMode_m; }
 
     void setGlobalProcesses(std::vector<std::unique_ptr<GlobalProcess>> processes) {

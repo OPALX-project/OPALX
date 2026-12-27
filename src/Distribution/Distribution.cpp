@@ -27,7 +27,6 @@
 #include "OpalParser/Statement.h"
 #include "Physics/Physics.h"
 #include "Physics/Units.h"
-#include "Structure/H5PartWrapper.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utilities/ParseError.h"

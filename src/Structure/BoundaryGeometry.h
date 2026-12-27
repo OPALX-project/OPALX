@@ -174,7 +174,7 @@ private:
             const Vector_t<double, 3>& P0, const Vector_t<double, 3>& P1,
             Vector_t<double, 3>& intersection_pt, int& triangle_id);
 
-    std::string h5FileName_m;  // H5hut filename
+    std::string h5FileName_m;  // H5Fed filename
 
     std::vector<Vector_t<double, 3>> Points_m;  // geometry point coordinates
     std::vector<std::array<unsigned int, 4>>

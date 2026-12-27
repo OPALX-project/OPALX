@@ -35,8 +35,7 @@ public:
         // Many OPAL writers assume `gmsg` is initialized (see SDDSWriter/StatWriter).
         // Unit tests normally don't set this up via Main().
         gmsg = new Inform(nullptr, -1);
-        // DataSink::DataSink() constructs HDF5 writers when enabled, but the unit
-        // test doesn't have an H5PartWrapper. Disable HDF5 for this smoke test.
+        // This smoke test only needs statistics.
         Options::enableHDF5 = false;
     }
     static void TearDownTestSuite() { ippl::finalize(); }

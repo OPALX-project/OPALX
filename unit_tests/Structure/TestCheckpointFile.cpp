@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "../TemporaryDirectory.h"
 
+#include <hdf5.h>
 #include "AbstractObjects/OpalData.h"
 #include "Algorithms/CoordinateSystemTrafo.h"
 #include "Algorithms/Quaternion.hpp"
@@ -210,6 +211,90 @@ namespace {
                 EXPECT_DOUBLE_EQ(d(i), saved[ci].dt[i]);
                 EXPECT_EQ(ids(i), saved[ci].id[i]);
                 EXPECT_EQ(bins(i), saved[ci].bin[i]);
+            }
+        }
+    }
+
+    TEST_F(CheckpointFileTest, MixedSpinRecordsRedistributeFromLastRank) {
+        std::unique_ptr<Beam> polarized(beam->clone("POLARIZED_CHECKPOINT"));
+        Attributes::setRealArray(*polarized->findAttribute("POLARIZATION"), {0., 0., 1.});
+        auto create = [&] {
+            return std::make_unique<Bunch>(
+                    std::vector<double>{1.e-12, 2.e-12, 3.e-12}, std::vector<double>{.1, .2, .3},
+                    std::vector<Beam*>{beam, polarized.get(), beam},
+                    std::vector<std::size_t>{3, 1, 0}, 1., "LF2", storageConfig);
+        };
+        auto source = create();
+        source->setdT(-1.e-12);
+        source->setT(2.e-9);
+        source->resetPcActive();
+        const std::size_t rank = ippl::Comm->rank(), ranks = ippl::Comm->size();
+        const std::size_t counts[] = {3, 1, 0};
+        const std::int64_t firstId = std::int64_t{1} << 40;
+        for (std::size_t ci = 0; ci < 3; ++ci) {
+            auto pc = source->getParticleContainer(ci);
+            pc->createParticles(rank + 1 == ranks ? counts[ci] : 0);
+            auto ids = pc->ID.getHostMirror();
+            for (std::size_t i = 0; i < pc->getLocalNum(); ++i)
+                ids(i) = firstId + 10 * ci + i;
+            Kokkos::deep_copy(pc->ID.getView(), ids);
+            Kokkos::deep_copy(pc->Bin.getView(), Bunch::binIndex_t(-3));
+            Kokkos::deep_copy(pc->R.getView(), Vector_t<double, 3>(0.1, 0.2, 0.3));
+            Kokkos::deep_copy(pc->P.getView(), Vector_t<double, 3>(0., 0., 1.));
+            if (pc->hasSpin())
+                Kokkos::deep_copy(pc->Pol.getView(), Vector_t<double, 3>(0., 1., 0.));
+        }
+        const auto path = (directory_m.path() / "mixed.h5").string();
+        CheckpointFile::write(path, *source, 1, 2);
+        // Verify the v1 physical schema independently of IPPL.
+        auto file = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(file, 0);
+        auto attr            = H5Aopen(file, "OPALXCheckpointFormat", H5P_DEFAULT);
+        std::int64_t version = 0;
+        EXPECT_GE(H5Aread(attr, H5T_NATIVE_INT64, &version), 0);
+        H5Aclose(attr);
+        EXPECT_EQ(version, 1);
+        H5G_info_t info{};
+        EXPECT_GE(H5Gget_info(file, &info), 0);
+        EXPECT_EQ(info.nlinks, 3);
+        for (int ci = 0; ci < 3; ++ci) {
+            auto step = H5Gopen2(file, ("Step#" + std::to_string(ci)).c_str(), H5P_DEFAULT);
+            H5O_info2_t object{};
+            EXPECT_GE(H5Oget_info3(step, &object, H5O_INFO_NUM_ATTRS), 0);
+            EXPECT_EQ(object.num_attrs, 12);
+            EXPECT_GE(H5Gget_info(step, &info), 0);
+            EXPECT_EQ(info.nlinks, ci == 1 ? 14 : 11);
+            EXPECT_EQ(H5Lexists(step, "polx", H5P_DEFAULT), ci == 1);
+            for (auto name : {"bin", "id"}) {
+                auto dataset = H5Dopen2(step, name, H5P_DEFAULT);
+                auto type    = H5Dget_type(dataset);
+                auto space   = H5Dget_space(dataset);
+                EXPECT_EQ(H5Tget_class(type), H5T_INTEGER);
+                EXPECT_EQ(H5Tget_sign(type), H5T_SGN_2);
+                EXPECT_EQ(H5Tget_size(type), std::string_view(name) == "bin" ? 4 : 8);
+                EXPECT_EQ(H5Sget_simple_extent_npoints(space), counts[ci]);
+                H5Sclose(space);
+                H5Tclose(type);
+                H5Dclose(dataset);
+            }
+            H5Gclose(step);
+        }
+        EXPECT_GE(H5Fclose(file), 0);
+
+        auto target         = create();
+        const auto metadata = CheckpointFile::read(path, *target);
+        EXPECT_EQ(metadata.dt, -1.e-12);
+        for (std::size_t ci = 0; ci < 3; ++ci) {
+            auto pc         = target->getParticleContainer(ci);
+            const auto base = counts[ci] / ranks, extra = counts[ci] % ranks;
+            EXPECT_EQ(pc->getLocalNum(), base + (rank < extra));
+            const auto ids =
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->ID.getView());
+            const auto bins =
+                    Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->Bin.getView());
+            for (std::size_t i = 0; i < pc->getLocalNum(); ++i) {
+                EXPECT_EQ(ids(i), firstId + 10 * ci + base * rank + std::min(rank, extra) + i);
+                EXPECT_EQ(bins(i), -3);
             }
         }
     }
