@@ -36,11 +36,11 @@ namespace {
     struct InputCase {
         std::string name;
         std::string input;
-        std::map<std::string, std::string> files;
-        std::string startup;
+        std::map<std::string, std::string> files{};
+        std::string startup{};
         bool valid = true;
-        std::string diagnostic;
-        std::vector<std::string> arguments;
+        std::string diagnostic{};
+        std::vector<std::string> arguments{};
     };
 
     const std::vector<InputCase> cases = {
@@ -363,8 +363,9 @@ namespace {
         EXPECT_EQ(success, test.valid) << output;
         EXPECT_EQ(output.find("Syntax validation succeeded") != std::string::npos, test.valid)
                 << output;
-        if (!test.diagnostic.empty())
+        if (!test.diagnostic.empty()) {
             EXPECT_NE(output.find(test.diagnostic), std::string::npos) << output;
+        }
         EXPECT_EQ(readFile(home / "init.opal"), test.startup);
         const auto after = snapshot(work);
         EXPECT_EQ(before.files, after.files) << output;
