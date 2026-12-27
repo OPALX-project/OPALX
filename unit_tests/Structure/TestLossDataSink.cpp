@@ -574,6 +574,39 @@ namespace {
         EXPECT_NEAR(stat.totalMass_m, 0.51099895, 1.0e-12);
     }
 
+    TEST_F(LossDataSinkTest, BufferedRetryAfterFailedReplacement) {
+        namespace fs         = std::filesystem;
+        const auto directory = temporaryDirectory("retry");
+        const auto base      = directory + "/monitor";
+        const auto path      = base + ".h5";
+        if (!ippl::Comm->rank()) {
+            // A directory at the destination forces the final rename to fail.
+            fs::create_directory(path);
+        }
+        ippl::Comm->barrier();
+        LossDataSink sink(base, true);
+        const auto r = makeVector(1., 2., 3.);
+        const auto p = makeVector(4., 5., 6.);
+        sink.addReferenceParticle(r, p, 2.e-9, 0.75, 7);
+        if (ippl::Comm->rank() == ippl::Comm->size() - 1)
+            sink.addParticle(makeParticle(42, r, p, 1.e-9));
+        EXPECT_THROW(sink.save(1, OpalData::OpenMode::WRITE), GeneralOpalException);
+        ippl::Comm->barrier();
+        if (!ippl::Comm->rank()) {
+            EXPECT_TRUE(fs::is_directory(path));
+            for (const auto& entry : fs::directory_iterator(directory))
+                EXPECT_EQ(entry.path(), fs::path(path));
+            fs::remove(path);
+            std::ofstream(path + ".new") << "unrelated";
+        }
+        ippl::Comm->barrier();
+        sink.save(1, OpalData::OpenMode::WRITE);
+        EXPECT_EQ(readGlobalTrackSteps(path), (std::vector<std::int64_t>{7}));
+        std::string contents;
+        std::ifstream(path + ".new") >> contents;
+        EXPECT_EQ(contents, "unrelated");
+    }
+
     TEST_F(LossDataSinkTest, BufferedLossSchemaAppendAndRewind) {
         const auto base = temporaryDirectory("buffered") + "/monitor";
         const auto path = base + ".h5";

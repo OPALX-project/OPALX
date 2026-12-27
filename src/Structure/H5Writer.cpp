@@ -22,6 +22,7 @@
 #include "Physics/Physics.h"
 #include "Stream/IO/IOReader.h"
 #include "Stream/IO/IOWriter.h"
+#include "Structure/StagedOutput.h"
 #include "Utilities/OpalException.h"
 #include "Utilities/Options.h"
 #include "Utilities/Util.h"
@@ -269,18 +270,10 @@ H5Writer::H5Writer(const std::string& path, ParticleContainer_t& pc, bool append
         impl_m->resume();
         OpalData::getInstance()->setRestartStep(static_cast<int>(impl_m->step) - 1);
     } else if (exists) {
-        // IPPL refuses to truncate. Publish a fresh header only after creation succeeds.
-        const auto temporary = path + ".new";
-        impl_m->open(temporary, pc, false);
+        opalx::detail::StagedOutput replacement(path, comm());
+        impl_m->open(replacement.path(), pc, false);
         close();
-        int failed = 0;
-        if (!ippl::Comm->rank()) {
-            std::error_code ec;
-            fs::rename(temporary, path, ec);
-            failed = ec.value();
-        }
-        MPI_Bcast(&failed, 1, MPI_INT, 0, comm());
-        if (failed) throw OpalException("H5Writer", "Cannot replace output " + path);
+        replacement.publish();
     } else {
         impl_m->open(path, pc, false);
     }

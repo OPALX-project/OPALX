@@ -16,6 +16,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <map>
@@ -783,6 +785,28 @@ namespace {
             }
             EXPECT_GE(H5Fclose(file), 0);
         }
+    }
+
+    TEST_F(MultiContainerPartBunchTest, DataSink_ReplacesOutputDespiteStaleTemporaryFile) {
+        struct RestoreH5 {
+            bool saved = Options::enableHDF5;
+            ~RestoreH5() { Options::enableHDF5 = saved; }
+        } restore;
+        Options::enableHDF5 = true;
+        const auto base     = (outputDirectory_m.path() / "replace").string();
+        const auto path     = base + "_c0.h5";
+        if (!ippl::Comm->rank()) {
+            std::ofstream(path) << "previous";
+            std::ofstream(path + ".new") << "unrelated";
+        }
+        ippl::Comm->barrier();
+        {
+            DataSink fresh(*bunch, base, false);
+        }
+        EXPECT_GT(H5Fis_hdf5(path.c_str()), 0);
+        std::string contents;
+        std::ifstream(path + ".new") >> contents;
+        EXPECT_EQ(contents, "unrelated");
     }
 
     TEST_F(MultiContainerPartBunchTest, DataSink_RestartChangesOptionalColumns) {

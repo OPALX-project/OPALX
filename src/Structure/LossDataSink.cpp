@@ -22,6 +22,7 @@
 
 #include "AbstractObjects/OpalData.h"
 #include "BuildInfo.h"
+#include "Structure/StagedOutput.h"
 #include "Utilities/GSLHistogram.h"
 #include "Utilities/GeneralOpalException.h"
 #include "Utilities/Options.h"
@@ -34,6 +35,7 @@
 #include <filesystem>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <tuple>
 
@@ -684,16 +686,16 @@ void LossDataSink::saveH5(unsigned int numSets, bool create) {
 
     splitSets(numSets);
     const fs::path path(fileName_m);
+    std::optional<opalx::detail::StagedOutput> replacement;
+    if (create) replacement.emplace(path, comm);
+    const auto& target = create ? replacement->path() : path;
     ippl::IOOptions options;
     options.backend   = ippl::IOBackend::H5hut;
-    options.directory = path.has_parent_path() ? path.parent_path() : fs::path(".");
+    options.directory = target.has_parent_path() ? target.parent_path() : fs::path(".");
     auto& file        = options.h5hut.particleFile.emplace();
-    file.filename     = path.filename();
+    file.filename     = target.filename();
     file.append       = !create;
-    if (create) {
-        file.filename += ".new";
-        file.attributes = lossHeader(collectionType_m == CollectionType::TEMPORAL);
-    }
+    if (create) file.attributes = lossHeader(collectionType_m == CollectionType::TEMPORAL);
     file.datasets = {
             {"momentum", {"px", "py", "pz"}}, {"q", {"q"}}, {"m", {"m"}}, {"time", {"time"}}};
     file.optionalDatasets = {
@@ -767,17 +769,7 @@ void LossDataSink::saveH5(unsigned int numSets, bool create) {
                 std::move(attrs));
     }
     writer.close();
-    if (create) {
-        int failed = 0;
-        if (!ippl::Comm->rank()) {
-            std::error_code ec;
-            fs::rename(options.directory / file.filename, path, ec);
-            failed = ec.value();
-        }
-        MPI_Bcast(&failed, 1, MPI_INT, 0, comm);
-        if (failed)
-            throw GeneralOpalException("LossDataSink::saveH5", "Cannot replace " + fileName_m);
-    }
+    if (replacement) replacement->publish();
 }
 
 void LossDataSink::saveASCII() {
