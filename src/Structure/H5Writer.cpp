@@ -34,17 +34,27 @@ namespace {
     using PhaseAttributes = ippl::H5hutAttributes;
     MPI_Comm comm() { return ippl::Comm->getCommunicator(); }
 
+    // These diagnostics can be switched between tracks without changing the core schema.
+    constexpr const char* fieldColumns[] = {"Ex", "Ey", "Ez", "Bx", "By", "Bz"};
+
+    PhaseAttributes diagnosticUnits() {
+        PhaseAttributes units;
+        if (Options::rankDump) units["rankUnit"] = "1";
+        if (Options::ebDump) {
+            for (auto name : fieldColumns)
+                units[std::string(name) + "Unit"] = name[0] == 'E' ? "V/m" : "T";
+        }
+        return units;
+    }
+
     PhaseAttributes fileHeader() {
-        PhaseAttributes attributes;
+        auto attributes = diagnosticUnits();
         std::stringstream OPAL_version;
         OPAL_version << buildinfo::project_name << " " << buildinfo::project_version
                      << " # git rev. " << Util::getGitRevision();
         attributes["OPAL_version"] = OPAL_version.str();
 
         attributes["idUnit"] = "1";
-        if (Options::rankDump) {
-            attributes["rankUnit"] = "1";
-        }
         attributes["xUnit"] = "m";
         attributes["yUnit"] = "m";
         attributes["zUnit"] = "m";
@@ -56,16 +66,6 @@ namespace {
         attributes["ptypeUnit"]   = "1";
         attributes["poriginUnit"] = "1";
         attributes["qUnit"]       = "C";
-
-        if (Options::ebDump) {
-            attributes["ExUnit"] = "V/m";
-            attributes["EyUnit"] = "V/m";
-            attributes["EzUnit"] = "V/m";
-
-            attributes["BxUnit"] = "T";
-            attributes["ByUnit"] = "T";
-            attributes["BzUnit"] = "T";
-        }
 
         if (Options::rhoDump) {
             attributes["rhoUnit"] = "C/m^3";
@@ -198,6 +198,9 @@ struct H5Writer::Impl {
         file.append       = append;
         if (!append) file.attributes = fileHeader();
         file.datasets = {{"P", {"px", "py", "pz"}}, {"q", {"q"}}, {"bin", {"bin"}}, {"sp", {"sp"}}};
+        file.optionalDatasets["rank"] = ippl::DataType::INT32;
+        for (auto name : fieldColumns)
+            file.optionalDatasets[name] = ippl::DataType::FLOAT64;
         if (pc.hasSpin()) file.datasets["Pol"] = {"polx", "poly", "polz"};
         if (Options::ebDump) {
             file.datasets["E"] = {"Ex", "Ey", "Ez"};
@@ -242,6 +245,10 @@ struct H5Writer::Impl {
         ippl::IOReader reader(path, comm());
         reader.open();
         step = reader.info().iterations.size();
+        // Keep units for retained snapshots. Add missing units with the first new step.
+        const auto& header = reader.fileAttributes();
+        for (const auto& [name, value] : diagnosticUnits())
+            if (!header.contains(name)) updates.emplace(name, value);
         reader.close();
     }
 };

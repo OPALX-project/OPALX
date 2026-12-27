@@ -785,6 +785,59 @@ namespace {
         }
     }
 
+    TEST_F(MultiContainerPartBunchTest, DataSink_RestartChangesOptionalColumns) {
+        struct RestoreOptions {
+            bool h5 = Options::enableHDF5, rank = Options::rankDump, eb = Options::ebDump;
+            ~RestoreOptions() {
+                Options::enableHDF5 = h5;
+                Options::rankDump   = rank;
+                Options::ebDump     = eb;
+            }
+        } restore;
+        Options::enableHDF5 = true;
+        const auto base     = (outputDirectory_m.path() / "optional").string();
+        createParticlesInContainer(0, 4u, 0.1, 0.2);
+        createParticlesInContainer(1, 4u, 0.1, 0.2);
+        bunch->setdT(1.e-12);
+        const std::vector<std::array<Vector_t<double, 3>, 2>> fd(2, zeroFdPair());
+        // Retain one more snapshot at each restart, replacing the speculative tail.
+        struct Columns {
+            bool rank, fields;
+        };
+        const std::array<Columns, 5> flags{
+                {{false, false}, {true, true}, {true, false}, {false, true}, {false, false}}};
+        for (size_t i = 0; i < flags.size(); ++i) {
+            Options::rankDump = flags[i].rank;
+            Options::ebDump   = flags[i].fields;
+            DataSink sink(*bunch, base, i != 0);
+            bunch->setT(i * 1.e-12);
+            if (i) sink.rewindToCheckpoint(*bunch);
+            for (int j = 1; j <= 2; ++j) {
+                bunch->setT((i + j) * 1.e-12);
+                sink.dumpH5(*bunch, fd, outputMoments());
+            }
+        }
+        for (const auto& path : {base + "_c0.h5", base + "_c1.h5"}) {
+            const auto file = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+            ASSERT_GE(file, 0);
+            checkText(file, "rankUnit", "1");
+            for (auto name : {"ExUnit", "EyUnit", "EzUnit"})
+                checkText(file, name, "V/m");
+            for (auto name : {"BxUnit", "ByUnit", "BzUnit"})
+                checkText(file, name, "T");
+            for (size_t i = 0; i < flags.size(); ++i) {
+                const auto step =
+                        H5Gopen2(file, ("Step#" + std::to_string(i)).c_str(), H5P_DEFAULT);
+                ASSERT_GE(step, 0);
+                EXPECT_EQ(H5Lexists(step, "rank", H5P_DEFAULT), flags[i].rank);
+                for (auto name : {"Ex", "Ey", "Ez", "Bx", "By", "Bz"})
+                    EXPECT_EQ(H5Lexists(step, name, H5P_DEFAULT), flags[i].fields);
+                H5Gclose(step);
+            }
+            H5Fclose(file);
+        }
+    }
+
     TEST_F(MultiContainerPartBunchTest, DataSink_RewindToCheckpointAppendsDiagnosticH5InPlace) {
         createParticlesInContainer(0, 4u, 0.1, 0.2);
         createParticlesInContainer(1, 4u, 0.1, 0.2);
