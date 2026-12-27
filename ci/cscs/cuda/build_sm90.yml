@@ -51,10 +51,7 @@ variables:
         find "$BUILD_PATH/lib" -type f -exec strip {} +
       fi
     - echo "Build directory size (cleaned for artefacts):" $(du -sh $BUILD_PATH | cut -f1)
-  artifacts:
-    paths:
-      - $BUILD_DIR
-    expire_in: 1 day
+  artifacts: !reference [.opalx-build-artifacts, artifacts]
 
 # ---------------------------------------------------------
 # build debug
