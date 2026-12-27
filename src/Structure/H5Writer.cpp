@@ -56,9 +56,9 @@ namespace {
         attributes["OPAL_version"] = OPAL_version.str();
 
         attributes["idUnit"] = "1";
-        attributes["xUnit"] = "m";
-        attributes["yUnit"] = "m";
-        attributes["zUnit"] = "m";
+        attributes["xUnit"]  = "m";
+        attributes["yUnit"]  = "m";
+        attributes["zUnit"]  = "m";
 
         attributes["pxUnit"] = "#beta#gamma";
         attributes["pyUnit"] = "#beta#gamma";
