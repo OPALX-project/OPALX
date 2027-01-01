@@ -73,6 +73,8 @@ namespace FIELDSOLVER {
         CURRENT,                // Explicit coasting current magnitude [A], KV only.
         NR,                     // Radial cell count [AXISYMMETRIC only].
         MIN_GRID,               // Minimum longitudinal cell length [m], AXISYMMETRIC only.
+        ASTRA_IMAGE_BPHI,       // Use total Er for Bphi with RZ cathode images.
+        RK4_STAGE_SOLVES,       // Fresh AXISYMMETRIC solve at each RK4 stage.
         REUSE_FIELDS,           // Reuse previously solved fields [AXISYMMETRIC only].
         REUSE_MAXSTEPS,         // Limit on steps since the last full solve [AXISYMMETRIC only].
         REUSE_MAXTIME,          // Limit on time since the last full solve [s], AXISYMMETRIC only.
@@ -129,6 +131,10 @@ public:
 
     double getNR() const;
     double getMinimumLongitudinalCellSize() const;
+    /// Whether AXISYMMETRIC recomputes the self-field at each RK4 stage.
+    bool getRK4StageSolves() const;
+    /// Whether the RZ solver derives Bphi from total Er while images are active.
+    bool getAstraImageBphi() const;
 
     /// Whether AXISYMMETRIC may reuse a previously solved field grid.
     bool getReuseFields() const;

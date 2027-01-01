@@ -65,6 +65,15 @@ FieldSolverCmd::FieldSolverCmd()
             opalx::spacecharge::AxisymmetricRZConfig::defaultMinimumLongitudinalCellSize);
     using ReuseConfig = opalx::spacecharge::AxisymmetricRZReuseConfig;
 
+    itsAttr[FIELDSOLVER::RK4_STAGE_SOLVES] = Attributes::makeBool(
+            "RK4_STAGE_SOLVES",
+            "Recompute AXISYMMETRIC space charge at every RK4 stage with any cathode fixed.",
+            false);
+    itsAttr[FIELDSOLVER::ASTRA_IMAGE_BPHI] = Attributes::makeBool(
+            "ASTRA_IMAGE_BPHI",
+            "Use Bphi = beta_z * Er / c from the total gathered radial field while "
+            "AXISYMMETRIC cathode images are active (ASTRA comparison).",
+            false);
     itsAttr[FIELDSOLVER::REUSE_FIELDS] = Attributes::makeBool(
             "REUSE_FIELDS", "Reuse solved field grids when eligible [AXISYMMETRIC only].", false);
     itsAttr[FIELDSOLVER::REUSE_MAXSTEPS] = Attributes::makeReal(
@@ -254,6 +263,14 @@ double FieldSolverCmd::getMinimumLongitudinalCellSize() const {
     return Attributes::getReal(itsAttr[FIELDSOLVER::MIN_GRID]);
 }
 
+bool FieldSolverCmd::getRK4StageSolves() const {
+    return Attributes::getBool(itsAttr[FIELDSOLVER::RK4_STAGE_SOLVES]);
+}
+
+bool FieldSolverCmd::getAstraImageBphi() const {
+    return Attributes::getBool(itsAttr[FIELDSOLVER::ASTRA_IMAGE_BPHI]);
+}
+
 bool FieldSolverCmd::getReuseFields() const {
     return Attributes::getBool(itsAttr[FIELDSOLVER::REUSE_FIELDS]);
 }
@@ -383,6 +400,8 @@ Inform& FieldSolverCmd::printInfo(Inform& os) const {
            << "* NZ           " << getNZ() << '\n'
            << "* MIN_GRID     " << getMinimumLongitudinalCellSize() << " [m, rest frame]\n"
            << "* BBOXINCR     " << getBoxIncr() << '\n'
+           << "* RK4_STAGE_SOLVES " << (getRK4StageSolves() ? "TRUE" : "FALSE") << '\n'
+           << "* ASTRA_IMAGE_BPHI " << (getAstraImageBphi() ? "TRUE" : "FALSE") << '\n'
            << "* REUSE_FIELDS " << (getReuseFields() ? "TRUE" : "FALSE") << '\n';
         if (getReuseFields()) {
             os << "* REUSE_MAXSTEPS " << getReuseMaxSteps() << '\n'

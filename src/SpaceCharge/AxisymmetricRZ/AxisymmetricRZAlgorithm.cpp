@@ -146,7 +146,7 @@ namespace opalx::spacecharge {
             const double dr             = grid.dr;
             const double dz             = grid.dz;
             const double lowerZ         = grid.lowerZ;
-            const bool reusing          = betaOverC.has_value();
+            const bool deriveBphi       = betaOverC.has_value();
             const double magneticFactor = betaOverC.value_or(0.0);
 
             // Find the closest axial cell center strictly on each side of R0Z. At a
@@ -217,7 +217,7 @@ namespace opalx::spacecharge {
                         const double radialParity = Kokkos::min(1.0, 2.0 * rCell);
                         const double er = (values[0] * radialScale) * radialParity * planeScale;
                         const double bPhi =
-                                reusing ? er * magneticFactor : values[2] * radialParity;
+                                deriveBphi ? er * magneticFactor : values[2] * radialParity;
                         const double x = radius > 0.0 ? point[0] / radius : 0.0;
                         const double y = radius > 0.0 ? point[1] / radius : 0.0;
                         electric(i)    = frame.vectorFrom(
@@ -421,7 +421,13 @@ namespace opalx::spacecharge {
                                         gamma,    step.time, step.time,
                                         step.step};
         }
-        gather(frame, mesh);
+        // The ASTRA single-velocity model uses the total interpolated Er, including
+        // its zero at the cathode. Otherwise gather the counter-moving Bphi grid.
+        std::optional<double> betaOverC;
+        if (images && config_m.astraImageBphi) {
+            betaOverC = meanPz / (gamma * Physics::c);
+        }
+        gather(frame, mesh, 1.0, 1.0, betaOverC);
         return {.backendSolves = 1};
     }
 

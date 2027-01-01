@@ -324,11 +324,13 @@ namespace opalx::spacecharge {
             values.grid.meshSize[2]   = std::max(values.grid.meshSize[2], values.longitudinalCells);
             values.grid.boundingBoxIncreasePercent = fieldSolver.getBoxIncr();
 
-            values.reuse = {
-                    .enabled      = fieldSolver.getReuseFields(),
-                    .maximumSteps = static_cast<std::size_t>(maximumSteps),
-                    .maximumTime  = fieldSolver.getReuseMaxTime(),
-                    .tolerance    = fieldSolver.getReuseTolerance()};
+            values.rk4StageSolves = fieldSolver.getRK4StageSolves();
+            values.astraImageBphi = fieldSolver.getAstraImageBphi();
+            values.reuse          = {
+                             .enabled      = fieldSolver.getReuseFields(),
+                             .maximumSteps = static_cast<std::size_t>(maximumSteps),
+                             .maximumTime  = fieldSolver.getReuseMaxTime(),
+                             .tolerance    = fieldSolver.getReuseTolerance()};
             return values;
         }
 
@@ -344,7 +346,8 @@ namespace opalx::spacecharge {
                 throw OpalException("FIELDSOLVER", "NR and MIN_GRID require TYPE=AXISYMMETRIC.");
             }
             for (const char* name :
-                 {"REUSE_FIELDS", "REUSE_MAXSTEPS", "REUSE_MAXTIME", "REUSE_TOL"}) {
+                 {"RK4_STAGE_SOLVES", "ASTRA_IMAGE_BPHI", "REUSE_FIELDS", "REUSE_MAXSTEPS",
+                  "REUSE_MAXTIME", "REUSE_TOL"}) {
                 if (!fieldSolver.findAttribute(name)->defaultUsed()) {
                     throw OpalException(
                             "FIELDSOLVER", std::string(name) + " requires TYPE=AXISYMMETRIC.");

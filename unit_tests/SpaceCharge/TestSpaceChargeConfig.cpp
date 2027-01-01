@@ -172,6 +172,65 @@ namespace opalx::spacecharge {
             EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
         }
 
+        TEST(SpaceChargeConfigTest, StageSolvesAreOptInWithOrWithoutACathode) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            Attributes::setReal(*parsed.findAttribute("NR"), 8);
+            parsed.setNZ(16);
+            const auto defaults = buildSpaceChargeConfig(parsed, {});
+            EXPECT_FALSE(std::get<AxisymmetricRZConfig>(defaults).rk4StageSolves);
+            Attributes::setBool(*parsed.findAttribute("RK4_STAGE_SOLVES"), true);
+            const auto free = buildSpaceChargeConfig(parsed, {});
+            EXPECT_TRUE(std::get<AxisymmetricRZConfig>(free).rk4StageSolves);
+
+            TestableEmissionSource source;
+            Attributes::setBool(*source.findAttribute("ZEROFACE_R0Z"), true);
+            Attributes::setReal(*source.findAttribute("R0Z"), 0.02);
+            for (bool compatible : {false, true}) {
+                Attributes::setBool(*parsed.findAttribute("ASTRA_IMAGE_BPHI"), compatible);
+                const auto config = buildSpaceChargeConfig(parsed, {{&source}});
+                const auto& rz    = std::get<AxisymmetricRZConfig>(config);
+                EXPECT_TRUE(rz.rk4StageSolves);
+                EXPECT_EQ(rz.astraImageBphi, compatible);
+                EXPECT_TRUE(rz.dirichletPlane.enabled());
+                EXPECT_DOUBLE_EQ(rz.dirichletPlane.planeZ, 0.02);
+            }
+        }
+
+        TEST(SpaceChargeConfigTest, StageSolvesRequireFreshAxisymmetricFields) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            Attributes::setReal(*parsed.findAttribute("NR"), 8);
+            parsed.setNZ(16);
+            Attributes::setBool(*parsed.findAttribute("RK4_STAGE_SOLVES"), true);
+            Attributes::setBool(*parsed.findAttribute("REUSE_FIELDS"), true);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+            TestableFieldSolverCmd other;
+            other.setType("NONE");
+            Attributes::setBool(*other.findAttribute("RK4_STAGE_SOLVES"), true);
+            EXPECT_THROW((void)buildSpaceChargeConfig(other, {}), OpalException);
+        }
+
+        TEST(SpaceChargeConfigTest, AstraImageBphiRequiresAnAxisymmetricCathode) {
+            TestableFieldSolverCmd parsed;
+            parsed.setType("AXISYMMETRIC");
+            Attributes::setReal(*parsed.findAttribute("NR"), 8);
+            parsed.setNZ(16);
+            TestableEmissionSource source;
+            Attributes::setBool(*source.findAttribute("ZEROFACE_R0Z"), true);
+            const auto defaults = buildSpaceChargeConfig(parsed, {{&source}});
+            EXPECT_FALSE(std::get<AxisymmetricRZConfig>(defaults).astraImageBphi);
+            Attributes::setBool(*parsed.findAttribute("ASTRA_IMAGE_BPHI"), true);
+            const auto selected = buildSpaceChargeConfig(parsed, {{&source}});
+            EXPECT_TRUE(std::get<AxisymmetricRZConfig>(selected).astraImageBphi);
+            EXPECT_THROW((void)buildSpaceChargeConfig(parsed, {}), OpalException);
+
+            TestableFieldSolverCmd other;
+            other.setType("NONE");
+            Attributes::setBool(*other.findAttribute("ASTRA_IMAGE_BPHI"), true);
+            EXPECT_THROW((void)buildSpaceChargeConfig(other, {}), OpalException);
+        }
+
         TEST(SpaceChargeConfigTest, AxisymmetricFieldReuseIsOptIn) {
             TestableFieldSolverCmd parsed;
             parsed.setType("AXISYMMETRIC");

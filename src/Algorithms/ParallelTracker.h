@@ -162,7 +162,8 @@ private:
         bool active     = false;
         double fraction = 1.0;
     };
-    bool collectiveRK4_m = false;
+    bool collectiveRK4_m  = false;
+    bool rk4StageSolves_m = false;  ///< Fresh RZ fields at both midpoints and the final RK state.
     collective_rk4::Stepper rk4Stepper_m;
     /// Prepared field elements to test against the global bunch bounds at each RK4 stage.
     std::vector<std::shared_ptr<ElementBase>> rk4StageElements_m;
@@ -500,9 +501,12 @@ private:
     [[nodiscard]] SpaceChargeEmissionProgress spaceChargeEmissionProgress() const;
 
     /// @brief Solve with the emission progress measured before birth when supplied by RK4.
-    void solveSpaceChargeFields(
+    /// @param rk4Step Optional copy of the outer-step state for later RZ stages.
+    /// @return True when the configured algorithm ran for this population.
+    bool solveSpaceChargeFields(
             OrbitThreader& sourceOth, bool birthsIncluded,
-            std::optional<SpaceChargeEmissionProgress> progressBeforeBirth);
+            std::optional<SpaceChargeEmissionProgress> progressBeforeBirth,
+            opalx::spacecharge::SpaceChargeStepState* rk4Step = nullptr);
 
     /// @brief Update reference trajectories and lab/reference coordinate transforms.
     void updateReference(const BorisPusher& pusher);

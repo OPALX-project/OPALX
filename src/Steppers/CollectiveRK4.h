@@ -49,8 +49,9 @@ namespace collective_rk4 {
         Vector_t<double, 3> selfB;
     };
 
-    /** Advance a bunch with one previously gathered self-field held through all four stages.
-     * The caller adds external fields at the requested step fraction. The Boolean selects
+    /** Advance a bunch, restoring the initial self-field before each later stage.
+     * The caller may refresh that field before adding stage-local external fields.
+     * The Boolean selects
      * the first midpoint stage for monitor output. Particle ownership stays fixed during the step.
      */
     class Stepper {

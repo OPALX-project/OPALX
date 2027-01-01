@@ -166,6 +166,8 @@ namespace opalx::spacecharge {
         double minimumLongitudinalCellSize = defaultMinimumLongitudinalCellSize;  ///< Rest-frame m.
         DirichletPlaneConfig dirichletPlane;
         AxisymmetricRZReuseConfig reuse;
+        bool astraImageBphi = false;  ///< Use the bunch velocity for both real and image fields.
+        bool rk4StageSolves = false;  ///< Solve at all four RK4 states with any cathode fixed.
     };
 
     using SpaceChargeConfig = std::variant<

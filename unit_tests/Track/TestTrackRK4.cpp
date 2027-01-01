@@ -16,6 +16,7 @@
 #include "OpalParser/OpalParser.h"
 #include "Physics/Physics.h"
 #include "Utilities/OpalException.h"
+#include "Utilities/Options.h"
 #include "gtest/gtest.h"
 
 extern Inform* gmsg;
@@ -79,21 +80,24 @@ protected:
 
     void TearDown() override {
         OpalData::deleteInstance();
+        Options::minBinEmitted = originalMinBinEmitted_m;
         std::filesystem::current_path(originalPath_m);
         ippl::Comm->barrier();
         if (ownsDirectory_m) std::filesystem::remove_all(directory_m);
     }
 
-    void track(std::string_view lattice, const std::array<double, 4>& xPositions = {}) {
+    void track(
+            std::string_view lattice, const std::array<double, 4>& xPositions = {},
+            std::string_view beamSetup = setup, double initialZ = 0.0) {
         int ready = 0;
         if (ippl::Comm->rank() == 0) {
             std::ofstream launch("launch.dat");
             launch << "4\nx px y py z pz\n";
             for (const double x : xPositions)
-                launch << x << " 0 0 0 0 " << u0 << '\n';
+                launch << x << " 0 0 0 " << initialZ << ' ' << u0 << '\n';
             launch.close();
             std::ofstream input(inputName);
-            input << prefix << lattice << setup
+            input << prefix << lattice << beamSetup
                   << "TRACK, LINE=LAT, BEAM=B, TIMEINTEGRATOR=\"RK4\", DT=1e-10, MAXSTEPS=1, "
                      "ZSTOP=0.05;\n"
                   << run;
@@ -177,10 +181,36 @@ protected:
         EXPECT_EQ(H5CloseFile(file), H5_SUCCESS);
     }
 
+    const int originalMinBinEmitted_m = Options::minBinEmitted;
     std::filesystem::path originalPath_m;
     char directory_m[sizeof("rk4-cavity-XXXXXX")] = "rk4-cavity-XXXXXX";
     bool ownsDirectory_m                          = false;
 };
+
+TEST_F(TrackRK4Test, RecedingPointSamplesTheFixedImageAtEveryStage) {
+    constexpr double d = 0.01, charge = 8e-15;
+    ASSERT_NO_FATAL_FAILURE(
+            track("OPTION, MINBINEMITTED=0; LAT: LINE=(D);", {}, R"opal(
+        DIST: DISTRIBUTION, TYPE=FROMFILE, FNAME="launch.dat", NPARTDIST=4;
+        ES: EMISSIONSOURCE, DISTRIBUTION=DIST, R0Z=0, ZEROFACE_R0Z=TRUE, ZEROFACE_MAXSTEPS=1;
+        SRC: EMISSIONSOURCELIST=(ES);
+        B: BEAM, PARTICLE=ELECTRON, NALLOC=4, BCHARGE=8e-15, SOURCES=SRC;
+        FS: FIELDSOLVER, TYPE=AXISYMMETRIC, NR=16, NZ=32, MIN_GRID=2e-4,
+            REUSE_FIELDS=FALSE, RK4_STAGE_SOLVES=TRUE;
+    )opal",
+                  d));
+    // Coincident on-axis markers have zero direct force by grid symmetry.
+    // MIN_GRID regularizes the deposit. Its width is small compared with
+    // the image separation 2 gamma z. The axial kick is below 5e-10 in
+    // normalized momentum, so the unperturbed orbit suffices here.
+    const double gamma = std::hypot(1.0, u0);
+    const auto field   = [=](double fraction) {
+        const double separation = 2 * (gamma * d + u0 * Physics::c * dt * fraction);
+        return charge / (4 * Physics::pi * Physics::epsilon_0 * separation * separation);
+    };
+    const double ez = (field(0) + 4 * field(0.5) + field(1)) / 6;
+    checkMomentum(u0, u0 - dt * Physics::c * ez / (Physics::m_e * 1e9));
+}
 
 TEST_F(TrackRK4Test, CavityEntranceBetweenTheTwoMidpointStages) {
     ASSERT_NO_FATAL_FAILURE(track(R"opal(
