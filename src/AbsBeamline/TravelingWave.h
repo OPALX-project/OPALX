@@ -24,6 +24,9 @@
 #include <cmath>
 
 class Fieldmap;
+namespace opalx {
+    class AstraTW;
+}
 
 class TravelingWave : public RFCavity {
 public:
@@ -54,6 +57,18 @@ public:
     void setNumCells(int NumCells);
 
     void setMode(double mode);
+
+    /// Use on-axis Ez and first-order transverse fields in all cells and fringes.
+    /// The default retains quadratic Ez and cubic transverse corrections.
+    void setLinearRadialExpansion(bool enabled) { linearRadialExpansion_m = enabled; }
+    bool usesLinearRadialExpansion() const { return linearRadialExpansion_m; }
+
+    /// Select native ASTRA TW tables before initialisation. Requires LINEAR.
+    void setAstraReconstruction(bool enabled, int passes) {
+        astraReconstruction_m = enabled;
+        astraSmoothing_m      = passes;
+        astraTable_m.reset();
+    }
 
     virtual double getAutoPhaseEstimate(
             const double& E0, const double& t0, const double& q, const double& m) override;
@@ -113,6 +128,14 @@ private:
     int numCells_m;
     double cellLength_m;
     double mode_m;
+    bool linearRadialExpansion_m = false;
+
+    bool astraReconstruction_m = false;
+    int astraSmoothing_m       = 0;
+    std::shared_ptr<const opalx::AstraTW> astraTable_m;
+
+    void sampleMap(
+            const Vector_t<double, 3>& r, Vector_t<double, 3>& e, Vector_t<double, 3>& b) const;
 
     inline double getdE(
             const int& i, const int& I, const std::vector<double>& t, const double& phi,

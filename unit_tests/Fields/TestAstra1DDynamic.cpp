@@ -779,3 +779,37 @@ TEST_F(Astra1DDynamicTest, LongHeaderLineIsRead) {
     EXPECT_NEAR(zBegin, 0.0, 1e-12);
     EXPECT_NEAR(zEnd, 0.1, 1e-12);
 }
+
+TEST_F(Astra1DDynamicTest, TravelingWaveLinearExpansionInAllRegions) {
+    // Uniform axial coefficient. The default corrections are -k²r²/4 in Ez
+    // and -k²r²/8 relative to the leading azimuthal magnetic field.
+    Kokkos::View<double*, Kokkos::HostSpace> c("coefficients", 1);
+    c(0) = 1.0;
+    for (double z : {-0.01, 0.035, 0.17}) {
+        const Vector_t<double, 3> r = {0.03, 0.04, z};
+        const double weight         = z < 0.0 ? 1.0 : (z < 0.15 ? 5.0 : 4.0);
+        for (bool linear : {false, true}) {
+            Vector_t<double, 3> e(0.0), b(0.0);
+            Astra1DDynamic::computeTravelingWaveField(
+                    r, e, b, c, 0.0, 0.20, 0.40, 10.0, 1, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0,
+                    0.05, 0.20, 0.05, 0.10, 0.05, 0.25, linear);
+            const double kr2 = linear ? 0.0 : 0.25;
+            EXPECT_NEAR(e(2), weight * (1.0 - kr2 / 4), 1e-12);
+            EXPECT_NEAR(b(0) * Physics::c, -0.2 * weight * (1.0 - kr2 / 8), 1e-12);
+            EXPECT_NEAR(b(1) * Physics::c, 0.15 * weight * (1.0 - kr2 / 8), 1e-12);
+        }
+    }
+}
+
+TEST_F(Astra1DDynamicTest, LinearExpansionPreservesRadialElectricGradient) {
+    Kokkos::View<double*, Kokkos::HostSpace> c("coefficients", 3);
+    c(0)                        = 1.0;
+    c(1)                        = 0.0;
+    c(2)                        = 2.0;  // Ez = 1 + 2 sin(2 pi z) for a one-metre period.
+    const Vector_t<double, 3> r = {0.03, -0.04, 0.0};
+    Vector_t<double, 3> e(0.0), b(0.0);
+    Astra1DDynamic::computeField(r, e, b, c, 0.0, 1.0, 10.0, 2, true);
+    EXPECT_NEAR(e(0), -Physics::two_pi * r(0), 1e-12);
+    EXPECT_NEAR(e(1), -Physics::two_pi * r(1), 1e-12);
+    EXPECT_NEAR(e(2), 1.0, 1e-12);
+}

@@ -88,11 +88,19 @@ public:
         // && sqrt(r(0) * r(0) + r(1) * r(1)) < rend_m;
     }
 
+    /// Evaluate without changing the shared map's expansion for other elements.
+    bool getFieldstrength(
+            const Vector_t<double, 3>& R, Vector_t<double, 3>& E, Vector_t<double, 3>& B,
+            bool linearRadial) const;
+
+    /// The r² factor multiplies every correction beyond the linear transverse
+    /// expansion. Keep x and y in the leading Er and Bphi terms in either mode.
     template <class ViewType>
     KOKKOS_INLINE_FUNCTION static void computeField(
             const Vector_t<double, 3>& R, Vector_t<double, 3>& E, Vector_t<double, 3>& B,
-            const ViewType& FourCoefs, double zbegin, double length, double xlrep, int accuracy) {
-        const double RR2 = R(0) * R(0) + R(1) * R(1);
+            const ViewType& FourCoefs, double zbegin, double length, double xlrep, int accuracy,
+            bool linearRadial = false) {
+        const double RR2 = linearRadial ? 0.0 : R(0) * R(0) + R(1) * R(1);
 
         const double two_pi = Physics::two_pi;
         const double pi     = Physics::pi;
@@ -161,7 +169,8 @@ public:
             double core1ElectricScale, double core1MagneticScale, double core2ElectricScale,
             double core2MagneticScale, double exitElectricScale, double exitMagneticScale,
             double startCoreField, double startExitField, double mappedStartExitField,
-            double periodLength, double cellLength, double elementLength) {
+            double periodLength, double cellLength, double elementLength,
+            bool linearRadial = false) {
         if (R(2) < -0.5 * periodLength || R(2) + 0.5 * periodLength >= elementLength) {
             return;
         }
@@ -174,7 +183,8 @@ public:
                 return;
             }
 
-            computeField(tmpR, tmpE, tmpB, FourCoefs, zbegin, length, xlrep, accuracy);
+            computeField(
+                    tmpR, tmpE, tmpB, FourCoefs, zbegin, length, xlrep, accuracy, linearRadial);
             E += entryElectricScale * tmpE;
             B += entryMagneticScale * tmpB;
         } else if (tmpR(2) < startExitField) {
@@ -188,7 +198,8 @@ public:
                 return;
             }
 
-            computeField(tmpR, tmpE, tmpB, FourCoefs, zbegin, length, xlrep, accuracy);
+            computeField(
+                    tmpR, tmpE, tmpB, FourCoefs, zbegin, length, xlrep, accuracy, linearRadial);
             E += core1ElectricScale * tmpE;
             B += core1MagneticScale * tmpB;
 
@@ -203,7 +214,8 @@ public:
                 return;
             }
 
-            computeField(tmpR, tmpE, tmpB, FourCoefs, zbegin, length, xlrep, accuracy);
+            computeField(
+                    tmpR, tmpE, tmpB, FourCoefs, zbegin, length, xlrep, accuracy, linearRadial);
             E += core2ElectricScale * tmpE;
             B += core2MagneticScale * tmpB;
         } else {
@@ -213,7 +225,8 @@ public:
                 return;
             }
 
-            computeField(tmpR, tmpE, tmpB, FourCoefs, zbegin, length, xlrep, accuracy);
+            computeField(
+                    tmpR, tmpE, tmpB, FourCoefs, zbegin, length, xlrep, accuracy, linearRadial);
             E += exitElectricScale * tmpE;
             B += exitMagneticScale * tmpB;
         }
@@ -276,6 +289,9 @@ public:
      * @param periodLength Period length of the base field-map cell.
      * @param cellLength Cell-to-cell longitudinal shift in the core region.
      * @param elementLength Total longitudinal length of the traveling-wave element.
+     * @param frequency Angular RF frequency in rad/s.
+     * @param time Evaluation time for the RF stage.
+     * @param linearRadial Retain only on-axis Ez and linear Er and Bphi when true.
      */
     void applyTravelingWave(
             std::shared_ptr<ParticleContainer_t> pc, double entryElectricScale,
@@ -284,7 +300,7 @@ public:
             double exitMagneticScale, double startField, double startCoreField,
             double startExitField, double mappedStartExitField, double periodLength,
             double cellLength, double elementLength, double frequency = 0.0,
-            opalx::FieldEvaluationTime time = {});
+            opalx::FieldEvaluationTime time = {}, bool linearRadial = false);
 
     virtual void getOnaxisEz(std::vector<std::pair<double, double>>& F) override;
 

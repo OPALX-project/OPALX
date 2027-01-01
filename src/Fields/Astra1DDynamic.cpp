@@ -333,7 +333,8 @@ void Astra1DDynamic::applyTravelingWave(
         double core2ElectricScale, double core2MagneticScale, double exitElectricScale,
         double exitMagneticScale, double /*startField*/, double startCoreField,
         double startExitField, double mappedStartExitField, double periodLength, double cellLength,
-        double elementLength, double frequency, opalx::FieldEvaluationTime time) {
+        double elementLength, double frequency, opalx::FieldEvaluationTime time,
+        bool linearRadial) {
     const double zbegin = zbegin_m;
     const double zend   = zend_m;
     const double length = length_m;
@@ -365,14 +366,22 @@ void Astra1DDynamic::applyTravelingWave(
                         Rview(i), Eview(i), Bview(i), FourCoefs_device, zbegin, zend, length, xlrep,
                         accuracy, entryE, entryB, core1E, core1B, core2E, core2B, exitE, exitB,
                         startCoreField, startExitField, mappedStartExitField, periodLength,
-                        cellLength, elementLength);
+                        cellLength, elementLength, linearRadial);
             });
 }
 
 bool Astra1DDynamic::getFieldstrength(
         const Vector_t<double, 3>& R, Vector_t<double, 3>& E, Vector_t<double, 3>& B) const {
+    return getFieldstrength(R, E, B, false);
+}
+
+bool Astra1DDynamic::getFieldstrength(
+        const Vector_t<double, 3>& R, Vector_t<double, 3>& E, Vector_t<double, 3>& B,
+        bool linearRadial) const {
     if (isInside(R)) {
-        computeField(R, E, B, FourCoefs_m.view_host(), zbegin_m, length_m, xlrep_m, accuracy_m);
+        computeField(
+                R, E, B, FourCoefs_m.view_host(), zbegin_m, length_m, xlrep_m, accuracy_m,
+                linearRadial);
 
         return false;
     } else {
