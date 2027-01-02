@@ -55,8 +55,7 @@ public:
     //  Return the RF amplitude in Volts.
     virtual double getAmplitude() const;
 
-    /// Get frequency.
-    //  Return the RF frequency in Hertz.
+    /// Get the RF angular frequency in rad/s.
     virtual double getFrequency() const;
 
     /// Get phase.
@@ -67,8 +66,7 @@ public:
     //  Assign the RF amplitude in Volts.
     virtual void setAmplitude(double V);
 
-    /// Set frequency.
-    //  Assign the RF frequency in Hertz.
+    /// Set the RF angular frequency in rad/s (also used by the FREQUENCY channel).
     virtual void setFrequency(double f);
 
     /// Set phase.

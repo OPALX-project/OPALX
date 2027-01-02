@@ -345,7 +345,11 @@ void ParallelTracker::execute() {
             throw OpalException(
                     "ParallelTracker::execute", "Collective RK4 does not step SINGLEGAP events.");
         }
-        m << level1 << "* Collective RK4 bunch tracking with a held self-field." << endl;
+        if (rk4StageSolves_m) {
+            m << level1 << "* Collective RK4 with a fresh RZ solve at each of four stages." << endl;
+        } else {
+            m << level1 << "* Collective RK4 bunch tracking with a held self-field." << endl;
+        }
     }
     if (restarting_m) {
         restoreCavityPhases();
@@ -1702,9 +1706,10 @@ void ParallelTracker::computeSpaceChargeFields(OrbitThreader& sourceOth, bool bi
  * - Inside the selected algorithm: temporary solver-specific frames are restored on success.
  * - After transform back: @f$R@f$, @f$E@f$, @f$B@f$ in the reference frame again.
  */
-void ParallelTracker::solveSpaceChargeFields(
+bool ParallelTracker::solveSpaceChargeFields(
         OrbitThreader& sourceOth, bool birthsIncluded,
-        std::optional<SpaceChargeEmissionProgress> progressBeforeBirth) {
+        std::optional<SpaceChargeEmissionProgress> progressBeforeBirth,
+        opalx::spacecharge::SpaceChargeStepState* rk4Step) {
     Inform m("ParallelTracker::computeSpaceChargeFields");
     if (spaceChargeSolver_m == nullptr) {
         throw OpalException(
@@ -1714,7 +1719,7 @@ void ParallelTracker::solveSpaceChargeFields(
     }
 
     if (elementInteractions_m.suppressesDefaultSelfField()) {
-        return;
+        return false;
     }
 
     const size_t totalParticles = itsBunch_m->getTotalNumAllContainers();
@@ -1746,6 +1751,7 @@ void ParallelTracker::solveSpaceChargeFields(
                         emission.fraction,
                         ippl::Comm->size(),
                         frames};
+                if (rk4Step) *rk4Step = stepState;
                 return SpaceChargeSolveContext(
                         spaceChargeContainerActivity_m, std::move(stepState));
             },
@@ -1780,12 +1786,13 @@ void ParallelTracker::solveSpaceChargeFields(
         m << level4
           << "Skipping space charge until more than MINBINEMITTED=" << Options::minBinEmitted
           << " particles are present (total=" << totalParticles << ")." << endl;
-        return;
+        return false;
     }
     if (!interactionHandled) {
         dumpSpaceChargePrimaryFieldH5();
     }
     m << level3 << "Compute space-charge fields done." << endl;
+    return !interactionHandled;
 }
 
 void ParallelTracker::dumpSpaceChargePrimaryFieldH5() const {
@@ -1823,10 +1830,20 @@ void ParallelTracker::advanceCollectiveRK4(
     const bool birthsIncluded = itsBunch_m->getTotalNumAllContainers() > population;
     phaseProfile.switchTo(Stage::SpaceCharge);
     resetFields();
-    solveSpaceChargeFields(*oths[0], birthsIncluded, progress);
+    opalx::spacecharge::SpaceChargeStepState stageState;
+    const bool solved = solveSpaceChargeFields(
+            *oths[0], birthsIncluded, progress, rk4StageSolves_m ? &stageState : nullptr);
 
     phaseProfile.switchTo(Stage::Transport1);
     rk4Stepper_m.advance(*itsBunch_m, [&](double fraction, bool recordMonitors) {
+        if (solved && rk4StageSolves_m && fraction != 0.0) {
+            // R/P now hold this stage. Keep the outer step index, fractional birth weights
+            // and beamline transform (including the fixed cathode). Both midpoint states
+            // need their own solve. Population, diagnostics and emission advance only once.
+            phaseProfile.switchTo(Stage::SpaceCharge);
+            stageState.time = time + fraction * dt;
+            spaceChargeSolver_m->solve({spaceChargeContainerActivity_m, stageState});
+        }
         const opalx::FieldEvaluationTime stageTime{time, dt, fraction, birthsIncluded};
         phaseProfile.switchTo(Stage::External);
         computeExternalFields(oths, recordMonitors, &stageTime);

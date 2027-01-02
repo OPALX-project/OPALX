@@ -554,7 +554,11 @@ void TrackRun::execute() {
     const bool axisymmetricSpaceCharge = rzConfig != nullptr;
     const bool isRing =
             Track::block->use->fetchLine()->getBeamlineTopology() == BeamlineTopology::RING;
-    const bool collectiveRK4 = Track::block->timeIntegrator == Steppers::TimeIntegrator::RK4;
+    const bool collectiveRK4  = Track::block->timeIntegrator == Steppers::TimeIntegrator::RK4;
+    const bool rk4StageSolves = rzConfig && rzConfig->rk4StageSolves;
+    if (rk4StageSolves && !collectiveRK4) {
+        throw OpalException("TrackRun::execute", "RK4_STAGE_SOLVES requires TIMEINTEGRATOR=RK4.");
+    }
     if (collectiveRK4) {
         if (isRing || Track::block->kineticEnergyStopGeV > 0.0) {
             throw OpalException(
@@ -852,7 +856,8 @@ void TrackRun::execute() {
     static_cast<ParallelTracker*>(itsTracker_m.get())->bareTracking_m = fs_m->getType() == "NONE";
     static_cast<ParallelTracker*>(itsTracker_m.get())->axisymmetricSpaceCharge_m =
             axisymmetricSpaceCharge;
-    static_cast<ParallelTracker*>(itsTracker_m.get())->collectiveRK4_m = collectiveRK4;
+    static_cast<ParallelTracker*>(itsTracker_m.get())->collectiveRK4_m  = collectiveRK4;
+    static_cast<ParallelTracker*>(itsTracker_m.get())->rk4StageSolves_m = rk4StageSolves;
     static_cast<ParallelTracker*>(itsTracker_m.get())->allowBoundaryControl_m =
             retrySafeBoundaryTracking;
     static_cast<ParallelTracker*>(itsTracker_m.get())->setRequestedTurns(directedTurns);

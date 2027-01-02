@@ -7,6 +7,7 @@
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
 #include "SpaceCharge/SpaceChargeFactory.h"
+#include "Steppers/CollectiveRK4.h"
 #include "Structure/Beam.h"
 #include "Utility/Inform.h"
 
@@ -207,6 +208,60 @@ namespace opalx::spacecharge {
             }
         }
 
+        TEST_F(AxisymmetricRZIntegrationTest, RK4StageSolvesKeepTheConductingPlaneFixed) {
+            if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) GTEST_SKIP();
+            Beam beam;
+            configureBeam(beam);
+            auto settings                        = config();
+            settings.rk4StageSolves              = true;
+            settings.dirichletPlane.kind         = DirichletPlaneType::ShiftedGreen;
+            settings.dirichletPlane.planeZ       = 0.00025;
+            settings.dirichletPlane.maximumSteps = 1;
+            PartBunch_t bunch(
+                    {macroCharge}, {Physics::m_e}, {&beam}, {positions.size()}, 1.0, "RK4",
+                    makeCartesianDomainConfig(settings));
+            const auto indices = seedParticles(bunch, true, macroCharge);
+            const auto pc      = bunch.getParticleContainer();
+            auto freeSpace     = makeSpaceChargeSolver(config(), bunch, nullptr);
+            auto images        = makeSpaceChargeSolver(settings, bunch, nullptr);
+            dispatch(bunch, *freeSpace, stepState(0, 0.0));
+            auto direct = readFields(bunch, indices);
+            dispatch(bunch, *images, stepState(0, 0.0));
+
+            // Impose a rigid, uniformly accelerated trajectory. The two midpoint states
+            // have the same boost but different positions relative to the fixed cathode.
+            constexpr double gain = 0.1;  // Change in p_z/(mc) over one step.
+            const auto* ref       = pc->getReference();
+            const double drive    = gain * ref->getM() / (ref->getQ() * Physics::c * timeStep);
+            const std::array<std::uint8_t, 1> active{1};
+            double previousEz = 0.0;
+            collective_rk4::Stepper stepper;
+            stepper.advance(bunch, [&](double fraction, bool) {
+                if (fraction != 0.0) {
+                    const auto stage = stepState(0, fraction * timeStep);
+                    freeSpace->solve({active, stage});
+                    direct = readFields(bunch, indices);
+                    images->solve({active, stage});
+                }
+                const auto total = readFields(bunch, indices);
+                const double ez  = total[2] - direct[2];  // On-axis image field.
+                EXPECT_GT(ez, 0.0);
+                if (fraction != 0.0) EXPECT_LT(ez, previousEz);
+                previousEz = ez;
+
+                // At x > 0, y = 0 the reflected source recedes with velocity -beta*c.
+                const double uz   = momentum[2] + fraction * gain;
+                const double beta = uz / std::hypot(1.0, uz);
+                const double ex   = total[6] - direct[6];
+                EXPECT_GT(ex, 0.0);
+                EXPECT_NEAR(Physics::c * (total[10] - direct[10]), -beta * ex, 1.e-9 * ex);
+                Kokkos::deep_copy(pc->E.getView(), Vector(0.0, 0.0, drive));
+                Kokkos::deep_copy(pc->B.getView(), Vector(0.0));
+            });
+            EXPECT_EQ(images->backendSolveCount(), 4u);
+            EXPECT_EQ(images->redistributionCount(), 0u);
+        }
+
         TEST_F(AxisymmetricRZIntegrationTest, EndpointBirthDoesNotChangeFieldsOnExistingParticles) {
             if (static_cast<std::size_t>(ippl::Comm->size()) > zCells) {
                 GTEST_SKIP() << "The test requires at least one z cell per rank.";
@@ -308,7 +363,28 @@ namespace opalx::spacecharge {
                 EXPECT_NEAR(images[18], 2 * images[12], 1.0e-10 * std::abs(images[12]));
 
                 dispatch(bunch, *solver, stepState(1, timeStep, true));
-                EXPECT_GT(std::abs(readFields(bunch, indices)[6]), 1.0);
+                const auto expired = readFields(bunch, indices);
+                EXPECT_GT(std::abs(expired[6]), 1.0);
+
+                // Three equal charges source the field. One can return toward the cathode.
+                // In the ASTRA convention B = beta_s (z-hat x E) / c at each probe.
+                const double meanUz = returnOffset < 0.0 ? momentum[2] / 3.0 : momentum[2];
+                const double beta   = meanUz / std::hypot(1.0, meanUz);
+                auto expected       = images;
+                for (std::size_t j = 0; j < positions.size(); ++j) {
+                    expected[6 * j + 3] = -beta * images[6 * j + 1] / Physics::c;
+                    expected[6 * j + 4] = beta * images[6 * j] / Physics::c;
+                    expected[6 * j + 5] = 0.0;
+                }
+                auto compatibleSettings           = settings;
+                compatibleSettings.astraImageBphi = true;
+                auto compatible = makeSpaceChargeSolver(compatibleSettings, bunch, nullptr);
+                dispatch(bunch, *compatible, stepState(0, 0.0, true));
+                const auto fields = readFields(bunch, indices);
+                EXPECT_DOUBLE_EQ(fields[10], 0.0);
+                expectFieldsNear(fields, expected);
+                dispatch(bunch, *compatible, stepState(1, timeStep, true));
+                expectFieldsNear(readFields(bunch, indices), expired);
             }
         }
 

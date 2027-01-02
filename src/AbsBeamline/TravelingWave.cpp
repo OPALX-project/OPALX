@@ -10,6 +10,7 @@
 
 #include "AbsBeamline/BeamlineVisitor.h"
 #include "Fields/Astra1DDynamic.h"
+#include "Fields/AstraTW.h"
 #include "Fields/Fieldmap.h"
 #include "PartBunch/PartBunch.h"
 #include "Physics/Units.h"
@@ -32,7 +33,11 @@ TravelingWave::TravelingWave(const TravelingWave& right)
       periodLength_m(right.periodLength_m),
       numCells_m(right.numCells_m),
       cellLength_m(right.cellLength_m),
-      mode_m(right.mode_m) {}
+      mode_m(right.mode_m),
+      linearRadialExpansion_m(right.linearRadialExpansion_m),
+      astraReconstruction_m(right.astraReconstruction_m),
+      astraSmoothing_m(right.astraSmoothing_m),
+      astraTable_m(right.astraTable_m) {}
 
 TravelingWave::TravelingWave(const std::string& name)
     : RFCavity(name),
@@ -50,6 +55,15 @@ TravelingWave::TravelingWave(const std::string& name)
       mode_m(1) {}
 
 TravelingWave::~TravelingWave() {}
+
+void TravelingWave::setFrequencym(double freq) {
+    if (astraTable_m && freq != astraTable_m->domain.omega) {
+        // Clones may still use the original table. Publish a replacement only
+        // after its frequency-dependent coefficients are valid on host and device.
+        astraTable_m = std::make_shared<opalx::AstraTW>(*astraTable_m, freq);
+    }
+    RFCavity::setFrequencym(freq);
+}
 
 void TravelingWave::accept(BeamlineVisitor& visitor) const { visitor.visitTravelingWave(*this); }
 
@@ -89,6 +103,30 @@ void TravelingWave::applyAtTime(
     const double cosEntry = std::cos(omega_t + phase_m + phaseError);
     const double sinEntry = std::sin(omega_t + phase_m + phaseError);
 
+    if (astraTable_m) {
+        const auto domain      = astraTable_m->domain;
+        const auto table       = astraTable_m->device;
+        const auto positions   = pc->R.getView();
+        const auto electric    = pc->E.getView();
+        const auto magnetic    = pc->B.getView();
+        const auto durations   = pc->dt.getView();
+        const double amplitude = scaleEntry * Units::MVpm2Vpm;
+        const auto aperture    = aperture_m.first;
+        const double xLimit    = aperture_m.second[0];
+        const double yLimit    = aperture_m.second[1];
+        Kokkos::parallel_for(
+                "TravelingWave::ASTRA", pc->getLocalNum(), KOKKOS_LAMBDA(const size_t i) {
+                    const auto& r = positions(i);
+                    if (!ApertureHelper::isInsideAperture(r[0], r[1], aperture, xLimit, yLimit))
+                        return;
+                    double c = amplitude * cosEntry, s = -amplitude * sinEntry;
+                    if (time.variesByParticle() && durations(i) != time.stepDuration)
+                        opalx::rfPhaseRotation(time, freq, durations(i)).apply(c, s);
+                    domain.add(table, r, electric(i), magnetic(i), c, s);
+                });
+        return;
+    }
+
     const double cosCore1 = std::cos(omega_t + phaseCore1_m + phaseError);
     const double sinCore1 = std::sin(omega_t + phaseCore1_m + phaseError);
 
@@ -110,13 +148,36 @@ void TravelingWave::applyAtTime(
             pc, scaleEntry * cosEntry, -scaleEntry * sinEntry, scaleCore * cosCore1,
             -scaleCore * sinCore1, scaleCore * cosCore2, -scaleCore * sinCore2,
             scaleEntry * cosExit, -scaleEntry * sinExit, startField, startCoreField, startExitField,
-            mappedStartExit, periodLength, cellLength, fieldLength, freq, time);
+            mappedStartExit, periodLength, cellLength, fieldLength, freq, time,
+            linearRadialExpansion_m);
+}
+
+void TravelingWave::sampleMap(
+        const Vector_t<double, 3>& r, Vector_t<double, 3>& e, Vector_t<double, 3>& b) const {
+    if (!linearRadialExpansion_m) {
+        fieldmap_m->getFieldstrength(r, e, b);
+        return;
+    }
+    const auto* map = dynamic_cast<const Astra1DDynamic*>(fieldmap_m);
+    if (!map) {
+        throw GeneralOpalException(
+                "TravelingWave::sampleMap", "LINEAR requires an Astra1DDynamic field map.");
+    }
+    map->getFieldstrength(r, e, b, linearRadialExpansion_m);
 }
 
 void TravelingWave::apply(
         const Vector_t<double, 3>& R, const Vector_t<double, 3>& /*P*/, const double& t,
         Vector_t<double, 3>& E, Vector_t<double, 3>& B) {
     const double omega_t = frequency_m * t;
+    if (astraTable_m) {
+        if (!ApertureHelper::isInsideAperture(R, aperture_m)) return;
+        const double amp   = (scale_m + scaleError_m) * Units::MVpm2Vpm;
+        const double phase = omega_t + phase_m + phaseError_m;
+        astraTable_m->domain.add(
+                astraTable_m->host, R, E, B, amp * std::cos(phase), -amp * std::sin(phase));
+        return;
+    }
     if (R(2) < startField_m || R(2) >= endField_m) return;
 
     Vector_t<double, 3> tmpR({R(0), R(1), R(2) - startField_m});
@@ -141,7 +202,7 @@ void TravelingWave::apply(
         tmpsin =
                 -(scaleCore_m + scaleCoreError_m) * std::sin(omega_t + phaseCore1_m + phaseError_m);
 
-        fieldmap_m->getFieldstrength(tmpR, tmpE, tmpB);
+        sampleMap(tmpR, tmpE, tmpB);
         E += tmpcos * tmpE;
         B += tmpsin * tmpB;
 
@@ -164,16 +225,27 @@ void TravelingWave::apply(
         tmpsin = -(scale_m + scaleError_m) * std::sin(omega_t + phaseExit_m + phaseError_m);
     }
 
-    fieldmap_m->getFieldstrength(tmpR, tmpE, tmpB);
+    sampleMap(tmpR, tmpE, tmpB);
     E += tmpcos * tmpE;
     B += tmpsin * tmpB;
 }
 
 bool TravelingWave::applyToReferenceParticle(
-        const Vector_t<double, 3>& R, const Vector_t<double, 3>& /*P*/, const double& t,
+        const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, const double& t,
         Vector_t<double, 3>& E, Vector_t<double, 3>& B) {
     const double omega_t = frequency_m * t;
 
+    if (astraTable_m) {
+        // The aperture clips the field in the fringes too, but only the
+        // geometric body can intercept the reference particle.
+        if (!ApertureHelper::isInsideAperture(R, aperture_m))
+            return ElementBase::applyToReferenceParticle(R, P, t, E, B);
+        const double amp = scale_m * Units::MVpm2Vpm;
+        astraTable_m->domain.add(
+                astraTable_m->host, R, E, B, amp * std::cos(omega_t + phase_m),
+                -amp * std::sin(omega_t + phase_m));
+        return false;
+    }
     if (R(2) < startField_m || R(2) >= endField_m) return false;
 
     Vector_t<double, 3> tmpR({R(0), R(1), R(2) - startField_m});
@@ -197,7 +269,7 @@ bool TravelingWave::applyToReferenceParticle(
         tmpcos = scaleCore_m * std::cos(omega_t + phaseCore1_m);
         tmpsin = -scaleCore_m * std::sin(omega_t + phaseCore1_m);
 
-        fieldmap_m->getFieldstrength(tmpR, tmpE, tmpB);
+        sampleMap(tmpR, tmpE, tmpB);
         E += tmpcos * tmpE;
         B += tmpsin * tmpB;
 
@@ -219,7 +291,7 @@ bool TravelingWave::applyToReferenceParticle(
         tmpsin = -scale_m * std::sin(omega_t + phaseExit_m);
     }
 
-    fieldmap_m->getFieldstrength(tmpR, tmpE, tmpB);
+    sampleMap(tmpR, tmpE, tmpB);
     E += tmpcos * tmpE;
     B += tmpsin * tmpB;
 
@@ -234,6 +306,19 @@ void TravelingWave::initialise(PartBunch_t* bunch) {
     Inform msg("TravelingWave ", *gmsg);
 
     RefPartBunch_m = bunch;
+    if (astraReconstruction_m) {
+        if (!linearRadialExpansion_m)
+            throw GeneralOpalException(
+                    "TravelingWave::initialise",
+                    "ASTRA reconstruction requires RADIALEXPANSION=LINEAR");
+        astraTable_m = std::make_shared<opalx::AstraTW>(
+                filename_m, frequency_m, numCells_m, mode_m, astraSmoothing_m);
+        startField_m = -astraTable_m->domain.a;
+        endField_m   = astraTable_m->domain.end;
+        msg << "ASTRA TW reconstruction, " << filename_m << ", smoothing passes "
+            << astraSmoothing_m << endl;
+        return;
+    }
     RFCavity::initialise(bunch);
     if (std::abs(startField_m) > 0.0) {
         throw GeneralOpalException(
@@ -271,11 +356,13 @@ void TravelingWave::initialise(
 void TravelingWave::finalise() {}
 
 void TravelingWave::goOnline(const double&) {
-    Fieldmap::readMap(filename_m);
+    if (!astraTable_m) Fieldmap::readMap(filename_m);
     online_m = true;
 }
 
-void TravelingWave::goOffline() { Fieldmap::freeMap(filename_m); }
+void TravelingWave::goOffline() {
+    if (!astraTable_m) Fieldmap::freeMap(filename_m);
+}
 
 void TravelingWave::getFieldExtent(double& zBegin, double& zEnd) const {
     zBegin = startField_m;
@@ -286,6 +373,7 @@ ElementType TravelingWave::getType() const { return ElementType::TRAVELINGWAVE; 
 
 double TravelingWave::getAutoPhaseEstimate(
         const double& E0, const double& t0, const double& q, const double& mass) {
+    if (astraTable_m) return getAutoPhaseEstimateFallback(E0, t0, q, mass);
     std::vector<double> t, E, t2, E2;
     std::vector<std::pair<double, double> > F;
     double phi = 0.0, tmp_phi, dphi = 0.5 * Units::deg2rad;
@@ -443,6 +531,9 @@ double TravelingWave::getAutoPhaseEstimate(
 }
 
 bool TravelingWave::isInside(const Vector_t<double, 3>& r) const {
+    if (astraTable_m)
+        return ApertureHelper::isInsideAperture(r, aperture_m) && r(2) >= startField_m
+               && r(2) < endField_m;
     return (ApertureHelper::isInsideAperture(r, aperture_m) && r(2) >= -0.5 * periodLength_m
             && r(2) < startExitField_m);
 }

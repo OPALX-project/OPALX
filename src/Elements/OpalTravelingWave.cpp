@@ -16,11 +16,13 @@
 // along with OPAL. If not, see <https://www.gnu.org/licenses/>.
 //
 #include "Elements/OpalTravelingWave.h"
+#include <limits>
 #include "AbstractObjects/Attribute.h"
 #include "Attributes/Attributes.h"
 #include "BeamlineCore/TravelingWaveRep.h"
 #include "Physics/Physics.h"
 #include "Physics/Units.h"
+#include "Utilities/GeneralOpalException.h"
 
 OpalTravelingWave::OpalTravelingWave()
     : OpalElement(
@@ -40,6 +42,16 @@ OpalTravelingWave::OpalTravelingWave()
             Attributes::makeReal("DESIGNENERGY", "the mean energy of the particles at exit", -1.0);
     itsAttr[MODE] = Attributes::makeReal(
             "MODE", "The phase shift between neighboring cells in 2*pi", 1.0 / 3.0);
+
+    itsAttr[RADIALEXPANSION] = Attributes::makePredefinedString(
+            "RADIALEXPANSION", "Radial order of the transverse RF fields.", {"CUBIC", "LINEAR"},
+            "CUBIC");
+
+    itsAttr[RECONSTRUCTION] = Attributes::makePredefinedString(
+            "RECONSTRUCTION", "Longitudinal TW field representation.", {"FOURIER", "ASTRA"},
+            "FOURIER");
+    itsAttr[ASTRASMOOTH] =
+            Attributes::makeReal("ASTRASMOOTH", "Native ASTRA TW map smoothing passes.", 0.0);
 
     registerOwnership();
 
@@ -82,10 +94,24 @@ void OpalTravelingWave::update() {
     rfc->setAutophaseVeto(apVeto);
     rfc->setAmplitudem(vPeak);
     rfc->setAmplitudeError(vPeakError);
-    rfc->setFrequencym(freq);
     rfc->setPhasem(phase);
     rfc->setPhaseError(phaseError);
-    rfc->setNumCells((int)Attributes::getReal(itsAttr[NUMCELLS]));
+    const bool astra    = Attributes::getString(itsAttr[RECONSTRUCTION]) == "ASTRA";
+    const double passes = Attributes::getReal(itsAttr[ASTRASMOOTH]);
+    const double cells  = Attributes::getReal(itsAttr[NUMCELLS]);
+    if (passes < 0 || passes > std::numeric_limits<int>::max() || passes != std::floor(passes)
+        || (!astra && passes != 0))
+        throw GeneralOpalException(
+                "OpalTravelingWave::update",
+                "ASTRASMOOTH requires ASTRA and a nonnegative integer.");
+    if (astra
+        && (cells < 4 || cells > std::numeric_limits<int>::max() || cells != std::floor(cells)))
+        throw GeneralOpalException("OpalTravelingWave::update", "Invalid ASTRA TW cell count.");
+    // Discard the previous map before assigning the new table's frequency.
+    rfc->setAstraReconstruction(astra, static_cast<int>(passes));
+    rfc->setFrequencym(freq);
+    rfc->setNumCells(static_cast<int>(cells));
+    rfc->setLinearRadialExpansion(Attributes::getString(itsAttr[RADIALEXPANSION]) == "LINEAR");
     rfc->setMode(Attributes::getReal(itsAttr[MODE]));
     rfc->setDesignEnergy(kineticEnergy);
 

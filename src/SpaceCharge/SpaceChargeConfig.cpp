@@ -162,6 +162,16 @@ namespace opalx::spacecharge {
         }
 
         void validateAxisymmetricRZ(const AxisymmetricRZConfig& config) {
+            if (config.rk4StageSolves && config.reuse.enabled) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "RK4_STAGE_SOLVES requires REUSE_FIELDS=FALSE.");
+            }
+            if (config.astraImageBphi && !config.dirichletPlane.enabled()) {
+                throw OpalException(
+                        "validateSpaceChargeConfig",
+                        "ASTRA_IMAGE_BPHI requires a conducting cathode plane.");
+            }
             validateGrid(config.grid);
             validateDirichletPlane(config.dirichletPlane);
             const auto& decomposition = config.grid.decomposition;

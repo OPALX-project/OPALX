@@ -394,7 +394,7 @@ inline void RFCavity::setAmplitudeError(double vPeakError) { scaleError_m = vPea
 
 inline double RFCavity::getAmplitudeError() const { return scaleError_m; }
 
-inline void RFCavity::setFrequency(double freq) { frequency_m = freq; }
+inline void RFCavity::setFrequency(double freq) { setFrequencym(freq); }
 
 inline void RFCavity::setFrequencym(double freq) { frequency_m = freq; }
 

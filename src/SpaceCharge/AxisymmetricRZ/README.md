@@ -26,10 +26,17 @@ ENDTRACK;
 
 For collective RK4, set `TIMEINTEGRATOR="RK4"` on `TRACK` and omit
 `SCFIELDUPDATE` from `RUN`. The mover inserts newborns at their birth
-positions and holds one gathered self-field through the four stages.
+positions and by default holds one gathered self-field through the four stages.
 Time-dependent external fields use stage times measured from each particle's
 birth or the step start, whichever is later, through the common endpoint.
 This mode uses a `LINE` with continuous external fields and unpolarized beams.
+
+For four fresh RZ solves on each eligible step, add `RK4_STAGE_SOLVES=TRUE`
+to `FIELDSOLVER`. Leave `REUSE_FIELDS` false.
+Each stage uses the current particle state and the same laboratory cathode
+position. The image cutoff counts whole steps. During emission the fractional
+charge weights still span the whole step, so convergence through particle
+births requires a separate check.
 
 | Setting | Meaning |
 | --- | --- |

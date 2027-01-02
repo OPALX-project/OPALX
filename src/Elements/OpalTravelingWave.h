@@ -24,17 +24,20 @@ class OpalTravelingWave : public OpalElement {
 public:
     /// The attributes of class OpalTravelingWave.
     enum {
-        VOLT = COMMON,  // The peak voltage.
-        DVOLT,          // The peak voltage error
-        FREQ,           // The RF frequency.
-        LAG,            // The phase lag.
-        DLAG,           // The phase lag error
-        FMAPFN,         // The filename of the fieldmap
-        APVETO,         // Do not use this cavity in the Autophase procedure
-        FAST,           // Faster but less accurate
-        NUMCELLS,       // Number of cells in a TW structure
-        DESIGNENERGY,   // The mean kinetic energy at exit
-        MODE,           // The phase shift between cells
+        VOLT = COMMON,    // The peak voltage.
+        DVOLT,            // The peak voltage error
+        FREQ,             // The RF frequency.
+        LAG,              // The phase lag.
+        DLAG,             // The phase lag error
+        FMAPFN,           // The filename of the fieldmap
+        APVETO,           // Do not use this cavity in the Autophase procedure
+        FAST,             // Faster but less accurate
+        NUMCELLS,         // Number of cells in a TW structure
+        DESIGNENERGY,     // The mean kinetic energy at exit
+        MODE,             // The phase shift between cells
+        RADIALEXPANSION,  // Radial truncation of the 1D RF map
+        RECONSTRUCTION,   // Fourier or native ASTRA TW coefficients
+        ASTRASMOOTH,      // Smoothing passes before differentiation
         SIZE
     };
 
