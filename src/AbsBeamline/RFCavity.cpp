@@ -56,6 +56,7 @@ RFCavity::RFCavity(const RFCavity& right)
       phaseError_m(right.phaseError_m),
       frequency_m(right.frequency_m),
       fast_m(right.fast_m),
+      astraReconstruction_m(right.astraReconstruction_m),
       autophaseVeto_m(right.autophaseVeto_m),
       designEnergy_m(right.designEnergy_m),
       fieldmap_m(right.fieldmap_m),
@@ -178,7 +179,8 @@ void RFCavity::applyAtTime(
                 pc, electricScale, magneticScale, startField, endField, freq, time);
     } else if (auto* astraFieldmap = dynamic_cast<Astra1DDynamic*>(fieldmap_m)) {
         astraFieldmap->applyRFField(
-                pc, electricScale, magneticScale, startField, endField, freq, time);
+                pc, electricScale, magneticScale, startField, endField, freq, time,
+                astraReconstruction_m);
     } else {
         throw GeneralOpalException(
                 "RFCavity::apply",
@@ -200,12 +202,19 @@ void RFCavity::apply(
     if (R(2) >= startField_m && R(2) < endField_m) {
         Vector_t<double, 3> tmpE({0.0, 0.0, 0.0}), tmpB({0.0, 0.0, 0.0});
 
-        bool outOfBounds = fieldmap_m->getFieldstrength(R, tmpE, tmpB);
+        bool outOfBounds = mappedField(R, tmpE, tmpB);
         if (outOfBounds) return;
 
         E += (scale_m + scaleError_m) * std::cos(frequency_m * t + phase_m + phaseError_m) * tmpE;
         B -= (scale_m + scaleError_m) * std::sin(frequency_m * t + phase_m + phaseError_m) * tmpB;
     }
+}
+
+bool RFCavity::mappedField(
+        const Vector_t<double, 3>& r, Vector_t<double, 3>& e, Vector_t<double, 3>& b) const {
+    if (astraReconstruction_m)
+        return static_cast<Astra1DDynamic*>(fieldmap_m)->getNodalField(r, e, b);
+    return fieldmap_m->getFieldstrength(r, e, b);
 }
 
 bool RFCavity::applyToReferenceParticle(
@@ -222,7 +231,7 @@ bool RFCavity::applyToReferenceParticle(
     if (R(2) >= startField_m && R(2) < endField_m) {
         Vector_t<double, 3> tmpE({0.0, 0.0, 0.0}), tmpB({0.0, 0.0, 0.0});
 
-        bool outOfBounds = fieldmap_m->getFieldstrength(R, tmpE, tmpB);
+        bool outOfBounds = mappedField(R, tmpE, tmpB);
         if (outOfBounds) return true;
 
         E += scale_m * std::cos(frequency_m * t + phase_m) * tmpE;
@@ -271,6 +280,15 @@ void RFCavity::initialise(PartBunch_t* bunch) {
     RefPartBunch_m = bunch;
 
     fieldmap_m = Fieldmap::getFieldmap(filename_m, fast_m);
+    if (astraReconstruction_m) {
+        auto* map = dynamic_cast<Astra1DDynamic*>(fieldmap_m);
+        if (!map)
+            throw GeneralOpalException(
+                    "RFCavity::initialise", "ASTRA reconstruction requires an AstraDynamic map.");
+        map->prepareNodalField();
+        msg << level2 << getName() << " ASTRA standing-wave reconstruction (nodal derivatives)"
+            << endl;
+    }
     fieldmap_m->getFieldDimensions(startField_m, endField_m);
     if (endField_m <= startField_m) {
         throw GeneralOpalException(
@@ -344,7 +362,8 @@ void RFCavity::goOnline(const double&) {
         online_m = true;
         return;
     }
-    Fieldmap::readMap(filename_m);
+    // The nodal table is already available. Only Fourier tracking needs the FFT.
+    if (!astraReconstruction_m) Fieldmap::readMap(filename_m);
 
     online_m = true;
 }
@@ -616,7 +635,10 @@ double RFCavity::getAutoPhaseEstimate(
 
     double phi = 0.0, tmp_phi, dphi = 0.5 * Units::deg2rad;
     double dz = 1.0, length = 0.0;
-    fieldmap_m->getOnaxisEz(G);
+    if (astraReconstruction_m)
+        static_cast<Astra1DDynamic*>(fieldmap_m)->getNodalOnaxisEz(G);
+    else
+        fieldmap_m->getOnaxisEz(G);
     if (G.size() == 0) return 0.0;
     double begin = (G.front()).first;
     double end   = (G.back()).first;
@@ -627,8 +649,9 @@ double RFCavity::getAutoPhaseEstimate(
         zvals[j]       = G[j].first;
         onAxisField[j] = G[j].second;
     }
-    onAxisInterpolants = gsl_spline_alloc(gsl_interp_cspline, G.size());
-    onAxisAccel        = gsl_interp_accel_alloc();
+    onAxisInterpolants = gsl_spline_alloc(
+            astraReconstruction_m ? gsl_interp_linear : gsl_interp_cspline, G.size());
+    onAxisAccel = gsl_interp_accel_alloc();
     gsl_spline_init(onAxisInterpolants, zvals.get(), onAxisField.get(), G.size());
 
     length = end - begin;

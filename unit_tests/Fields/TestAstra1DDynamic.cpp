@@ -652,6 +652,56 @@ TEST_F(Astra1DDynamicTest, ComputeTravelingWaveFieldOutsideRange) {
 // ===========================================================================
 // Test: computeRFField applies RF scaling inside longitudinal range
 // ===========================================================================
+TEST_F(Astra1DDynamicTest, StandingNodalCubicAndSharedFourierMap) {
+    // F(i h) = i^3, h = 1/8 m. Repeated centered secants give 3i^2+1, 6i, 6
+    // in index units. Interpolate the four tables independently at i = 3.25.
+    const auto file = writeAstra1DFieldmap(
+            tmpFile("nodal.map"), {0, .125, .25, .375, .5, .625, .75, .875, 1},
+            {0, 1, 8, 27, 64, 125, 216, 343, 512}, 5, 100, false);
+    auto* map = dynamic_cast<Astra1DDynamic*>(Fieldmap::getFieldmap(file));
+    ASSERT_NE(map, nullptr);
+    Fieldmap::readMap(file);
+    Vector_t<double, 3> r = {.003, -.004, 3.25 / 8};
+    Vector_t<double, 3> before(0.0), after(0.0), e(0.0), b(0.0), unused(0.0);
+    ASSERT_FALSE(map->getFieldstrength(r, before, unused));
+    map->prepareNodalField();
+    ASSERT_FALSE(map->getNodalField(r, e, b));
+    const double k = Physics::two_pi * 100.e6 / Physics::c;
+    const double f = 36.25, d = 33.25 * 8, dd = 19.5 * 64, ddd = 6 * 512;
+    const double q  = (dd + k * k * f) * 25.e-6;
+    const double er = -d / 2 + (ddd + k * k * d) * 25.e-6 / 16;
+    const double bt = (f / 2 - q / 16) * k / Physics::c;
+    EXPECT_NEAR(e(0), 1.e6 * er * r(0), 1.e-8);
+    EXPECT_NEAR(e(1), 1.e6 * er * r(1), 1.e-8);
+    EXPECT_NEAR(e(2), 1.e6 * (f - q / 4), 1.e-7);
+    EXPECT_NEAR(b(0), -1.e6 * bt * r(1), 1.e-16);
+    EXPECT_NEAR(b(1), 1.e6 * bt * r(0), 1.e-16);
+    ASSERT_FALSE(map->getFieldstrength(r, after, unused));
+    for (int j = 0; j < 3; ++j)
+        EXPECT_DOUBLE_EQ(before(j), after(j));
+    r(2) = 1.;
+    EXPECT_TRUE(map->getNodalField(r, e, b));
+}
+
+TEST_F(Astra1DDynamicTest, StandingNodalNonuniformEdgesAndNormalization) {
+    const auto file =
+            writeAstra1DFieldmap(tmpFile("edges.map"), {0, .125, .25, .5, 1}, {2, 2.25, 2.5, 3, 4});
+    auto* map = dynamic_cast<Astra1DDynamic*>(Fieldmap::getFieldmap(file));
+    ASSERT_NE(map, nullptr);
+    map->prepareNodalField();
+    for (const double z : {0., .0625, .75, .999}) {
+        Vector_t<double, 3> r = {.01, 0, z}, e(0.0), b(0.0);
+        ASSERT_FALSE(map->getNodalField(r, e, b));
+        const double kr = Physics::two_pi * 100.e6 / Physics::c * r(0);
+        EXPECT_NEAR(e(2), 5.e5 * (1 + z) * (1 - kr * kr / 4), 1.e-8);
+        EXPECT_NEAR(e(0), -2500 * (1 - kr * kr / 8), 1.e-9);
+    }
+    const auto shortFile = writeConstantAstra1DFieldmap(tmpFile("short.map"), 0, 1, 4, 1);
+    auto* shortMap       = dynamic_cast<Astra1DDynamic*>(Fieldmap::getFieldmap(shortFile));
+    ASSERT_NE(shortMap, nullptr);
+    EXPECT_THROW(shortMap->prepareNodalField(), GeneralOpalException);
+}
+
 TEST_F(Astra1DDynamicTest, ComputeRFFieldInsideRange) {
     Kokkos::View<double*, Kokkos::HostSpace> coefs("coefs", 3);
     coefs(0) = 1.0;

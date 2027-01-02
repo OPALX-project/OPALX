@@ -33,6 +33,10 @@ OpalSolenoid::OpalSolenoid()
             "turning the magnet around does. Only G4beamline cylinder maps support it.",
             false);
 
+    itsAttr[RECONSTRUCTION] = Attributes::makePredefinedString(
+            "RECONSTRUCTION", "Axial reconstruction for an AstraMagnetoStatic field map.",
+            {"FOURIER", "ASTRA"}, "FOURIER");
+
     registerOwnership();
 
     setElement(new SolenoidRep("SOLENOID"));
@@ -58,6 +62,7 @@ void OpalSolenoid::update() {
     sol->getGeometry().setElementLength(length);
     sol->setFieldMapFN(Attributes::getString(itsAttr[FMAPFN]));
     sol->setFast(fast);
+    sol->setAstraReconstruction(Attributes::getString(itsAttr[RECONSTRUCTION]) == "ASTRA");
     sol->setIsZReversed(Attributes::getBool(itsAttr[ZREVERSE]));
     sol->setBz(Bz);
     sol->setKS(Attributes::getReal(itsAttr[KS]));

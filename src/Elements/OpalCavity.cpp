@@ -35,14 +35,17 @@ OpalCavity::OpalCavity()
             {"STANDING", "SINGLEGAP", "IDEAL"});
     itsAttr[VOLT] = Attributes::makeReal(
             "VOLT", "Peak RF electric field in MV/m (STANDING/IDEAL); voltage in MV (SINGLEGAP)");
-    itsAttr[DVOLT]    = Attributes::makeReal("DVOLT", "Peak RF electric field error in MV/m");
-    itsAttr[FREQ]     = Attributes::makeReal("FREQ", "RF frequency in MHz");
-    itsAttr[LAG]      = Attributes::makeReal("LAG", "Phase lag (rad)");
-    itsAttr[DLAG]     = Attributes::makeReal("DLAG", "Phase lag error (rad)");
-    itsAttr[FMAPFN]   = Attributes::makeString("FMAPFN", "Filename of the fieldmap");
-    itsAttr[GEOMETRY] = Attributes::makeString("GEOMETRY", "BoundaryGeometry for Cavities");
-    itsAttr[FAST]     = Attributes::makeBool("FAST", "Faster but less accurate", true);
-    itsAttr[APVETO]   = Attributes::makeBool(
+    itsAttr[DVOLT]          = Attributes::makeReal("DVOLT", "Peak RF electric field error in MV/m");
+    itsAttr[FREQ]           = Attributes::makeReal("FREQ", "RF frequency in MHz");
+    itsAttr[LAG]            = Attributes::makeReal("LAG", "Phase lag (rad)");
+    itsAttr[DLAG]           = Attributes::makeReal("DLAG", "Phase lag error (rad)");
+    itsAttr[FMAPFN]         = Attributes::makeString("FMAPFN", "Filename of the fieldmap");
+    itsAttr[GEOMETRY]       = Attributes::makeString("GEOMETRY", "BoundaryGeometry for Cavities");
+    itsAttr[RECONSTRUCTION] = Attributes::makePredefinedString(
+            "RECONSTRUCTION", "Standing-wave differentiation for an AstraDynamic field map.",
+            {"FOURIER", "ASTRA"}, "FOURIER");
+    itsAttr[FAST]   = Attributes::makeBool("FAST", "Faster but less accurate", true);
+    itsAttr[APVETO] = Attributes::makeBool(
             "APVETO", "Do not use this cavity in the Autophase procedure", false);
     itsAttr[RMIN]  = Attributes::makeReal("RMIN", "SINGLEGAP lower local-x profile bound [m]");
     itsAttr[RMAX]  = Attributes::makeReal("RMAX", "SINGLEGAP upper local-x profile bound [m]");
@@ -99,6 +102,10 @@ void OpalCavity::update() {
     double phi0          = Attributes::getReal(itsAttr[PHI0]);
     double kineticEnergy = Attributes::getReal(itsAttr[DESIGNENERGY]);
 
+    const bool astra = Attributes::getString(itsAttr[RECONSTRUCTION]) == "ASTRA";
+    if (astra && !type.empty() && type != "STANDING")
+        throw OpalException("OpalCavity::update", "ASTRA reconstruction requires TYPE=STANDING.");
+    rfc->setAstraReconstruction(astra);
     rfc->clearCyclotronGap();
     if (type == "SINGLEGAP" && !fmapfn.empty()) {
         if (angle != 0 || pdis != 0 || peakError != 0 || phase != 0 || phaseError != 0

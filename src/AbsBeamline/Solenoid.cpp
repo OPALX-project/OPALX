@@ -20,9 +20,11 @@
 
 #include "AbsBeamline/Solenoid.h"
 #include "AbsBeamline/BeamlineVisitor.h"
+#include "Fields/Astra1DMagnetoStatic.h"
 #include "Fields/Fieldmap.h"
 #include "PartBunch/PartBunch.h"
 #include "Physics/Physics.h"
+#include "Utilities/GeneralOpalException.h"
 
 #include <cmath>
 #include <fstream>
@@ -42,7 +44,8 @@ Solenoid::Solenoid(const Solenoid& right)
       startField_m(right.startField_m),
       endField_m(right.endField_m),
       fast_m(right.fast_m),
-      isZReversed_m(right.isZReversed_m) {}
+      isZReversed_m(right.isZReversed_m),
+      astraReconstruction_m(right.astraReconstruction_m) {}
 
 Solenoid::Solenoid(const std::string& name)
     : ElementBase(name),
@@ -70,7 +73,18 @@ void Solenoid::apply(const std::shared_ptr<ParticleContainer_t>& pc) {
     Inform m("Solenoid::apply");
     m << level5 << "Solenoid::apply() called." << endl;
 
-    fieldmap_m->applyField(pc, scale_m + scaleError_m);
+    if (astraReconstruction_m) {
+        static_cast<Astra1DMagnetoStatic*>(fieldmap_m)->applyNodalField(pc, scale_m + scaleError_m);
+    } else {
+        fieldmap_m->applyField(pc, scale_m + scaleError_m);
+    }
+}
+
+bool Solenoid::sampleField(const Vector_t<double, 3>& r, Vector_t<double, 3>& b) const {
+    if (astraReconstruction_m)
+        return static_cast<Astra1DMagnetoStatic*>(fieldmap_m)->getNodalField(r, b);
+    Vector_t<double, 3> e(0.0);
+    return fieldmap_m->getFieldstrength(r, e, b);
 }
 
 /**
@@ -86,9 +100,9 @@ void Solenoid::apply(
         const Vector_t<double, 3>& R, const Vector_t<double, 3>& /*P*/, const double& /*t*/,
         Vector_t<double, 3>& /*E*/, Vector_t<double, 3>& B) {
     if (R(2) >= startField_m && R(2) < endField_m) {
-        Vector_t<double, 3> tmpE(0.0, 0.0, 0.0), tmpB(0.0, 0.0, 0.0);
+        Vector_t<double, 3> tmpB(0.0);
 
-        const bool outOfBounds = fieldmap_m->getFieldstrength(R, tmpE, tmpB);
+        const bool outOfBounds = sampleField(R, tmpB);
         if (outOfBounds) {
             return;
         }
@@ -112,9 +126,9 @@ bool Solenoid::applyToReferenceParticle(
         const Vector_t<double, 3>& R, const Vector_t<double, 3>& /*P*/, const double& /*t*/,
         Vector_t<double, 3>& /*E*/, Vector_t<double, 3>& B) {
     if (R(2) >= startField_m && R(2) < endField_m) {
-        Vector_t<double, 3> tmpE(0.0, 0.0, 0.0), tmpB(0.0, 0.0, 0.0);
+        Vector_t<double, 3> tmpB(0.0);
 
-        const bool outOfBounds = fieldmap_m->getFieldstrength(R, tmpE, tmpB);
+        const bool outOfBounds = sampleField(R, tmpB);
         if (outOfBounds) return true;
 
         B += scale_m * tmpB;
@@ -146,6 +160,15 @@ void Solenoid::initialise(PartBunch_t* bunch) {
 
     fieldmap_m = Fieldmap::getFieldmap(filename_m, fast_m, isZReversed_m);
 
+    if (astraReconstruction_m) {
+        auto* map = dynamic_cast<Astra1DMagnetoStatic*>(fieldmap_m);
+        if (!map)
+            throw GeneralOpalException(
+                    "Solenoid::initialise",
+                    "ASTRA reconstruction requires an AstraMagnetoStatic map.");
+        map->prepareNodalField();
+        msg << level2 << getName() << " using ASTRA solenoid reconstruction" << endl;
+    }
     if (fieldmap_m != nullptr) {
         msg << level2 << getName() << " using file ";
         fieldmap_m->getInfo(&msg);
@@ -165,7 +188,8 @@ void Solenoid::finalise() {}
 
 /// @brief Read field map and go online
 void Solenoid::goOnline(const double&) {
-    Fieldmap::readMap(filename_m);
+    // The nodal table is already available. Only Fourier tracking needs the FFT.
+    if (!astraReconstruction_m) Fieldmap::readMap(filename_m);
     online_m = true;
 }
 

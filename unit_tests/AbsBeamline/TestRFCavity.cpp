@@ -57,6 +57,7 @@
 #include "../TemporaryDirectory.h"
 
 #include <gtest/gtest.h>
+#include <fstream>
 #include <limits>
 #include "AbsBeamline/VariableRFCavity.h"
 #include "AbstractObjects/OpalData.h"
@@ -68,6 +69,8 @@
 #include "Physics/Units.h"
 #include "Structure/Beam.h"
 #include "Structure/DataSink.h"
+#include "Utilities/FieldEvaluationTime.h"
+#include "Utilities/OpalException.h"
 
 #include "AbsBeamline/ElementBase.h"
 #include "BeamlineCore/RFCavityRep.h"
@@ -633,6 +636,83 @@ TEST_F(IdealRFCavityTest, InputValidationAndDefaultMode) {
     for (double length : {0., -1., std::numeric_limits<double>::infinity()}) {
         cavity.getGeometry().setElementLength(length);
         EXPECT_ANY_THROW(cavity.initialise(nullptr));
+    }
+}
+
+TEST_F(IdealRFCavityTest, NodalStandingWaveUsesMapNormalizationAndParticleTimes) {
+    // A spatially constant, unnormalized 2 MV/m map makes the analytic radial
+    // correction and phase dependence independent of the differentiation code.
+    const auto file = (directory_m.path() / "standing.map").string();
+    if (ippl::Comm->rank() == 0) {
+        std::ofstream out(file);
+        out << "AstraDynamic 1 FALSE\n100\n0 2\n.005 2\n.01 2\n.015 2\n.02 2\n";
+    }
+    ippl::Comm->barrier();
+    OpalCavity input;
+    auto& choice = input.itsAttr[OpalCavity::RECONSTRUCTION];
+    EXPECT_EQ(Attributes::getString(choice), "FOURIER");
+    Attributes::setPredefinedString(choice, "ASTRA");
+    Attributes::setReal(input.itsAttr[OpalCavity::LENGTH], .02);
+    Attributes::setReal(input.itsAttr[OpalCavity::VOLT], 2.);
+    Attributes::setReal(input.itsAttr[OpalCavity::DVOLT], .25);
+    Attributes::setReal(input.itsAttr[OpalCavity::FREQ], 100.);
+    Attributes::setReal(input.itsAttr[OpalCavity::LAG], .3);
+    Attributes::setReal(input.itsAttr[OpalCavity::DLAG], -.1);
+    Attributes::setString(input.itsAttr[OpalCavity::FMAPFN], file);
+    input.update();
+    auto* prototype = dynamic_cast<RFCavityRep*>(input.getElement());
+    ASSERT_NE(prototype, nullptr);
+    RFCavityRep gun(*prototype);
+    gun.setName((directory_m.path() / "gun").string());
+    auto bunch = makeBunch(3);
+    gun.initialise(bunch.get());
+    gun.goOnline(0.);
+    const auto pc = bunch->getParticleContainer();
+    const opalx::FieldEvaluationTime time{0., 1.e-9, .5, true};
+    auto r  = Kokkos::create_mirror_view(pc->R.getView());
+    auto dt = Kokkos::create_mirror_view(pc->dt.getView());
+    for (size_t i = 0; i < 3; ++i) {
+        r(i)  = Vector_t<double, 3>{.003, 0., .01 * i};
+        dt(i) = i == 1 ? .4e-9 : 1.e-9;
+    }
+    Kokkos::deep_copy(pc->R.getView(), r);
+    Kokkos::deep_copy(pc->dt.getView(), dt);
+    Kokkos::deep_copy(pc->E.getView(), Vector_t<double, 3>(0.));
+    Kokkos::deep_copy(pc->B.getView(), Vector_t<double, 3>(0.));
+    gun.applyAtTime(pc, time);
+    const auto electric = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
+    const auto magnetic = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+    const double omega  = Physics::two_pi * 100.e6;
+    const double kr     = omega * .003 / Physics::c;
+    for (size_t i = 0; i < 3; ++i) {
+        const double t  = i == 1 ? .8e-9 : .5e-9;
+        const double ez = i == 2 ? 0. : 2.e6 * (1. - kr * kr / 4.);
+        const double by = i == 2 ? 0. : 1.e6 * kr / Physics::c * (1. - kr * kr / 8.);
+        Vector_t<double, 3> e(0.), b(0.), refE(0.), refB(0.);
+        gun.apply(r(i), {}, t, e, b);
+        EXPECT_FALSE(gun.applyToReferenceParticle(r(i), {}, t, refE, refB));
+        EXPECT_NEAR(e[2], 2.25 * ez * std::cos(omega * t + .2), 1.e-8);
+        EXPECT_NEAR(b[1], -2.25 * by * std::sin(omega * t + .2), 1.e-16);
+        EXPECT_NEAR(electric(i)[2], e[2], 1.e-8);
+        EXPECT_NEAR(magnetic(i)[1], b[1], 1.e-16);
+        EXPECT_NEAR(refE[2], 2. * ez * std::cos(omega * t + .3), 1.e-8);
+        EXPECT_NEAR(refB[1], -2. * by * std::sin(omega * t + .3), 1.e-16);
+    }
+    const auto ref = pc->getReference();
+    EXPECT_TRUE(
+            std::isfinite(
+                    gun.getAutoPhaseEstimate(10., 0., ref->getQ(), ref->getM() * Units::eV2MeV)));
+    EXPECT_DOUBLE_EQ(gun.getPhasem(), .3);
+    gun.goOffline();
+}
+
+TEST_F(IdealRFCavityTest, NodalReconstructionRequiresAStandingWave) {
+    OpalCavity input;
+    Attributes::setReal(input.itsAttr[OpalCavity::LENGTH], .2);
+    Attributes::setPredefinedString(input.itsAttr[OpalCavity::RECONSTRUCTION], "ASTRA");
+    for (const auto* type : {"IDEAL", "SINGLEGAP"}) {
+        Attributes::setPredefinedString(input.itsAttr[OpalCavity::TYPE], type);
+        EXPECT_THROW(input.update(), OpalException);
     }
 }
 

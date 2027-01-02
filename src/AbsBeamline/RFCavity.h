@@ -145,6 +145,9 @@ public:
     std::string getCavityTypeString() const;
 
     virtual void setFast(bool fast);
+
+    /// Select nodal differentiation for this standing cavity only, before initialise().
+    void setAstraReconstruction(bool enabled) { astraReconstruction_m = enabled; }
     virtual bool getFast() const;
 
     virtual void setAutophaseVeto(bool veto = true);
@@ -269,11 +272,16 @@ protected:
     double frequency_m;  /**< Read in frequency of time varying field(Hz)*/
 
     bool fast_m;
+    bool astraReconstruction_m = false;
     bool autophaseVeto_m;
 
     double designEnergy_m;
 
     Fieldmap* fieldmap_m;
+
+    /// Use the same field amplitudes for particle and reference tracking.
+    bool mappedField(
+            const Vector_t<double, 3>& r, Vector_t<double, 3>& e, Vector_t<double, 3>& b) const;
     double startField_m; /**< starting point of field(m)*/
     double endField_m;   /**< end point of field support(m)*/
 
