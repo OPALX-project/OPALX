@@ -102,12 +102,18 @@ void TravelingWave::applyAtTime(
         const auto magnetic    = pc->B.getView();
         const auto durations   = pc->dt.getView();
         const double amplitude = scaleEntry * Units::MVpm2Vpm;
+        const auto aperture    = aperture_m.first;
+        const double xLimit    = aperture_m.second[0];
+        const double yLimit    = aperture_m.second[1];
         Kokkos::parallel_for(
                 "TravelingWave::ASTRA", pc->getLocalNum(), KOKKOS_LAMBDA(const size_t i) {
+                    const auto& r = positions(i);
+                    if (!ApertureHelper::isInsideAperture(r[0], r[1], aperture, xLimit, yLimit))
+                        return;
                     double c = amplitude * cosEntry, s = -amplitude * sinEntry;
                     if (time.variesByParticle() && durations(i) != time.stepDuration)
                         opalx::rfPhaseRotation(time, freq, durations(i)).apply(c, s);
-                    domain.add(table, positions(i), electric(i), magnetic(i), c, s);
+                    domain.add(table, r, electric(i), magnetic(i), c, s);
                 });
         return;
     }
@@ -156,6 +162,7 @@ void TravelingWave::apply(
         Vector_t<double, 3>& E, Vector_t<double, 3>& B) {
     const double omega_t = frequency_m * t;
     if (astraTable_m) {
+        if (!ApertureHelper::isInsideAperture(R, aperture_m)) return;
         const double amp   = (scale_m + scaleError_m) * Units::MVpm2Vpm;
         const double phase = omega_t + phase_m + phaseError_m;
         astraTable_m->domain.add(
@@ -215,11 +222,15 @@ void TravelingWave::apply(
 }
 
 bool TravelingWave::applyToReferenceParticle(
-        const Vector_t<double, 3>& R, const Vector_t<double, 3>& /*P*/, const double& t,
+        const Vector_t<double, 3>& R, const Vector_t<double, 3>& P, const double& t,
         Vector_t<double, 3>& E, Vector_t<double, 3>& B) {
     const double omega_t = frequency_m * t;
 
     if (astraTable_m) {
+        // The aperture clips the field in the fringes too, but only the
+        // geometric body can intercept the reference particle.
+        if (!ApertureHelper::isInsideAperture(R, aperture_m))
+            return ElementBase::applyToReferenceParticle(R, P, t, E, B);
         const double amp = scale_m * Units::MVpm2Vpm;
         astraTable_m->domain.add(
                 astraTable_m->host, R, E, B, amp * std::cos(omega_t + phase_m),

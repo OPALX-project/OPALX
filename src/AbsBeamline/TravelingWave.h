@@ -110,6 +110,7 @@ public:
      */
     virtual void getFieldExtent(double& zBegin, double& zEnd) const override;
 
+    /// Native fields respect the transverse aperture throughout both fringes and the body.
     virtual bool isInside(const Vector_t<double, 3>& r) const override;
 
 private:
