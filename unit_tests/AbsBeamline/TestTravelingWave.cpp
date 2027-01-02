@@ -57,6 +57,7 @@
 
 #include "AbsBeamline/ElementBase.h"
 #include "BeamlineCore/TravelingWaveRep.h"
+#include "Channels/Channel.h"
 #include "Fields/AstraTW.h"
 #include "Fields/Fieldmap.h"
 #include "PartBunch/PartBunch.h"
@@ -202,6 +203,7 @@ protected:
     }
 
     static void initialiseNativeWave(TravelingWaveRep& wave, PartBunch_t& bunch, double omega) {
+        // Remove the source file on return. Retuning must use the loaded map.
         const opalx::test::TemporaryDirectory directory("opalx-tw");
         wave.getGeometry().setElementLength(.75);
         wave.setFieldMapFN(nativeMap(directory));
@@ -652,4 +654,64 @@ TEST_F(TravelingWaveTest, NativeAstraRespectsApertureInBodyAndFringes) {
     }
     EXPECT_NEAR(e(3)[2], seedE[2] + 5.e5 / std::sqrt(2.), 1.e-8);
     EXPECT_NE(b(3)[1], seedB[1]);
+}
+
+TEST_F(TravelingWaveTest, NativeAstraRetunesBothQuadraturesAndMagneticField) {
+    using Vec = Vector_t<double, 3>;
+    Beam beam;
+    PartBunch_t bunch(
+            {1.}, {1.}, {&beam}, {2}, 1., "RK4", opalx::spacecharge::CartesianDomainConfig3D{});
+    const auto pc = bunch.getParticleContainer();
+    pc->createParticles(2);
+    const double omega = 4 * Physics::pi * Physics::c;
+    TravelingWaveRep original("NATIVE");
+    initialiseNativeWave(original, bunch, omega);
+    TravelingWaveRep wave(original);
+    std::unique_ptr<Channel> channel(wave.getChannel("FREQUENCY"));
+    ASSERT_TRUE(channel);
+    const double tuned = omega / 2;
+    ASSERT_TRUE(channel->set(tuned));
+    const double t = Physics::pi / (2 * tuned);
+    auto r         = Kokkos::create_mirror_view(pc->R.getView());
+    r(0)           = Vec{.002, 0., -.0625};
+    r(1)           = Vec{.002, 0., 0.};
+    Kokkos::deep_copy(pc->R.getView(), r);
+    Kokkos::deep_copy(pc->E.getView(), Vec(0.));
+    Kokkos::deep_copy(pc->B.getView(), Vec(0.));
+    wave.applyAtTime(pc, {t});
+    const auto e = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->E.getView());
+    const auto b = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+
+    // At the body entrance the cell transit phase is now pi/4. The shifted
+    // knot has f=0, d=-10/m, so q=-1/2 and dq=-(10 sqrt(2)+6)/m.
+    const double fringeBy = -.002 * 2.e6 * .25 * tuned / (2 * Physics::c * Physics::c);
+    EXPECT_NEAR(b(0)[1], fringeBy, 1.e-17);
+    EXPECT_NEAR(e(1)[2], 1.e6, 1.e-8);
+    EXPECT_NEAR(e(1)[0], -2000. * (10 * std::sqrt(2.) + 6.), 1.e-8);
+    for (int i = 0; i < 2; ++i) {
+        Vec scalarE(0.), scalarB(0.), refE(0.), refB(0.);
+        wave.apply(r(i), {}, t, scalarE, scalarB);
+        EXPECT_FALSE(wave.applyToReferenceParticle(r(i), {}, t, refE, refB));
+        for (int j = 0; j < 3; ++j) {
+            EXPECT_NEAR(scalarE[j], e(i)[j], 1.e-8);
+            EXPECT_NEAR(scalarB[j], b(i)[j], 1.e-17);
+            EXPECT_NEAR(refE[j], e(i)[j], 1.e-8);
+            EXPECT_NEAR(refB[j], b(i)[j], 1.e-17);
+        }
+    }
+
+    // A nonpositive frequency or a singular cell phase must preserve the last tuning.
+    EXPECT_THROW(wave.setFrequency(-tuned), GeneralOpalException);
+    EXPECT_THROW(wave.setFrequency(2 * omega), GeneralOpalException);
+    EXPECT_DOUBLE_EQ(wave.getFrequency(), tuned);
+    Vec electric(0.), magnetic(0.);
+    wave.apply(r(0), {}, t, electric, magnetic);
+    EXPECT_NEAR(magnetic[1], fringeBy, 1.e-17);
+    magnetic = 0.;
+    original.apply(r(0), {}, t / 2, electric, magnetic);
+    EXPECT_NEAR(magnetic[1], 2 * fringeBy, 1.e-17);
+    static_cast<RFCavity&>(wave).setFrequency(omega);
+    magnetic = 0.;
+    wave.apply(r(0), {}, t / 2, electric, magnetic);
+    EXPECT_NEAR(magnetic[1], 2 * fringeBy, 1.e-17);
 }

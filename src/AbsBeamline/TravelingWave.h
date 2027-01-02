@@ -49,6 +49,10 @@ public:
     /// Get RF phase.
     virtual double getPhase() const override = 0;
 
+    /// Retune in rad/s. Native ASTRA tables are rebuilt from the loaded knots.
+    /// A singular cell phase leaves the previous frequency and fields intact.
+    void setFrequencym(double freq) override;
+
     virtual void setPhasem(double phase) override;
 
     /// Configured number of accelerating cells, used by tracking and display.

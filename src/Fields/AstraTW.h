@@ -16,6 +16,7 @@ namespace opalx {
     /// Linear radial expansion for complete three-cell periods, using SI coordinates.
     /// Each instance owns its smoothing and RF phase convention, independent of the
     /// shared Fourier map cache. The two views are read-only after construction.
+    /// Retuning uses the same normalized samples and slopes and replaces both views.
     class AstraTW {
     public:
         struct Node {
@@ -104,10 +105,9 @@ namespace opalx {
                 if (it == rows.end()) fail("each body marker must coincide with a map knot");
                 return static_cast<int>(it - rows.begin());
             };
-            const int first = index(a), last = index(b);
-            const double p = b - a, theta = omega * p / (3 * Physics::c);
-            if (!std::isfinite(theta) || std::abs(std::sin(theta)) < 1.e-12)
-                fail("singular cell phase");
+            first_m             = index(a);
+            last_m              = index(b);
+            const double p      = b - a;
             const double length = p * ((cells - 1) / 3);
             domain              = {a, p, length, length + rows.back().z - b, omega};
 
@@ -137,13 +137,36 @@ namespace opalx {
             rows.front().d = .5 * (tmp[0] + astraGhostSlope(rows, tmp, 0, 1));
             rows.back().d  = .5 * (tmp[n - 2] + astraGhostSlope(rows, tmp, n - 2, -1));
 
+            buildTable(rows, path);
+        }
+
+        /// Retune an initialised table without rereading or smoothing the map again.
+        AstraTW(const AstraTW& source, double omega)
+            : domain(source.domain), first_m(source.first_m), last_m(source.last_m) {
+            domain.omega      = omega;
+            const auto* knots = source.host.data();
+            std::vector<Node> rows(knots, knots + source.host.extent(0));
+            buildTable(rows, "frequency update");
+        }
+
+    private:
+        int first_m, last_m;
+
+        void buildTable(std::vector<Node>& rows, const std::string& context) {
+            const int n    = static_cast<int>(rows.size());
+            const double a = domain.a, p = domain.period;
+            const double theta = domain.omega * p / (3 * Physics::c);
+            if (domain.omega <= 0 || !std::isfinite(theta) || std::abs(std::sin(theta)) < 1.e-12)
+                throw GeneralOpalException(
+                        "AstraTW", context + ": invalid frequency or singular cell phase");
+
             // Interpolate the shifted *derivative* as well as the amplitude at each
             // original knot. Interpolating the shifted copy at runtime differs.
             const double c = std::cos(theta), s = std::sin(theta);
-            for (int i = first; i <= last; ++i) {
+            for (int i = first_m; i <= last_m; ++i) {
                 const double x = a + std::fmod(rows[i].z - a + p / 3, p);
                 const auto it  = std::lower_bound(
-                        rows.begin() + first + 1, rows.begin() + last, x,
+                        rows.begin() + first_m + 1, rows.begin() + last_m, x,
                         [](const Node& v, double val) {
                             return v.z < val;
                         });
@@ -155,7 +178,9 @@ namespace opalx {
             for (const auto& v : rows)
                 if (!std::isfinite(v.f) || !std::isfinite(v.d) || !std::isfinite(v.q)
                     || !std::isfinite(v.dq))
-                    fail("non-finite field or derivative in reconstructed table");
+                    throw GeneralOpalException(
+                            "AstraTW",
+                            context + ": non-finite field or derivative in reconstructed table");
 
             host = decltype(host)("ASTRA TW host knots", n);
             for (int i = 0; i < n; ++i)

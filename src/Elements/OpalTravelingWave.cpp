@@ -94,7 +94,6 @@ void OpalTravelingWave::update() {
     rfc->setAutophaseVeto(apVeto);
     rfc->setAmplitudem(vPeak);
     rfc->setAmplitudeError(vPeakError);
-    rfc->setFrequencym(freq);
     rfc->setPhasem(phase);
     rfc->setPhaseError(phaseError);
     const bool astra    = Attributes::getString(itsAttr[RECONSTRUCTION]) == "ASTRA";
@@ -108,7 +107,9 @@ void OpalTravelingWave::update() {
     if (astra
         && (cells < 4 || cells > std::numeric_limits<int>::max() || cells != std::floor(cells)))
         throw GeneralOpalException("OpalTravelingWave::update", "Invalid ASTRA TW cell count.");
+    // Discard the previous map before assigning the new table's frequency.
     rfc->setAstraReconstruction(astra, static_cast<int>(passes));
+    rfc->setFrequencym(freq);
     rfc->setNumCells(static_cast<int>(cells));
     rfc->setLinearRadialExpansion(Attributes::getString(itsAttr[RADIALEXPANSION]) == "LINEAR");
     rfc->setMode(Attributes::getReal(itsAttr[MODE]));

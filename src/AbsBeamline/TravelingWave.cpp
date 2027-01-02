@@ -56,6 +56,15 @@ TravelingWave::TravelingWave(const std::string& name)
 
 TravelingWave::~TravelingWave() {}
 
+void TravelingWave::setFrequencym(double freq) {
+    if (astraTable_m && freq != astraTable_m->domain.omega) {
+        // Clones may still use the original table. Publish a replacement only
+        // after its frequency-dependent coefficients are valid on host and device.
+        astraTable_m = std::make_shared<opalx::AstraTW>(*astraTable_m, freq);
+    }
+    RFCavity::setFrequencym(freq);
+}
+
 void TravelingWave::accept(BeamlineVisitor& visitor) const { visitor.visitTravelingWave(*this); }
 
 /* ========================================================================== */
