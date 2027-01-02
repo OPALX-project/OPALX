@@ -298,9 +298,46 @@ void Astra1DDynamic::applyField(std::shared_ptr<ParticleContainer_t> pc, double,
             });
 }
 
+void Astra1DDynamic::prepareNodalField() {
+    if (knots_m.extent(0)) return;
+    const int n = num_gridpz_m;
+    std::ifstream in(Filename_m);
+    auto fail = [&](const std::string& reason) {
+        throw GeneralOpalException("Astra1DDynamic::prepareNodalField", Filename_m + ": " + reason);
+    };
+    if (!in || n < 5) fail("require a readable map with at least five samples");
+    std::string line;
+    getLine(in, line);
+    getLine(in, line);
+    std::vector<opalx::AstraKnot> nodes(n);
+    for (auto& v : nodes) {
+        if (!interpretLine<double, double>(in, v.z, v.f[0])) fail("missing axial sample");
+    }
+    if (nodes.front().z != zbegin_m || nodes.back().z != zend_m || !interpreteEOF(in))
+        fail("inconsistent map extent or repeated samples");
+    knots_m = opalx::prepareAstraKnots(nodes, normalize_m, Units::MVpm2Vpm, Filename_m);
+}
+
+void Astra1DDynamic::getNodalOnaxisEz(std::vector<std::pair<double, double>>& samples) const {
+    const auto knots = knots_m.view_host();
+    samples.resize(knots.extent(0));
+    for (std::size_t i = 0; i < samples.size(); ++i)
+        samples[i] = {knots(i).z, knots(i).f[0] * Units::Vpm2MVpm};
+}
+
+bool Astra1DDynamic::getNodalField(
+        const Vector_t<double, 3>& r, Vector_t<double, 3>& e, Vector_t<double, 3>& b) const {
+    if (!isInside(r)) return true;
+    if (!knots_m.extent(0))
+        throw GeneralOpalException("Astra1DDynamic::getNodalField", "Missing axial samples.");
+    nodalField(knots_m.view_host(), r, e, b, xlrep_m);
+    return false;
+}
+
 void Astra1DDynamic::applyRFField(
         std::shared_ptr<ParticleContainer_t> pc, double electricScale, double magneticScale,
-        double startField, double endField, double frequency, opalx::FieldEvaluationTime time) {
+        double startField, double endField, double frequency, opalx::FieldEvaluationTime time,
+        bool nodal) {
     const double zbegin = zbegin_m;
     const double zend   = zend_m;
     const double length = length_m;
@@ -316,6 +353,26 @@ void Astra1DDynamic::applyRFField(
     const size_t nLocal = pc->getLocalNum();
 
     const auto durations = pc->dt.getView();
+    if (nodal) {
+        if (!knots_m.extent(0))
+            throw GeneralOpalException("Astra1DDynamic::applyRFField", "Missing axial samples.");
+        const auto table = knots_m.view_device();
+        Kokkos::parallel_for(
+                "Astra1DDynamic::applyNodalRF", nLocal, KOKKOS_LAMBDA(const size_t i) {
+                    const auto& r = Rview(i);
+                    if (r(2) < startField || r(2) >= endField || r(2) < zbegin || r(2) >= zend)
+                        return;
+                    double electric = electricScale, magnetic = magneticScale;
+                    if (time.variesByParticle() && durations(i) != time.stepDuration)
+                        opalx::rfPhaseRotation(time, frequency, durations(i))
+                                .apply(electric, magnetic);
+                    Vector_t<double, 3> e(0.0), b(0.0);
+                    nodalField(table, r, e, b, xlrep);
+                    Eview(i) += electric * e;
+                    Bview(i) += magnetic * b;
+                });
+        return;
+    }
     Kokkos::parallel_for(
             "Astra1DDynamic::applyRFField", nLocal, KOKKOS_LAMBDA(const size_t i) {
                 double electric = electricScale, magnetic = magneticScale;

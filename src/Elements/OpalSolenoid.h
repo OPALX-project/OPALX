@@ -24,11 +24,12 @@ class OpalSolenoid : public OpalElement {
 public:
     /// The attributes of class OpalSolenoid.
     enum {
-        KS = COMMON,  // The longitudinal magnetic field.
-        DKS,          // The longitudinal magnetic field error.
-        FMAPFN,       // The Field filename
-        FAST,         // Faster but less accurate
-        ZREVERSE,     // Read the field map back to front
+        KS = COMMON,     // The longitudinal magnetic field.
+        DKS,             // The longitudinal magnetic field error.
+        FMAPFN,          // The Field filename
+        FAST,            // Faster but less accurate
+        ZREVERSE,        // Read the field map back to front
+        RECONSTRUCTION,  // Axial reconstruction for an AstraMagnetoStatic map
         SIZE
     };
 

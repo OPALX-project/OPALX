@@ -1,6 +1,7 @@
 #ifndef OPALX_AstraFIELDMAP1DDYNAMIC_HH
 #define OPALX_AstraFIELDMAP1DDYNAMIC_HH
 
+#include "Fields/AstraKnots.h"
 #include "Fields/Fieldmap.h"
 #include "Physics/Physics.h"
 #include "Utilities/FieldEvaluationTime.h"
@@ -55,6 +56,16 @@ public:
     virtual void getFieldDimensions(
             double& xIni, double& xFinal, double& yIni, double& yFinal, double& zIni,
             double& zFinal) const override;
+
+    /// Prepare the optional immutable nodal table from the original knots. No smoothing.
+    void prepareNodalField();
+
+    /// On-axis amplitudes [MV/m] for automatic phasing, with the same normalization as tracking.
+    void getNodalOnaxisEz(std::vector<std::pair<double, double>>& samples) const;
+
+    /// Unphased standing-wave field from the nodal table. Returns true outside the map.
+    bool getNodalField(
+            const Vector_t<double, 3>& r, Vector_t<double, 3>& e, Vector_t<double, 3>& b) const;
 
     /// @brief Swap coordinates
     virtual void swap() override;
@@ -117,6 +128,24 @@ public:
             ezppp += base * base * base * (FourCoefs(n) * sinkzl + FourCoefs(n + 1) * coskzl);
         }
 
+        addRadialField(R, E, B, RR2, xlrep, ez, ezp, ezpp, ezppp);
+    }
+
+private:
+    Kokkos::DualView<opalx::AstraKnot*> knots_m;
+
+    template <class Table>
+    KOKKOS_INLINE_FUNCTION static void nodalField(
+            const Table& table, const Vector_t<double, 3>& r, Vector_t<double, 3>& e,
+            Vector_t<double, 3>& b, double wave) {
+        double f[4];
+        opalx::interpolateAstraKnots(table, r(2), f);
+        addRadialField(r, e, b, r(0) * r(0) + r(1) * r(1), wave, f[0], f[1], f[2], f[3]);
+    }
+
+    KOKKOS_INLINE_FUNCTION static void addRadialField(
+            const Vector_t<double, 3>& R, Vector_t<double, 3>& E, Vector_t<double, 3>& B,
+            double RR2, double xlrep, double ez, double ezp, double ezpp, double ezppp) {
         const double f  = -(ezpp + ez * xlrep * xlrep) / 16.0;
         const double fp = -(ezppp + ezp * xlrep * xlrep) / 16.0;
 
@@ -131,6 +160,7 @@ public:
         B(1) += BfieldT * R(0);
     }
 
+public:
     template <class ViewType>
     KOKKOS_INLINE_FUNCTION static void computeRFField(
             const Vector_t<double, 3>& R, Vector_t<double, 3>& E, Vector_t<double, 3>& B,
@@ -237,11 +267,14 @@ public:
      * @param magneticScale Scale factor applied to B.
      * @param startField Longitudinal start of the cavity field region.
      * @param endField Longitudinal end of the cavity field region.
+     * @param frequency RF angular frequency in rad/s.
+     * @param time Stage time including partial timesteps for emitted particles.
+     * @param nodal Select the prepared axial samples instead of the Fourier series.
      */
     void applyRFField(
             std::shared_ptr<ParticleContainer_t> pc, double electricScale, double magneticScale,
             double startField, double endField, double frequency = 0.0,
-            opalx::FieldEvaluationTime time = {});
+            opalx::FieldEvaluationTime time = {}, bool nodal = false);
 
     /**
      * @brief Apply the traveling-wave RF field map to all particles.

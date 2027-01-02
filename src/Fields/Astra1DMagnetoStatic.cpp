@@ -251,6 +251,56 @@ void Astra1DMagnetoStatic::readMap() {
     m << level3 << "Read in fieldmap '" << Filename_m << "'" << endl;
 }
 
+void Astra1DMagnetoStatic::prepareNodalField() {
+    if (knots_m.extent(0)) return;
+    const int n = num_gridpz_m;
+    std::ifstream in(Filename_m);
+    auto fail = [&](const std::string& reason) {
+        throw GeneralOpalException(
+                "Astra1DMagnetoStatic::prepareNodalField", Filename_m + ": " + reason);
+    };
+    if (!in || n < 5) fail("require a readable map with at least five samples");
+    std::string line;
+    getLine(in, line);
+    std::vector<opalx::AstraKnot> nodes(n);
+    for (auto& v : nodes) {
+        if (!interpretLine<double, double>(in, v.z, v.f[0])) fail("missing axial sample");
+    }
+    if (nodes.front().z != zbegin_m || nodes.back().z != zend_m || !interpreteEOF(in))
+        fail("inconsistent map extent or repeated samples");
+    knots_m = opalx::prepareAstraKnots(nodes, normalize_m, 1.0, Filename_m);
+}
+
+bool Astra1DMagnetoStatic::getNodalField(
+        const Vector_t<double, 3>& r, Vector_t<double, 3>& b) const {
+    if (!isInside(r)) return true;
+    if (!knots_m.extent(0))
+        throw GeneralOpalException("Astra1DMagnetoStatic::getNodalField", "Missing axial samples.");
+    nodalField(knots_m.view_host(), r, b);
+    return false;
+}
+
+void Astra1DMagnetoStatic::applyNodalField(
+        const std::shared_ptr<ParticleContainer_t>& pc, double scale) const {
+    if (!knots_m.extent(0))
+        throw GeneralOpalException(
+                "Astra1DMagnetoStatic::applyNodalField", "Missing axial samples.");
+    const auto table     = knots_m.view_device();
+    const auto positions = pc->R.getView();
+    const auto magnetic  = pc->B.getView();
+    const double begin = zbegin_m, end = zend_m;
+    Kokkos::parallel_for(
+            "Astra1DMagnetoStatic::applyNodalField", pc->getLocalNum(),
+            KOKKOS_LAMBDA(const size_t i) {
+                const auto& r = positions(i);
+                if (r(2) >= begin && r(2) < end) {
+                    Vector_t<double, 3> b(0.0);
+                    nodalField(table, r, b);
+                    magnetic(i) += scale * b;
+                }
+            });
+}
+
 void Astra1DMagnetoStatic::freeMap() {
     if (FourCoefs_m.extent(0) != 0) {
         FourCoefs_m = Kokkos::DualView<double*>();

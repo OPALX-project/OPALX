@@ -414,6 +414,38 @@ TEST_F(Astra1DMagnetoStaticTest, NonUniformMapProducesNonUniformField) {
     EXPECT_NE(B1[2], B2[2]);
 }
 
+TEST_F(Astra1DMagnetoStaticTest, NodalSlopesUseUnweightedSecantsOnUnevenGrid) {
+    // For f = 4z² and consecutive knots z/2, z, 2z the secants are 6z and 12z.
+    // Thus Df = 9z, D²f = 9 and D³f = 0 on the central interval.
+    std::vector<double> z, f;
+    for (double v = 1. / 256; v <= 1.; v *= 2.) {
+        z.push_back(v);
+        f.push_back(4 * v * v);
+    }
+    const auto file = writeAstra1DMagnetoStaticFieldmap(tmpFile("nodal.map"), z, f, 5, false);
+    auto* map       = dynamic_cast<Astra1DMagnetoStatic*>(Fieldmap::getFieldmap(file));
+    ASSERT_NE(map, nullptr);
+    map->prepareNodalField();
+    const Vector_t<double, 3> r{.003, -.004, 3. / 64};
+    Vector_t<double, 3> b(0.);
+    ASSERT_FALSE(map->getNodalField(r, b));
+    EXPECT_NEAR(b(0), -r(0) * 9 * r(2) / 2, 1e-14);
+    EXPECT_NEAR(b(1), -r(1) * 9 * r(2) / 2, 1e-14);
+    EXPECT_NEAR(b(2), (f[3] + f[4]) / 2 - 9 * 25.e-6 / 4, 1e-14);
+}
+
+TEST_F(Astra1DMagnetoStaticTest, NodalPreparationRejectsInsufficientOrRepeatedKnots) {
+    const auto shortFile =
+            writeConstantAstra1DMagnetoStaticFieldmap(tmpFile("four.map"), 0, 1, 4, 1);
+    const auto duplicate = writeAstra1DMagnetoStaticFieldmap(
+            tmpFile("duplicate.map"), {0, .125, .25, .25, .5, 1}, {1, 2, 3, 4, 5, 6});
+    for (const auto& file : {shortFile, duplicate}) {
+        auto* map = dynamic_cast<Astra1DMagnetoStatic*>(Fieldmap::getFieldmap(file));
+        ASSERT_NE(map, nullptr);
+        EXPECT_THROW(map->prepareNodalField(), GeneralOpalException);
+    }
+}
+
 // ===========================================================================
 // Test: getFieldDerivative current no-op behaviour
 // ===========================================================================

@@ -118,6 +118,9 @@ public:
     /// @brief Assign the field filename
     void setFieldMapFN(std::string fn);
 
+    /// Select ASTRA nodal reconstruction before initialisation. Fourier is the default.
+    void setAstraReconstruction(bool enabled) { astraReconstruction_m = enabled; }
+
     void setFast(bool fast);
 
     bool getFast() const;
@@ -200,6 +203,12 @@ private:
 
     /// Load the field map mirrored in z, with Bz negated
     bool isZReversed_m;
+
+    /// The choice belongs to this element, even when two solenoids share one cached map.
+    bool astraReconstruction_m = false;
+
+    /// Dispatch local particle and reference evaluations to the same reconstruction.
+    bool sampleField(const Vector_t<double, 3>& r, Vector_t<double, 3>& b) const;
 
     /// @note not implemente
     void operator=(const Solenoid&);

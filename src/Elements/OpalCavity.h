@@ -46,6 +46,7 @@ public:
         PHASE_MODEL,   // time dependent phase
         AMPLITUDE_MODEL,  // time dependent amplitude
         FREQUENCY_MODEL,  // time dependent frequency
+        RECONSTRUCTION,   // Standing-wave axial derivatives
         SIZE
     };
 

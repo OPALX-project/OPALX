@@ -16,13 +16,16 @@
 #include "BeamlineGeometry/Geometry.h"
 #include "Beamlines/Beamline.h"
 #include "Elements/OpalBeamline.h"
+#include "Elements/OpalSolenoid.h"
 #include "Fields/Fieldmap.h"
 #include "Physics/Units.h"
 #include "Structure/Beam.h"
 #include "Structure/DataSink.h"
 #include "Structure/FieldSolverCmd.h"
 #include "Structure/MeshGenerator.h"
+#include "Utilities/GeneralOpalException.h"
 #include "Utilities/Options.h"
+#include "ValueDefinitions/RealVariable.h"
 
 #include "gtest/gtest.h"
 
@@ -218,6 +221,82 @@ TEST_F(SolenoidPlacementTest, FieldMapEdgesAndSupportEnvelopeFollowFieldMap) {
     });
     EXPECT_NEAR(horizontalRadius, 0.03, 1e-12);
     EXPECT_NEAR(verticalRadius, 0.03, 1e-12);
+}
+
+TEST_F(SolenoidPlacementTest, NodalModeRequiresAstraMagnetostaticMap) {
+    // The REAL exemplar registers P0, which OpalSolenoid::update() needs for scaling.
+    static RealVariable variables;
+    OpalSolenoid input;
+    auto& choice = input.itsAttr[OpalSolenoid::RECONSTRUCTION];
+    EXPECT_EQ(Attributes::getString(choice), "FOURIER");
+    Attributes::setPredefinedString(choice, "ASTRA");
+    const auto file = writeXZFieldmap("xz.map", 0., 10., 4, 0., 3., 3);
+    Attributes::setString(input.itsAttr[OpalSolenoid::FMAPFN], file.string());
+    input.update();
+    auto* solenoid = dynamic_cast<SolenoidRep*>(input.getElement());
+    ASSERT_NE(solenoid, nullptr);
+    EXPECT_THROW(solenoid->initialise(nullptr), GeneralOpalException);
+}
+
+TEST_F(SolenoidPlacementTest, NodalAndFourierElementsShareMapWithoutChangingDefault) {
+    // The single Fourier coefficient is 0.6 after normalization. The nodal
+    // profile is (96 + i³) / 160 at z = i/8 m, with a nonzero cubic Br term.
+    fieldmapFile_ = directory_.path() / "solenoid_cubic.map";
+    {
+        std::ofstream out(fieldmapFile_);
+        out << "AstraMagnetoStatic 1 TRUE\n";
+        for (int i = -4; i <= 4; ++i)
+            out << i / 8. << " " << 96 + i * i * i << "\n";
+    }
+    const std::vector<Vector_t<double, 3>> points{
+            {0., 0., -.5}, {.03, -.04, .25 / 8}, {.01, .02, .5}};
+    auto bunch = makeBunch(points.size());
+    SolenoidRep fourier("FOURIER"), prototype("ASTRA");
+    fourier.setFieldMapFN(fieldmapFile_.string());
+    fourier.initialise(bunch.get());
+    fourier.goOnline(0.);
+    prototype.setFieldMapFN(fieldmapFile_.string());
+    prototype.setAstraReconstruction(true);
+    prototype.setKS(2.);
+    prototype.setDKS(-.25);
+    SolenoidRep nodal(prototype);
+    nodal.initialise(bunch.get());
+    nodal.goOnline(0.);
+
+    const auto pc = bunch->getParticleContainer();
+    auto coords   = Kokkos::create_mirror_view(pc->R.getView());
+    for (size_t i = 0; i < points.size(); ++i)
+        coords(i) = points[i];
+    Kokkos::deep_copy(pc->R.getView(), coords);
+    const Vector_t<double, 3> initial{1., 2., 3.};
+    Kokkos::deep_copy(pc->B.getView(), initial);
+    nodal.apply(pc);
+    const auto device = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), pc->B.getView());
+
+    // Centered differences of i³ give 3i²+1, 6i, 6. Interpolate each at i=1/4.
+    const double d = 1.75 * 8 / 160, dd = 1.5 * 64 / 160, ddd = 6. * 512 / 160;
+    const double brOverR                 = -d / 2 + .0025 * ddd / 16;
+    const Vector_t<double, 3> expected[] = {
+            {0., 0., .2},
+            {.03 * brOverR, -.04 * brOverR, 96.25 / 160 - .0025 * dd / 4},
+            {0., 0., 0.}};
+    for (size_t i = 0; i < points.size(); ++i) {
+        Vector_t<double, 3> e(0.), b(initial), ref(initial);
+        nodal.apply(points[i], {}, 0., e, b);
+        EXPECT_FALSE(nodal.applyToReferenceParticle(points[i], {}, 0., e, ref));
+        for (int j = 0; j < 3; ++j) {
+            const double unit = expected[i](j);
+            EXPECT_NEAR(b(j), initial(j) + 1.75 * unit, 1e-13);
+            EXPECT_NEAR(device(i)[j], initial(j) + 1.75 * unit, 1e-13);
+            EXPECT_NEAR(ref(j), initial(j) + 2. * unit, 1e-13);
+        }
+    }
+    Vector_t<double, 3> e(0.), b(0.);
+    fourier.apply(points[1], {}, 0., e, b);
+    EXPECT_DOUBLE_EQ(b(0), 0.);
+    EXPECT_DOUBLE_EQ(b(1), 0.);
+    EXPECT_NEAR(b(2), .6, 1e-14);
+    nodal.goOffline();
 }
 
 TEST_F(SolenoidPlacementTest, LatticeExportsUseFieldMapEdgesAndSolenoidMeshType) {

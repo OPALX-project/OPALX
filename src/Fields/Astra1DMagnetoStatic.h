@@ -1,6 +1,7 @@
 #ifndef OPALX_AstraFIELDMAP1DMAGNETOSTATIC_HH
 #define OPALX_AstraFIELDMAP1DMAGNETOSTATIC_HH
 
+#include "Fields/AstraKnots.h"
 #include "Fields/Fieldmap.h"
 #include "Physics/Physics.h"
 
@@ -36,6 +37,15 @@ public:
     bool isInside(const Vector_t<double, 3>& r) const override {
         return r(2) >= zbegin_m && r(2) < zend_m;
     }
+
+    /// Cache ASTRA nodal derivatives once on the original grid, with no additional smoothing.
+    void prepareNodalField();
+
+    /// Add the nodal magnetic field at a local position [m]. Return true outside the map.
+    bool getNodalField(const Vector_t<double, 3>& r, Vector_t<double, 3>& b) const;
+
+    /// Add the scaled nodal field to the local bunch in the active Kokkos execution space.
+    void applyNodalField(const std::shared_ptr<ParticleContainer_t>& pc, double scale) const;
 
     template <class ViewType>
     KOKKOS_INLINE_FUNCTION static void computeField(
@@ -82,6 +92,20 @@ private:
     void readMap() override;
     void freeMap() override;
 
+    /// Expand Br to cubic and Bz to quadratic order in the distance from the magnetic axis.
+    template <class Table>
+    KOKKOS_INLINE_FUNCTION static void nodalField(
+            const Table& table, const Vector_t<double, 3>& r, Vector_t<double, 3>& b) {
+        double f[4];
+        opalx::interpolateAstraKnots(table, r(2), f);
+        const double r2      = r(0) * r(0) + r(1) * r(1);
+        const double brOverR = -f[1] / 2.0 + r2 * f[3] / 16.0;
+        b(0) += r(0) * brOverR;
+        b(1) += r(1) * brOverR;
+        b(2) += f[0] - r2 * f[2] / 4.0;
+    }
+
+    Kokkos::DualView<opalx::AstraKnot*> knots_m;
     Kokkos::DualView<double*> FourCoefs_m;
 
     double zbegin_m;
