@@ -437,7 +437,12 @@ namespace opalx::spacecharge {
         // Skip trivial self-fields before a collapsed domain can violate P3M's overlap cutoff.
         // Fixed bounds remain valid and must still be applied.
         if (fixedDomain || primary_m->getTotalNum() > 1) {
-            enterSolveFrame(context.stepState().frames, *primary_m);
+            // A NONE solve needs no beam axes. Roundoff in a rotation and its inverse
+            // can put a newborn just outside the RF entrance before the first RK stage.
+            // Keep both layout updates and ORB, using tracker coordinates for emission.
+            const bool preserveBirthPlane = context.stepState().emissionActive && !fixedDomain
+                                            && poissonSolver_m->capabilities().isNoOp;
+            if (!preserveBirthPlane) enterSolveFrame(context.stepState().frames, *primary_m);
             result.redistributions += domainUpdater_m.updateForSolve(
                     DomainCoordinateFrame::Beam, context, plan.activeDirichletPlane,
                     fixedDomain ? &*fixedState : nullptr, *fieldStorage_m, *poissonSolver_m,
@@ -445,7 +450,7 @@ namespace opalx::spacecharge {
 
             solveInBeamFrame(context, plan, result);
 
-            leaveSolveFrame(context.stepState().frames, *primary_m);
+            if (!preserveBirthPlane) leaveSolveFrame(context.stepState().frames, *primary_m);
         }
         if (!fixedDomain) {
             result.redistributions += domainUpdater_m.updateForSolve(

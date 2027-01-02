@@ -885,6 +885,44 @@ namespace opalx::spacecharge {
             }
         }
 
+        TEST_F(CartesianPIC3DAlgorithmsTest, NoOpPreservesExactEntranceDuringEmission) {
+            auto values    = config();
+            values.backend = PoissonSolverType::None;
+            Run run(values);
+            auto r = run.particles.R.getHostMirror();
+            Kokkos::deep_copy(r, run.particles.R.getView());
+            // The RF map starts at z = 0. A millimetre-scale frame translation
+            // cannot resolve the separation between these two entrance points.
+            r(0)[2] = 0.0;
+            r(1)    = r(0);
+            r(1)[2] = 1.0e-20;
+            Kokkos::deep_copy(run.particles.R.getView(), r);
+            Kokkos::deep_copy(run.particles.E.getView(), Vector(123.0));
+            Kokkos::deep_copy(run.particles.B.getView(), Vector(7.0));
+
+            const CoordinateSystemTrafo pose(
+                    Vector(0.0, 0.0, 0.001), Quaternion(std::cos(0.3), 0.0, std::sin(0.3), 0.0));
+            SpaceChargeStepState step;
+            step.timeStep        = 1.0e-12;
+            step.emissionActive  = true;
+            step.emittedFraction = 0.5;
+            step.frames          = {pose.inverted(), pose};
+            const auto result = run.algorithm->solve(SpaceChargeSolveContext(run.activity, step));
+            EXPECT_EQ(result.backendSolves, 0u);
+            const auto count = run.particles.getLocalNum();
+            ASSERT_EQ(count, 4u);
+            const auto after    = localHostCopy(run.particles.R, count);
+            const auto electric = localHostCopy(run.particles.E, count);
+            const auto magnetic = localHostCopy(run.particles.B, count);
+            for (std::size_t i = 0; i < count; ++i) {
+                for (unsigned d = 0; d < 3; ++d) {
+                    EXPECT_EQ(after(i)[d], r(i)[d]);
+                    EXPECT_EQ(electric(i)[d], 0.0);
+                    EXPECT_EQ(magnetic(i)[d], 0.0);
+                }
+            }
+        }
+
         TEST_F(CartesianPIC3DAlgorithmsTest,
                CentredNoOpSolveAvoidsQuantizationFromLargePathTranslation) {
             auto values                 = config();
